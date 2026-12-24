@@ -20,27 +20,42 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
     '/users/{userId}/humanPlayers/{playerId}',
     '/users/{userId}/savedTeams/{teamId}',
     '/users/{userId}/botOverrides/{botId}',
+    '/rooms/{roomCode}',
+    '/tournaments/{tournamentId}',
   ]);
 
   assert.match(rulesSource, /function isValidUserProfile/);
   assert.match(rulesSource, /function isValidHumanPlayer/);
   assert.match(rulesSource, /function isValidSavedTeamName/);
   assert.match(rulesSource, /function isValidBotNameOverride/);
+  assert.match(rulesSource, /function isValidRoom/);
+  assert.match(rulesSource, /function isValidTournament/);
 
-  // Every subcollection allow list enforces resource.data.ownerId == request.auth.uid
+  // Every user subcollection allow list enforces resource.data.ownerId == request.auth.uid
   const listMatches = rulesSource.match(/allow list: if isVerifiedOwner\(userId\)[\s\S]*?resource\.data\.ownerId == request\.auth\.uid/g);
   assert.equal(listMatches?.length, 3);
+
+  // /users, /rooms, and /tournaments forbid collection scraping via list
+  const denyListMatches = rulesSource.match(/allow list: if false;/g);
+  assert.equal(denyListMatches?.length, 3);
 });
 
 test('firestore.rules enforces Dirty Dozen schema bounds synchronized with firebase-blueprint.json', () => {
   const hpProps = blueprint.entities.HumanPlayer.properties;
   const stProps = blueprint.entities.SavedTeamName.properties;
   const boProps = blueprint.entities.BotNameOverride.properties;
+  const rmProps = blueprint.entities.MultiplayerRoom.properties;
+  const tnProps = blueprint.entities.MultiplayerTournament.properties;
 
   assert.match(rulesSource, new RegExp(`data\\.name\\.size\\(\\)\\s*<=\\s*${hpProps.name.maxLength}`));
   assert.match(rulesSource, new RegExp(`data\\.name\\.size\\(\\)\\s*<=\\s*${stProps.name.maxLength}`));
   assert.match(rulesSource, new RegExp(`data\\.customName\\.size\\(\\)\\s*<=\\s*${boProps.customName.maxLength}`));
+  assert.match(rulesSource, new RegExp(`data\\.team1Name\\.size\\(\\)\\s*<=\\s*${rmProps.team1Name.maxLength}`));
+  assert.match(rulesSource, new RegExp(`data\\.tournamentName\\.size\\(\\)\\s*<=\\s*${rmProps.tournamentName.maxLength}`));
+  assert.match(rulesSource, new RegExp(`data\\.name\\.size\\(\\)\\s*<=\\s*${tnProps.name.maxLength}`));
   assert.match(rulesSource, /data\.botId\.matches\('\^bot_\(\[0-9\]\|1\[0-5\]\)\$'\)/);
+  assert.match(rulesSource, /existing\(\)\.status != 'FINISHED'/);
+  assert.match(rulesSource, /incoming\(\)\.gameVersion == existing\(\)\.gameVersion \+ 1/);
   assert.match(rulesSource, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rulesSource, /incoming\(\)\.updatedAt == request\.time/);
   assert.match(rulesSource, /incoming\(\)\.createdAt == existing\(\)\.createdAt/);

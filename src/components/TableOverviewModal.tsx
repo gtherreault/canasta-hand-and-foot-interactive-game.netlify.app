@@ -19,6 +19,7 @@ import {
   getPlayerNameColorClass,
   resolvePlayerGender,
 } from '../data/players';
+import { getSeatPerspective } from '../data/multiplayer';
 
 interface TableOverviewModalProps {
   game: GameState;
@@ -26,6 +27,7 @@ interface TableOverviewModalProps {
   selectedIds: string[];
   sortMode: HandSortOrder;
   lang: Language;
+  localSeatIndex?: 0 | 1 | 2 | 3;
   onClose: () => void;
 }
 
@@ -284,6 +286,7 @@ export const TableOverviewModal: React.FC<TableOverviewModalProps> = ({
   selectedIds,
   sortMode,
   lang,
+  localSeatIndex = 0,
   onClose,
 }) => {
   const t = COPY[lang];
@@ -297,7 +300,13 @@ export const TableOverviewModal: React.FC<TableOverviewModalProps> = ({
       scrollContainerRef.current.scrollTop = 0;
     }
   };
-  const [you, west, north, east] = game.players;
+  const perspective = getSeatPerspective(localSeatIndex);
+  const myTeamId = perspective.myTeamId;
+  const oppTeamId = perspective.oppTeamId;
+  const you = game.players[perspective.mySeatIndex];
+  const west = game.players[perspective.leftOppSeatIndex];
+  const north = game.players[perspective.partnerSeatIndex];
+  const east = game.players[perspective.rightOppSeatIndex];
   const topDiscard = game.discardPile[game.discardPile.length - 1];
   const currentPlayer = game.players[game.currentPlayerIndex];
   const currentId = currentPlayer?.id;
@@ -313,16 +322,16 @@ export const TableOverviewModal: React.FC<TableOverviewModalProps> = ({
   const justDrawnSet = new Set(justDrawnIds);
   const selectedSet = new Set(selectedIds);
   const youCards = sortCards(getActivePile(you), sortMode);
-  const sortedTeam1Melds = sortMeldsAscending(game.teamMelds.team1);
-  const sortedTeam2Melds = sortMeldsAscending(game.teamMelds.team2);
+  const sortedTeam1Melds = sortMeldsAscending(game.teamMelds[myTeamId]);
+  const sortedTeam2Melds = sortMeldsAscending(game.teamMelds[oppTeamId]);
 
   const team1PureCount = sortedTeam1Melds.filter(isPureCanasta).length;
   const team1ImpureCount = sortedTeam1Melds.filter(isImpureCanasta).length;
   const team2PureCount = sortedTeam2Melds.filter(isPureCanasta).length;
   const team2ImpureCount = sortedTeam2Melds.filter(isImpureCanasta).length;
 
-  const team1Threshold = getOpeningThreshold(game.teamScores.team1);
-  const team2Threshold = getOpeningThreshold(game.teamScores.team2);
+  const team1Threshold = getOpeningThreshold(game.teamScores[myTeamId]);
+  const team2Threshold = getOpeningThreshold(game.teamScores[oppTeamId]);
   const youOpened = hasPlayerOpened(game, you);
   const northOpened = hasPlayerOpened(game, north);
   const westOpened = hasPlayerOpened(game, west);
@@ -330,8 +339,8 @@ export const TableOverviewModal: React.FC<TableOverviewModalProps> = ({
   const team1OpenedCount = (youOpened ? 1 : 0) + (northOpened ? 1 : 0);
   const team2OpenedCount = (westOpened ? 1 : 0) + (eastOpened ? 1 : 0);
 
-  const team1Title = game.teamNames?.team1?.trim() || `${you.name} & ${north.name}`;
-  const team2Title = game.teamNames?.team2?.trim() || `${west.name} & ${east.name}`;
+  const team1Title = game.teamNames?.[myTeamId]?.trim() || `${you.name} & ${north.name}`;
+  const team2Title = game.teamNames?.[oppTeamId]?.trim() || `${west.name} & ${east.name}`;
 
   const team1Active = currentId === you.id || currentId === north.id;
   const team2Active = currentId === west.id || currentId === east.id;
@@ -489,7 +498,7 @@ export const TableOverviewModal: React.FC<TableOverviewModalProps> = ({
                       data-testid="table-team-score-team1"
                       className="text-xs sm:text-sm font-black text-slate-950"
                     >
-                      {game.teamScores.team1.toLocaleString()} pts
+                      {game.teamScores[myTeamId].toLocaleString()} pts
                     </span>
                     <span className="text-[11px] font-bold text-orange-900">
                       ·{' '}
@@ -580,7 +589,7 @@ export const TableOverviewModal: React.FC<TableOverviewModalProps> = ({
                       data-testid="table-team-score-team2"
                       className="text-xs sm:text-sm font-black text-slate-950"
                     >
-                      {game.teamScores.team2.toLocaleString()} pts
+                      {game.teamScores[oppTeamId].toLocaleString()} pts
                     </span>
                     <span className="text-[11px] font-bold text-purple-900">
                       ·{' '}
@@ -597,11 +606,11 @@ export const TableOverviewModal: React.FC<TableOverviewModalProps> = ({
                 </span>
               </div>
 
-              {/* Team 2 Players (West Bot + East Bot) */}
+              {/* Team 2 Players (Opponents) */}
               <div className="p-2.5 space-y-2 border-b border-purple-400/50">
                 <TeamPlayerRow
                   player={west}
-                  roleLabel={fr ? '(Bot 1)' : '(Bot 1)'}
+                  roleLabel={west.isHuman ? (fr ? '(Humain)' : '(Human)') : '(Bot 1)'}
                   isCurrent={currentId === west.id}
                   isOpened={westOpened}
                   isTeam1={false}
@@ -611,7 +620,7 @@ export const TableOverviewModal: React.FC<TableOverviewModalProps> = ({
                 />
                 <TeamPlayerRow
                   player={east}
-                  roleLabel={fr ? '(Bot 2)' : '(Bot 2)'}
+                  roleLabel={east.isHuman ? (fr ? '(Humain)' : '(Human)') : '(Bot 2)'}
                   isCurrent={currentId === east.id}
                   isOpened={eastOpened}
                   isTeam1={false}

@@ -189,4 +189,10 @@ export interface GameState {
   cutResults?: PlayerCutInfo[];
   actionLog?: TableActionEvent[];
   pendingGoOutRequest?: PendingGoOutRequest | null;
+  humanGoOutReply?: {
+    requesterIndex: number;
+    partnerName: string;
+    approved: boolean;
+    nonce: number;
+  } | null;
 }

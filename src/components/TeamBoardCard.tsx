@@ -40,6 +40,8 @@ interface TeamBoardCardProps {
   selectedCards: Card[];
   activeHint: PlayerHint | null;
   onExtendMeld: (meldId: string) => void;
+  isMyTeam?: boolean;
+  localPlayerId?: string;
   compactMode: boolean;
   lang: Language;
   labels: {
@@ -67,16 +69,20 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
   selectedCards,
   activeHint,
   onExtendMeld,
+  isMyTeam,
+  localPlayerId,
   compactMode,
   lang,
   labels,
 }) => {
   const fr = lang === 'fr';
-  const isTeam1 = teamId === 'team1';
+  const isTeam1 = isMyTeam ?? teamId === 'team1';
   const teamHasMelds = melds.length > 0;
   const completedMelds = melds.filter((m) => m.cards.length >= 7);
   const inProgressMelds = melds.filter((m) => m.cards.length < 7);
-  const partnerPlayer = isTeam1 ? teamPlayers[1] : undefined;
+  const partnerPlayer = isTeam1
+    ? teamPlayers.find((p) => (localPlayerId ? p.id !== localPlayerId : !p.isHuman)) ?? teamPlayers[1]
+    : undefined;
 
   const teamHasActiveTurn = teamPlayers.some((p) => p.id === activePlayerId);
 
@@ -176,17 +182,22 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
             const plNameColor = getPlayerNameColorOnLightClass(plGender, isActive);
             const plOpened = hasPlayerOpened(game, pl);
 
-            const roleTag = pl.isHuman
+            const isLocalHuman = localPlayerId ? pl.id === localPlayerId : isTeam1 && pl.isHuman;
+            const roleTag = isLocalHuman
               ? fr
                 ? 'VOUS'
                 : 'YOU'
-              : plSkill === 'guru'
-                ? 'GURU'
-                : plSkill === 'expert'
-                  ? 'EXP'
-                  : plSkill === 'intermediate'
-                    ? 'INT'
-                    : 'BEG';
+              : pl.isHuman
+                ? fr
+                  ? 'HUMAIN'
+                  : 'HUMAN'
+                : plSkill === 'guru'
+                  ? 'GURU'
+                  : plSkill === 'expert'
+                    ? 'EXP'
+                    : plSkill === 'intermediate'
+                      ? 'INT'
+                      : 'BEG';
 
             const rowTone = isActive
               ? isTeam1

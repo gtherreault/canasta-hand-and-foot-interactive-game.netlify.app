@@ -1,6 +1,6 @@
 import React from 'react';
 import { Trophy, ArrowRight, ArrowLeft, RotateCcw, BarChart3, LogOut } from 'lucide-react';
-import { Card, Language, RoundRecord } from '../types/canasta';
+import { Card, Language, RoundRecord, TeamId } from '../types/canasta';
 import { getOpeningThreshold, getUnmeldedCardPenalty } from '../engine/canastaRules';
 import { COPY } from '../i18n/translations';
 import { getPlayerNameColorClass, resolvePlayerGender } from '../data/players';
@@ -11,8 +11,11 @@ interface RoundSummaryModalProps {
   maxRounds?: number;
   team1Score: number;
   team2Score: number;
+  myTeamId?: TeamId;
   youTeamName?: string;
   oppTeamName?: string;
+  waitingForHostMessage?: string | null;
+  playAgainLabel?: string;
   onNextRound: () => void;
   onPlayAgain: () => void;
   onBackToTable?: () => void;
@@ -87,8 +90,11 @@ export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
   maxRounds = 4,
   team1Score,
   team2Score,
+  myTeamId = 'team1',
   youTeamName,
   oppTeamName,
+  waitingForHostMessage,
+  playAgainLabel,
   onNextRound,
   onPlayAgain,
   onBackToTable,
@@ -102,8 +108,8 @@ export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
   const enteringFifthRound = !isGameOver && roundRecord.roundNumber === 4 && effectiveMaxRounds >= 5;
   const youTeamLabel = youTeamName || t.youTeam;
   const oppTeamLabel = oppTeamName || t.oppTeam;
-  const r1 = roundRecord.team1;
-  const r2 = roundRecord.team2;
+  const r1 = myTeamId === 'team2' ? roundRecord.team2 : roundRecord.team1;
+  const r2 = myTeamId === 'team2' ? roundRecord.team1 : roundRecord.team2;
 
   const team1WonMatch = team1Score > team2Score;
   const isTie = team1Score === team2Score;
@@ -410,27 +416,33 @@ export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
               <span>{t.quitBtn}</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={isGameOver ? onPlayAgain : onNextRound}
-            className="flex-1 min-h-[48px] rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-emerald-950/50 cursor-pointer"
-          >
-            {isGameOver ? (
-              <>
-                <RotateCcw className="w-4 h-4" />
-                {t.playAgain}
-              </>
-            ) : (
-              <>
-                {enteringFifthRound
-                  ? fr
-                    ? 'Lancer la 5e manche'
-                    : 'Start Round 5'
-                  : t.nextRound}
-                <ArrowRight className="w-4 h-4" />
-              </>
-            )}
-          </button>
+          {!isGameOver && waitingForHostMessage ? (
+            <div className="flex-1 min-h-[48px] px-3 rounded-xl bg-slate-800/90 border border-amber-400/35 text-amber-200 font-bold text-xs sm:text-sm flex items-center justify-center text-center">
+              {waitingForHostMessage}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={isGameOver ? onPlayAgain : onNextRound}
+              className="flex-1 min-h-[48px] rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-emerald-950/50 cursor-pointer"
+            >
+              {isGameOver ? (
+                <>
+                  <RotateCcw className="w-4 h-4" />
+                  {playAgainLabel || t.playAgain}
+                </>
+              ) : (
+                <>
+                  {enteringFifthRound
+                    ? fr
+                      ? 'Lancer la 5e manche'
+                      : 'Start Round 5'
+                    : t.nextRound}
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
     </div>

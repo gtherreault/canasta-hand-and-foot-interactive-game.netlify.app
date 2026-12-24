@@ -3,10 +3,12 @@ import {
   ArrowLeft,
   Download,
   Printer,
+  Search,
   Trash2,
   Trophy,
   Upload,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import { GameState, Language, SavedCustomPlayer } from '../types/canasta';
@@ -27,11 +29,21 @@ import {
 } from '../data/botLeague';
 import { LeagueStatsViewer, printLeagueReportHtml } from './LeagueStatsViewer';
 import { buildHumanStandingsReportHtml, openAndPrintReportHtml } from '../data/reportHtml';
+import {
+  MultiplayerTournamentDoc,
+  RecentTournamentEntry,
+  loadRecentTournaments,
+  loadSharedTournament,
+} from '../data/multiplayer';
 
-export function recordCompletedMatch(game: GameState, customPlayers: SavedCustomPlayer[]) {
+export function recordCompletedMatch(
+  game: GameState,
+  customPlayers: SavedCustomPlayer[],
+  options?: { isMultiplayer?: boolean }
+) {
   if (game.status !== 'GAME_OVER') return;
   const current = loadHumanStandingsStore();
-  const { store } = recordHumanMatchOnStore(current, game, customPlayers);
+  const { store } = recordHumanMatchOnStore(current, game, customPlayers, options);
   saveHumanStandingsStore(store);
 }
 
@@ -39,6 +51,7 @@ export interface StandingsModalProps {
   open: boolean;
   lang: Language;
   currentHumanName?: string;
+  initialTournamentSlug?: string | null;
   onClearHumanCareerStats?: () => void;
   onClose: () => void;
 }
@@ -47,6 +60,7 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
   open,
   lang,
   currentHumanName,
+  initialTournamentSlug,
   onClearHumanCareerStats,
   onClose,
 }) => {
@@ -57,6 +71,10 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
   const [selectedHuman, setSelectedHuman] = useState<string>(currentHumanName || 'You');
   const [confirmClearOpen, setConfirmClearOpen] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [tournamentQuery, setTournamentQuery] = useState('');
+  const [activeTournament, setActiveTournament] = useState<MultiplayerTournamentDoc | null>(null);
+  const [tournamentLoading, setTournamentLoading] = useState(false);
+  const [recentTournaments, setRecentTournaments] = useState<RecentTournamentEntry[]>([]);
 
   const sortedTeamsRef = useRef<TeamStatRecord[]>([]);
   const sortedPlayersRef = useRef<PlayerStatRecord[]>([]);
@@ -81,11 +99,43 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
     };
   }, []);
 
+  const handleLoadTournament = useCallback(
+    async (rawNameOrSlug: string) => {
+      const clean = rawNameOrSlug.trim();
+      if (!clean) return;
+      setTournamentLoading(true);
+      try {
+        const docData = await loadSharedTournament(clean);
+        if (!docData) {
+          flashNotice(
+            lang === 'fr'
+              ? `Aucun tournoi trouvé pour « ${clean} ». Terminez au moins un match dans ce tournoi pour créer son classement.`
+              : `No tournament found for "${clean}" yet. Finish at least one match in that tournament to create its leaderboard.`
+          );
+          return;
+        }
+        setActiveTournament(docData);
+        setSelectedLeague(null);
+        setRecentTournaments(loadRecentTournaments());
+      } catch {
+        flashNotice(
+          lang === 'fr'
+            ? 'Impossible de charger le tournoi partagé (vérifiez la connexion ou Anonymous Auth).'
+            : 'Could not load shared tournament (check connection or Anonymous Auth).'
+        );
+      } finally {
+        setTournamentLoading(false);
+      }
+    },
+    [flashNotice, lang]
+  );
+
   useEffect(() => {
     if (open) {
       const fresh = loadHumanStandingsStore();
       setStoreState(fresh);
       setConfirmClearOpen(false);
+      setRecentTournaments(loadRecentTournaments());
       const recorded = listHumanPlayersInStore(fresh);
       if (currentHumanName && currentHumanName.trim()) {
         setSelectedHuman(currentHumanName.trim());
@@ -94,8 +144,14 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
       } else {
         setSelectedHuman('You');
       }
+      if (initialTournamentSlug) {
+        setTournamentQuery(initialTournamentSlug);
+        void handleLoadTournament(initialTournamentSlug);
+      } else {
+        setActiveTournament(null);
+      }
     }
-  }, [open, currentHumanName]);
+  }, [open, currentHumanName, initialTournamentSlug, handleLoadTournament]);
 
   const handleSortedChange = useCallback(
     (teams: TeamStatRecord[], players: PlayerStatRecord[]) => {
@@ -173,6 +229,15 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
       hintFr: '2 adversaires IA de niveaux différents',
       tone: 'text-purple-300',
     },
+    multiplayer: {
+      en: 'Multiplayer (Friends)',
+      fr: 'Multijoueur (Amis)',
+      shortEn: 'Multiplayer',
+      shortFr: 'Multijoueur',
+      hintEn: '2–4 player room-code matches played on this device',
+      hintFr: 'Parties 2 à 4 joueurs avec code de table',
+      tone: 'text-cyan-300',
+    },
   };
 
   const handleExportJson = () => {
@@ -229,6 +294,16 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
   };
 
   const handlePrint = () => {
+    if (activeTournament) {
+      printLeagueReportHtml(
+        `${activeTournament.name} (${activeTournament.matchesRecorded} ${fr ? 'matchs' : 'matches'})`,
+        fr ? 'Rapport Classement Tournoi Multijoueur' : 'Shared Multiplayer Tournament Report',
+        sortedTeamsRef.current,
+        sortedPlayersRef.current,
+        lang
+      );
+      return;
+    }
     if (selectedLeague) {
       const title = leagueMeta[selectedLeague][fr ? 'fr' : 'en'];
       printLeagueReportHtml(
@@ -262,10 +337,13 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2 bg-slate-950/75">
           <div className="flex items-center gap-2.5 min-w-0">
-            {selectedLeague ? (
+            {selectedLeague || activeTournament ? (
               <button
                 type="button"
-                onClick={() => setSelectedLeague(null)}
+                onClick={() => {
+                  setSelectedLeague(null);
+                  setActiveTournament(null);
+                }}
                 className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-amber-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
                 aria-label={fr ? 'Retour aux ligues' : 'Back to leagues'}
               >
@@ -278,18 +356,24 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
             )}
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-extrabold text-white truncate">
-                {selectedLeague
-                  ? leagueMeta[selectedLeague][fr ? 'fr' : 'en']
-                  : fr
-                    ? 'Classements Humain vs IA'
-                    : 'Human vs AI Standings'}
+                {activeTournament
+                  ? activeTournament.name
+                  : selectedLeague
+                    ? leagueMeta[selectedLeague][fr ? 'fr' : 'en']
+                    : fr
+                      ? 'Classements Humain vs IA & Amis'
+                      : 'Human vs AI & Friends Standings'}
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
-                {selectedLeague
-                  ? leagueMeta[selectedLeague][fr ? 'hintFr' : 'hintEn']
-                  : fr
-                    ? 'Suivez et comparez vos performances réelles contre chaque niveau de bots IA.'
-                    : 'Compare your real match results against every AI bot difficulty level.'}
+                {activeTournament
+                  ? fr
+                    ? `Tournoi partagé · ${activeTournament.matchesRecorded} partie(s) enregistrée(s)`
+                    : `Shared Tournament · ${activeTournament.matchesRecorded} match(es) recorded`
+                  : selectedLeague
+                    ? leagueMeta[selectedLeague][fr ? 'hintFr' : 'hintEn']
+                    : fr
+                      ? 'Suivez vos performances réelles contre les bots IA et vos tournois entre amis.'
+                      : 'Track your real match results against AI bots and shared multiplayer tournaments.'}
               </p>
             </div>
           </div>
@@ -334,8 +418,59 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
         )}
 
         {/* Body */}
-        {selectedLeague === null ? (
+        {selectedLeague === null && activeTournament === null ? (
           <div className="p-4 overflow-y-auto flex-1 space-y-5">
+            {/* Shared Multiplayer Tournament Lookup */}
+            <div className="rounded-2xl bg-cyan-950/30 border border-cyan-400/35 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="text-xs font-extrabold text-cyan-200 uppercase tracking-wider flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-cyan-300" />
+                  {fr ? 'Classement de Tournoi Partagé (Multijoueur)' : 'Shared Tournament Leaderboard (Multiplayer)'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={tournamentQuery}
+                  onChange={(e) => setTournamentQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleLoadTournament(tournamentQuery);
+                  }}
+                  placeholder={fr ? 'Nom du tournoi (ex. Rimouski 2026)' : 'Tournament name (e.g. Rimouski 2026)'}
+                  className="flex-1 min-h-[38px] px-3 rounded-xl bg-slate-950 border border-white/15 text-xs font-bold text-white focus:outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="button"
+                  disabled={tournamentLoading || !tournamentQuery.trim()}
+                  onClick={() => void handleLoadTournament(tournamentQuery)}
+                  className="min-h-[38px] px-3 rounded-xl bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>{tournamentLoading ? '...' : fr ? 'Ouvrir' : 'Open'}</span>
+                </button>
+              </div>
+              {recentTournaments.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[10px] font-bold text-slate-400">
+                    {fr ? 'Vos tournois :' : 'Your tournaments:'}
+                  </span>
+                  {recentTournaments.slice(0, 6).map((rt) => (
+                    <button
+                      key={rt.tournamentId}
+                      type="button"
+                      onClick={() => {
+                        setTournamentQuery(rt.name);
+                        void handleLoadTournament(rt.tournamentId);
+                      }}
+                      className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 cursor-pointer"
+                    >
+                      {rt.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             {/* Section 1: Human vs AI Level Comparison Matrix */}
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -584,12 +719,12 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
           </div>
         ) : (
           <LeagueStatsViewer
-            leagueData={detailLeagueData}
+            leagueData={activeTournament ? activeTournament.stats : detailLeagueData}
             lang={lang}
             emptyTeamsMessage={
               fr
-                ? 'Aucun match joué dans cette ligue pour le moment. Terminez un match de 4 manches contre des adversaires de ce niveau pour enregistrer vos résultats.'
-                : 'No completed matches in this league yet. Finish a 4-round match against AI opponents of this level to accumulate stats.'
+                ? 'Aucun match joué dans cette ligue pour le moment.'
+                : 'No completed matches recorded in this league yet.'
             }
             emptyPlayersMessage={
               fr

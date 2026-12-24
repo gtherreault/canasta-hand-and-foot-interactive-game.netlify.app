@@ -431,6 +431,12 @@ const HUMAN_LEAGUE_LABELS: Record<HumanLeagueId, { en: string; fr: string; short
     shortEn: 'vs Mixed',
     shortFr: 'vs Mixtes',
   },
+  multiplayer: {
+    en: 'Multiplayer (Friends)',
+    fr: 'Multijoueur (Amis)',
+    shortEn: 'Multiplayer',
+    shortFr: 'Multijoueur',
+  },
 };
 
 export function buildHumanStandingsReportHtml(

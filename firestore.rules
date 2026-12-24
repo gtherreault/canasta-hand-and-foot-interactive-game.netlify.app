@@ -20,6 +20,14 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidRoomCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 6 && code.matches('^[A-Z2-9]{4,6}$');
+    }
+
+    function isValidTournamentId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 40 && id.matches('^[a-z0-9\\-]{2,40}$');
+    }
+
     function isVerifiedOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
@@ -131,7 +139,115 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Root user ownership document
+    function isValidRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'roomCode',
+          'hostUid',
+          'status',
+          'team1Name',
+          'team2Name',
+          'tournamentId',
+          'tournamentName',
+          'seats',
+          'memberUids',
+          'gameVersion',
+          'state',
+          'pendingGoOutRequest',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode',
+          'hostUid',
+          'status',
+          'team1Name',
+          'team2Name',
+          'tournamentId',
+          'tournamentName',
+          'seats',
+          'memberUids',
+          'gameVersion',
+          'state',
+          'pendingGoOutRequest',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.roomCode is string
+        && isValidRoomCode(data.roomCode)
+        && data.roomCode == roomCode
+        && data.hostUid is string
+        && isValidId(data.hostUid)
+        && data.status is string
+        && (data.status == 'LOBBY' || data.status == 'PLAYING' || data.status == 'FINISHED')
+        && data.team1Name is string
+        && data.team1Name.size() >= 1
+        && data.team1Name.size() <= 24
+        && data.team2Name is string
+        && data.team2Name.size() >= 1
+        && data.team2Name.size() <= 24
+        && data.tournamentId is string
+        && data.tournamentId.size() <= 40
+        && (data.tournamentId == '' || isValidTournamentId(data.tournamentId))
+        && data.tournamentName is string
+        && data.tournamentName.size() <= 32
+        && data.seats is list
+        && data.seats.size() == 4
+        && data.seats[0] is map
+        && data.seats[1] is map
+        && data.seats[2] is map
+        && data.seats[3] is map
+        && data.memberUids is list
+        && data.memberUids.size() >= 1
+        && data.memberUids.size() <= 4
+        && data.memberUids[0] is string
+        && data.gameVersion is int
+        && data.gameVersion >= 0
+        && (data.state == null || data.state is map)
+        && (data.pendingGoOutRequest == null || data.pendingGoOutRequest is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTournament(data, tournamentId) {
+      return data.keys().hasAll([
+          'tournamentId',
+          'name',
+          'ownerUid',
+          'matchesRecorded',
+          'recordedMatchIds',
+          'stats',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tournamentId',
+          'name',
+          'ownerUid',
+          'matchesRecorded',
+          'recordedMatchIds',
+          'stats',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.tournamentId is string
+        && isValidTournamentId(data.tournamentId)
+        && data.tournamentId == tournamentId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 32
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.matchesRecorded is int
+        && data.matchesRecorded >= 0
+        && data.recordedMatchIds is list
+        && data.recordedMatchIds.size() <= 200
+        && (data.recordedMatchIds.size() == 0 || data.recordedMatchIds[0] is string)
+        && data.stats is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Root user ownership document (Cloud Save — requires verified Google account)
     match /users/{userId} {
       allow get: if isVerifiedOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -253,6 +369,106 @@ service cloud.firestore {
           && isValidId(botId)
           && hasParentUserDoc(userId);
       }
+    }
+
+    // Room-Code Multiplayer Tables (supports Anonymous guest auth + Google auth)
+    match /rooms/{roomCode} {
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().hostUid == request.auth.uid
+        && incoming().status == 'LOBBY'
+        && incoming().gameVersion == 0
+        && incoming().state == null
+        && incoming().pendingGoOutRequest == null
+        && request.auth.uid in incoming().memberUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && existing().status != 'FINISHED'
+        && incoming().roomCode == existing().roomCode
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Guest or member joins/switches/leaves a seat in Lobby
+          (
+            existing().status == 'LOBBY'
+            && incoming().status == 'LOBBY'
+            && existing().hostUid in incoming().memberUids
+            && incoming().diff(existing()).affectedKeys().hasOnly(['seats', 'memberUids', 'updatedAt'])
+          )
+          // Action 2: Host edits lobby settings or starts match
+          || (
+            existing().status == 'LOBBY'
+            && request.auth.uid == existing().hostUid
+            && existing().hostUid in incoming().memberUids
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'team1Name',
+              'team2Name',
+              'tournamentId',
+              'tournamentName',
+              'seats',
+              'memberUids',
+              'status',
+              'gameVersion',
+              'state',
+              'pendingGoOutRequest',
+              'updatedAt'
+            ])
+          )
+          // Action 3: Seated member applies a game turn / cut / go-out response
+          || (
+            existing().status == 'PLAYING'
+            && request.auth.uid in existing().memberUids
+            && (incoming().status == 'PLAYING' || incoming().status == 'FINISHED')
+            && incoming().gameVersion == existing().gameVersion + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'gameVersion',
+              'state',
+              'pendingGoOutRequest',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && existing().hostUid == request.auth.uid;
+    }
+
+    // Shared Multi-Session Tournaments (keyed by group slug; no list scraping)
+    match /tournaments/{tournamentId} {
+      allow get: if isSignedIn() && isValidTournamentId(tournamentId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidTournamentId(tournamentId)
+        && isValidTournament(incoming(), tournamentId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidTournamentId(tournamentId)
+        && isValidTournament(incoming(), tournamentId)
+        && incoming().tournamentId == existing().tournamentId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().matchesRecorded >= existing().matchesRecorded
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'matchesRecorded',
+          'recordedMatchIds',
+          'stats',
+          'updatedAt'
+        ]);
+      allow delete: if isSignedIn()
+        && isValidTournamentId(tournamentId)
+        && existing().ownerUid == request.auth.uid;
     }
   }
 }

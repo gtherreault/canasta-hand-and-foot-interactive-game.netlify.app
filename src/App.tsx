@@ -35,6 +35,7 @@ import {
   SlidersHorizontal,
   Cloud,
   Plus,
+  Wifi,
 } from 'lucide-react';
 import {
   User as FirebaseUser,
@@ -130,6 +131,22 @@ import { AvatarPhotosModal } from './components/AvatarPhotosModal';
 import { StandingsModal, recordCompletedMatch } from './components/StandingsModal';
 import { AdminModal } from './components/AdminModal';
 import { IntroSequenceOverlay } from './components/IntroSequenceOverlay';
+import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
+import {
+  ActiveMultiplayerSession,
+  MultiplayerRoomDoc,
+  PendingGoOutRequest as MpPendingGoOutRequest,
+  buildMultiplayerRoundState,
+  clearActiveMultiplayerSession,
+  getSeatPerspective,
+  isValidRoomCodeClient,
+  leaveMultiplayerRoom,
+  normalizeRoomCode,
+  pushRoomGameState,
+  recordMatchToSharedTournament,
+  saveActiveMultiplayerSession,
+  subscribeToRoom,
+} from './data/multiplayer';
 import { shouldSkipIntroFromSearch } from './data/introSequence';
 import { renamePlayerInStandingsStore } from './data/botLeague';
 import jgLogo from './assets/images/jg_logo.webp';
@@ -266,8 +283,22 @@ function reconcileBotLineup(
 }
 
 export default function App() {
+  const initialRoomCodeFromUrl = useMemo<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = new URLSearchParams(window.location.search).get('room');
+      if (!raw) return null;
+      const normalized = normalizeRoomCode(raw);
+      return isValidRoomCodeClient(normalized) ? normalized : null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const [showIntroSequence, setShowIntroSequence] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? !shouldSkipIntroFromSearch(window.location.search) : true
+    typeof window !== 'undefined'
+      ? !initialRoomCodeFromUrl && !shouldSkipIntroFromSearch(window.location.search)
+      : true
   );
 
   const [lang, setLang] = useState<Language>(() => {
@@ -440,7 +471,39 @@ export default function App() {
     return null;
   });
 
+  const [mpLobbyOpen, setMpLobbyOpen] = useState<boolean>(() => Boolean(initialRoomCodeFromUrl));
+  const [mpInitialJoinCode, setMpInitialJoinCode] = useState<string | null>(initialRoomCodeFromUrl);
+  const [mpSession, setMpSession] = useState<ActiveMultiplayerSession | null>(null);
+  const [mpRoom, setMpRoom] = useState<MultiplayerRoomDoc | null>(null);
+  const [standingsTournamentSlug, setStandingsTournamentSlug] = useState<string | null>(null);
+  const mpRecordedMatchKeyRef = useRef<string | null>(null);
+  const mpHandledGoOutNonceRef = useRef<number>(0);
+  const mpPendingFinishActionRef = useRef<
+    { kind: 'meld'; mode: 'new' | 'extend' } | { kind: 'extend'; meldId: string } | null
+  >(null);
+
+  const isMultiplayer = Boolean(mpSession);
+  const localSeatIndex: 0 | 1 | 2 | 3 = mpSession ? mpSession.seatIndex : 0;
+  const seatPerspective = useMemo(() => getSeatPerspective(localSeatIndex), [localSeatIndex]);
+  const myTeamId: TeamId = seatPerspective.myTeamId;
+  const oppTeamId: TeamId = seatPerspective.oppTeamId;
+  const partnerSeatIndex = seatPerspective.partnerSeatIndex;
+  const isMpHost = Boolean(mpSession && mpRoom && mpRoom.hostUid === mpSession.uid);
+
+  const commitGameState = useCallback(
+    (nextState: GameState, pendingReq: MpPendingGoOutRequest | null = null) => {
+      setGame(nextState);
+      if (mpSession) {
+        void pushRoomGameState(mpSession.roomCode, nextState, pendingReq).catch((err) => {
+          console.error('Multiplayer state sync failed:', err);
+        });
+      }
+    },
+    [mpSession]
+  );
+
   useEffect(() => {
+    if (mpSession) return;
     try {
       if (game && game.status !== 'GAME_OVER') {
         localStorage.setItem(STORAGE_GAME_KEY, JSON.stringify(game));
@@ -450,7 +513,7 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [game]);
+  }, [game, mpSession]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [sortMode, setSortMode] = useState<HandSortOrder>('asc');
   const [meldTab, setMeldTab] = useState<'both' | 'team1' | 'team2'>('both');
@@ -652,18 +715,19 @@ export default function App() {
     });
 
     const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setCloudUser(user);
-      if (!user) {
+      const googleUser = user && !user.isAnonymous ? user : null;
+      setCloudUser(googleUser);
+      if (!googleUser) {
         lastSyncedUidRef.current = null;
         return;
       }
-      if (!user.emailVerified || lastSyncedUidRef.current === user.uid) {
+      if (!googleUser.emailVerified || lastSyncedUidRef.current === googleUser.uid) {
         return;
       }
-      lastSyncedUidRef.current = user.uid;
+      lastSyncedUidRef.current = googleUser.uid;
       setCloudSyncing(true);
       void loadAndMergeCloudRoster(
-        user.uid,
+        googleUser.uid,
         customPlayersRef.current,
         savedTeamNamesRef.current,
         botOverridesRef.current
@@ -701,6 +765,70 @@ export default function App() {
     return unsubscribe;
   }, []);
 
+  // Subscribe to live Firestore multiplayer room when a room session is active
+  useEffect(() => {
+    if (!mpSession) {
+      setMpRoom(null);
+      return;
+    }
+
+    const unsub = subscribeToRoom(
+      mpSession.roomCode,
+      (room) => {
+        setMpRoom(room);
+        if (!room) return;
+
+        // Keep local seat synced if the user switched seats in the lobby
+        const mySeat = room.seats.find((s) => !s.isBot && s.uid === mpSession.uid);
+        if (mySeat && mySeat.seatIndex !== mpSession.seatIndex) {
+          const updatedSession: ActiveMultiplayerSession = {
+            ...mpSession,
+            seatIndex: mySeat.seatIndex,
+            tournamentId: room.tournamentId,
+            tournamentName: room.tournamentName,
+          };
+          setMpSession(updatedSession);
+          saveActiveMultiplayerSession(updatedSession);
+        }
+
+        if ((room.status === 'PLAYING' || room.status === 'FINISHED') && room.state) {
+          setGame(room.state);
+          setMpLobbyOpen(false);
+
+          // Deliver cross-phone partner go-out reply to the requesting player
+          const reply = room.state.humanGoOutReply;
+          const activeSeat = mySeat ? mySeat.seatIndex : mpSession.seatIndex;
+          if (
+            reply &&
+            reply.requesterIndex === activeSeat &&
+            reply.nonce > mpHandledGoOutNonceRef.current
+          ) {
+            mpHandledGoOutNonceRef.current = reply.nonce;
+            setHumanGoOutApproved(reply.approved);
+            const pendingAction = mpPendingFinishActionRef.current;
+            mpPendingFinishActionRef.current = null;
+            setPartnerAskModal({
+              approved: reply.approved,
+              message: reply.approved
+                ? fr
+                  ? `${reply.partnerName} a dit OUI — vous pouvez terminer la manche !`
+                  : `${reply.partnerName} said YES — you may finish the round!`
+                : fr
+                  ? `${reply.partnerName} a dit NON — gardez au moins une carte et continuez à jouer.`
+                  : `${reply.partnerName} said NO — keep at least 1 card and continue playing.`,
+              pendingFinish: reply.approved ? pendingAction ?? undefined : undefined,
+            });
+          }
+        }
+      },
+      (err) => {
+        console.error('Multiplayer room sync error:', err);
+      }
+    );
+
+    return unsub;
+  }, [mpSession?.roomCode, mpSession?.uid, fr]);
+
   // Keep the 3 chosen table players distinct from the human player's name and synced with roster
   useEffect(() => {
     setSelectedBots((prev) => {
@@ -735,15 +863,15 @@ export default function App() {
     if (recordedGameOverRef.current) return;
     recordedGameOverRef.current = true;
 
-    const t1 = game.teamScores.team1;
-    const t2 = game.teamScores.team2;
-    const won = t1 > t2;
+    const myScore = game.teamScores[myTeamId];
+    const oppScore = game.teamScores[oppTeamId];
+    const won = myScore > oppScore;
 
     setStats((prev) => {
       const next: MatchStats = {
         gamesPlayed: prev.gamesPlayed + 1,
         gamesWon: prev.gamesWon + (won ? 1 : 0),
-        bestScore: Math.max(prev.bestScore, t1),
+        bestScore: Math.max(prev.bestScore, myScore),
       };
       try {
         localStorage.setItem(STORAGE_STATS_KEY, JSON.stringify(next));
@@ -753,8 +881,24 @@ export default function App() {
       return next;
     });
 
-    recordCompletedMatch(game, customPlayers);
-  }, [game, customPlayers]);
+    recordCompletedMatch(game, customPlayers, { isMultiplayer });
+
+    if (mpSession && mpRoom?.tournamentId) {
+      const matchKey = `${mpRoom.tournamentId}:${mpRoom.roomCode}`;
+      if (mpRecordedMatchKeyRef.current !== matchKey) {
+        mpRecordedMatchKeyRef.current = matchKey;
+        void recordMatchToSharedTournament({
+          tournamentId: mpRoom.tournamentId,
+          tournamentName: mpRoom.tournamentName || mpRoom.tournamentId,
+          matchId: mpRoom.roomCode,
+          game,
+          customPlayers,
+        }).catch((err) => {
+          console.error('Failed to record shared tournament match:', err);
+        });
+      }
+    }
+  }, [game, customPlayers, isMultiplayer, myTeamId, oppTeamId, mpSession, mpRoom]);
 
   const handleClearHumanCareerStats = useCallback(() => {
     const empty: MatchStats = { gamesPlayed: 0, gamesWon: 0, bestScore: 0 };
@@ -770,35 +914,40 @@ export default function App() {
     setShowIntroSequence(false);
   }, []);
 
-  // Automated Bot Turn Loop (comfortably paced at 2.6s so you can follow every play, with Pause & Partner-Ask support)
+  // Automated Bot Turn Loop (solo: runs locally; multiplayer: host runs AI seats and syncs to Firestore)
   useEffect(() => {
     if (!game || game.status !== 'PLAYING') return;
     if (showIntroSequence || botPaused || quitConfirmOpen || game.pendingGoOutRequest) return;
+    if (mpSession && (!isMpHost || mpRoom?.pendingGoOutRequest)) return;
     const current = game.players[game.currentPlayerIndex];
     if (!current || current.isHuman) return;
 
     const timer = window.setTimeout(() => {
-      setGame((prev) => {
-        if (!prev || prev.status !== 'PLAYING' || prev.pendingGoOutRequest) return prev;
-        const p = prev.players[prev.currentPlayerIndex];
-        if (!p || p.isHuman) return prev;
-        const updated = executeBotTurn(prev);
-        soundFx.playTap();
-        return updated;
-      });
+      const updated = executeBotTurn(game);
+      soundFx.playTap();
+      commitGameState(updated);
     }, 2600);
 
     return () => window.clearTimeout(timer);
-  }, [game, showIntroSequence, botPaused, quitConfirmOpen]);
+  }, [
+    game,
+    showIntroSequence,
+    botPaused,
+    quitConfirmOpen,
+    mpSession,
+    isMpHost,
+    mpRoom?.pendingGoOutRequest,
+    commitGameState,
+  ]);
 
   // Reset per-turn teammate go-out approval, meld undo stack, and active hint on new draw/turn
   useEffect(() => {
-    if (!game || game.currentPlayerIndex !== 0 || game.turnPhase === 'DRAW') {
+    if (!game || game.currentPlayerIndex !== localSeatIndex || game.turnPhase === 'DRAW') {
       setHumanGoOutApproved(null);
       setActiveHint(null);
       setTurnMeldHistory([]);
     }
-  }, [game?.currentPlayerIndex, game?.turnPhase, game?.roundNumber]);
+  }, [game?.currentPlayerIndex, game?.turnPhase, game?.roundNumber, localSeatIndex]);
 
   // When a round finishes, show BOTH teams' table melds first with a clear summary banner before opening stats modal
   useEffect(() => {
@@ -827,7 +976,7 @@ export default function App() {
       const pl = game.players[i];
       if (!prevFlags[i] && pl.inFoot && game.status === 'PLAYING') {
         const canContinue = pl.isHuman
-          ? game.currentPlayerIndex === 0
+          ? game.currentPlayerIndex === i
           : game.lastActionText.includes('kept playing');
         setFootPopup({
           player: pl,
@@ -1587,6 +1736,30 @@ export default function App() {
 
   const handleSaveGame = (exitToMenu = false) => {
     if (!game) return;
+    if (mpSession) {
+      soundFx.playMeld();
+      if (exitToMenu) {
+        setQuitConfirmOpen(false);
+        setSelectedIds([]);
+        clearJustDrawn();
+        setTableViewOpen(false);
+        setBotPaused(false);
+        setActiveHint(null);
+        setWildPairings({});
+        setImpureBuilderOpen(false);
+        setPartnerAskModal(null);
+        setMpSession(null);
+        setMpRoom(null);
+        setGame(null);
+      } else {
+        showFeedback(
+          fr
+            ? `Salle ${mpSession.roomCode} synchronisée en temps réel ! Vous pouvez revenir avec ce code.`
+            : `Room ${mpSession.roomCode} is synced live! Rejoin anytime with this room code.`
+        );
+      }
+      return;
+    }
     try {
       const snapshot = structuredClone(game) as GameState;
       localStorage.setItem(STORAGE_GAME_KEY, JSON.stringify(snapshot));
@@ -1620,6 +1793,13 @@ export default function App() {
 
   const handleQuitWithoutSaving = () => {
     soundFx.playTap();
+    if (mpSession) {
+      const code = mpSession.roomCode;
+      clearActiveMultiplayerSession();
+      void leaveMultiplayerRoom(code, lang);
+      setMpSession(null);
+      setMpRoom(null);
+    }
     setQuitConfirmOpen(false);
     setSelectedIds([]);
     clearJustDrawn();
@@ -1638,10 +1818,32 @@ export default function App() {
   };
 
   const handleAnswerPartnerGoOut = (approved: boolean) => {
-    if (!game || !game.pendingGoOutRequest) return;
+    if (!game) return;
     soundFx.playTap();
+    // Case 1: Human partner in multiplayer asked us across devices
+    if (mpRoom?.pendingGoOutRequest && mpRoom.pendingGoOutRequest.partnerSeatIndex === localSeatIndex) {
+      const req = mpRoom.pendingGoOutRequest;
+      const myName = game.players[localSeatIndex]?.name ?? 'Partner';
+      const next = structuredClone(game) as GameState;
+      next.humanGoOutReply = {
+        requesterIndex: req.requesterSeatIndex,
+        partnerName: myName,
+        approved,
+        nonce: Date.now(),
+      };
+      next.lastActionText = approved
+        ? `${myName} approved ${req.requesterName} finishing the round!`
+        : `${myName} asked ${req.requesterName} not to finish this turn.`;
+      next.lastActionTextFr = approved
+        ? `${myName} a accepté que ${req.requesterName} termine la manche !`
+        : `${myName} a demandé à ${req.requesterName} de continuer à jouer.`;
+      commitGameState(next, null);
+      return;
+    }
+    // Case 2: Bot partner asked us
+    if (!game.pendingGoOutRequest) return;
     const updated = executeBotTurn(game, approved);
-    setGame(updated);
+    commitGameState(updated);
   };
 
   const handleAskPartnerToFinish = (
@@ -1649,16 +1851,37 @@ export default function App() {
   ) => {
     if (!game) return;
     soundFx.playTap();
-    const reply = evaluateBotPartnerGoOutAnswer(game, 2);
+    const partner = game.players[partnerSeatIndex];
+    // Cross-device human partner approval in multiplayer
+    if (mpSession && partner?.isHuman) {
+      const partnerAssessment = assessPartnerGoOutWithThrees(game, partnerSeatIndex);
+      const hp = game.players[localSeatIndex];
+      mpPendingFinishActionRef.current = pendingFinish ?? null;
+      const req: MpPendingGoOutRequest = {
+        requesterSeatIndex: localSeatIndex,
+        partnerSeatIndex,
+        requesterName: hp?.name ?? 'Player',
+        partnerHasThree: partnerAssessment.threesInHand > 0,
+      };
+      commitGameState(game, req);
+      showFeedback(
+        fr
+          ? `Demande envoyée à ${partner.name}... en attente de sa réponse.`
+          : `Asked ${partner.name} to finish... waiting for their answer.`
+      );
+      return;
+    }
+
+    const reply = evaluateBotPartnerGoOutAnswer(game, partnerSeatIndex);
     setHumanGoOutApproved(reply.approved);
     let reasonText = fr ? reply.reasonFr : reply.reasonEn;
     // If partner says NO while human has already melded down to 1 card in Foot, bring back the last placed cards so they can discard validly
-    const hp = game.players[0];
+    const hp = game.players[localSeatIndex];
     if (!reply.approved && hp?.inFoot && hp.foot.length === 1 && turnMeldHistory.length > 0) {
       const restored = turnMeldHistory[turnMeldHistory.length - 1];
       setTurnMeldHistory((prev) => prev.slice(0, -1));
       setSelectedIds([]);
-      setGame(restored);
+      commitGameState(restored);
       reasonText = fr
         ? `${reply.reasonFr} Vos dernières cartes placées ont été remises en main pour que vous puissiez défausser validement.`
         : `${reply.reasonEn} Your last placed cards were returned to your hand so you can end your turn with a valid discard.`;
@@ -1677,7 +1900,7 @@ export default function App() {
     setTurnMeldHistory((prev) => prev.slice(0, -1));
     setSelectedIds([]);
     setActiveHint(null);
-    setGame(restored);
+    commitGameState(restored);
     showFeedback(
       fr
         ? 'Dernières cartes placées remises en main.'
@@ -1689,17 +1912,19 @@ export default function App() {
     if (!game || game.status !== 'CUT_DECK') return;
     soundFx.playTap();
     const next = structuredClone(game) as GameState;
-    next.players[0].personalDeck = shufflePersonalDeck(next.players[0].personalDeck);
-    setGame(next);
+    next.players[localSeatIndex].personalDeck = shufflePersonalDeck(
+      next.players[localSeatIndex].personalDeck
+    );
+    commitGameState(next);
   };
 
   const handlePerformCut = (cutCount: number) => {
     if (!game || game.status !== 'CUT_DECK') return;
     const resolved = resolveCutPhase(game, cutCount);
-    const humanBonus = resolved.players[0]?.bonusEarned;
+    const humanBonus = resolved.players[localSeatIndex]?.bonusEarned;
     if (humanBonus) soundFx.playCanasta();
     else soundFx.playMeld();
-    setGame(resolved);
+    commitGameState(resolved);
   };
 
   const handleFirstPlayerCutSound = (kind: 'cut' | 'tie' | 'win') => {
@@ -1716,7 +1941,7 @@ export default function App() {
     if (game.roundNumber === 1 && typeof winnerPlayerIndex === 'number') {
       const safeWinner = ((Math.trunc(winnerPlayerIndex) % 4) + 4) % 4;
       const starterName = game.players[safeWinner]?.name ?? game.players[0]?.name ?? 'You';
-      setGame({
+      commitGameState({
         ...game,
         status: 'PLAYING',
         currentPlayerIndex: safeWinner,
@@ -1727,7 +1952,7 @@ export default function App() {
       });
       return;
     }
-    setGame({ ...game, status: 'PLAYING' });
+    commitGameState({ ...game, status: 'PLAYING' });
   };
 
   const toggleMute = () => {
@@ -1736,8 +1961,10 @@ export default function App() {
     soundFx.muted = next;
   };
 
-  const humanPlayer: Player | undefined = game?.players[0];
-  const isHumanTurn = Boolean(game && game.status === 'PLAYING' && game.currentPlayerIndex === 0);
+  const humanPlayer: Player | undefined = game?.players[localSeatIndex];
+  const isHumanTurn = Boolean(
+    game && game.status === 'PLAYING' && game.currentPlayerIndex === localSeatIndex
+  );
   const humanHasOpened = Boolean(game && humanPlayer && hasPlayerOpened(game, humanPlayer));
 
   // Order human hand by rank (asc/desc) while visually seating any dragged wild cards directly beside their chosen natural rank
@@ -1923,12 +2150,12 @@ export default function App() {
     if (!game || selectedCards.length === 0) return null;
     return groupSelectionIntoMelds(
       selectedCards,
-      game.teamMelds.team1,
+      game.teamMelds[myTeamId],
       humanHasOpened,
       'new',
       wildPairings
     );
-  }, [game, selectedCards, wildPairings, humanHasOpened]);
+  }, [game, selectedCards, wildPairings, humanHasOpened, myTeamId]);
 
   // Human Draw 2 from Personal Deck
   const handleDrawTwo = () => {
@@ -1936,11 +2163,11 @@ export default function App() {
     soundFx.playTap();
 
     const next = structuredClone(game) as GameState;
-    const p = next.players[0];
-    const drawn = drawCardsForPlayer(next, 0, 2);
+    const p = next.players[localSeatIndex];
+    const drawn = drawCardsForPlayer(next, localSeatIndex, 2);
 
     if (drawn.length === 0) {
-      setGame(
+      commitGameState(
         finalizeRound(
           next,
           null,
@@ -1964,10 +2191,14 @@ export default function App() {
     }, 5000);
 
     next.turnPhase = 'PLAY';
-    next.lastActionText = `You drew ${drawn.length} cards from your deck.`;
-    next.lastActionTextFr = `Vous avez pigé ${drawn.length} cartes de votre paquet.`;
+    next.lastActionText = isMultiplayer
+      ? `${p.name} drew ${drawn.length} cards.`
+      : `You drew ${drawn.length} cards from your deck.`;
+    next.lastActionTextFr = isMultiplayer
+      ? `${p.name} a pigé ${drawn.length} cartes.`
+      : `Vous avez pigé ${drawn.length} cartes de votre paquet.`;
     setActiveHint(null);
-    setGame(next);
+    commitGameState(next);
   };
 
   // Human Take Discard Pile (only permitted if all personal decks are depleted)
@@ -1983,12 +2214,12 @@ export default function App() {
       return;
     }
     if (!isHumanTurn || game.turnPhase !== 'DRAW') return;
-    const pCheck = canPickUpDiscardPile(game, game.players[0]);
+    const pCheck = canPickUpDiscardPile(game, game.players[localSeatIndex]);
     if (!pCheck.allowed) {
       if (pCheck.reason === 'blocked') showFeedback(fr ? 'Pile bloquée par un 3.' : 'Pile is blocked by a 3.');
       else if (pCheck.reason === 'need_pair') showFeedback(fr ? 'Il faut 2 cartes naturelles identiques.' : 'Need 2 matching natural cards in hand.');
       else if (pCheck.reason === 'threshold') {
-        const req = getOpeningThreshold(game.teamScores.team1);
+        const req = getOpeningThreshold(game.teamScores[myTeamId]);
         showFeedback(
           fr
             ? `Pour ouvrir avec la pile, il faut ${req}+ pts et 1 Pur + 1 Impur.`
@@ -2000,7 +2231,7 @@ export default function App() {
 
     soundFx.playMeld();
     const next = structuredClone(game) as GameState;
-    const p = next.players[0];
+    const p = next.players[localSeatIndex];
     const pileCards = [...next.discardPile];
     const topCard = pileCards[pileCards.length - 1];
     next.discardPile = [];
@@ -2014,7 +2245,7 @@ export default function App() {
     const usedNaturals = active.filter((c) => matchingIds.has(c.id));
     const restActive = active.filter((c) => !matchingIds.has(c.id) && !extraOpeningIds.has(c.id));
 
-    placeOpeningMeldsOnTeamTable(next.teamMelds.team1, [
+    placeOpeningMeldsOnTeamTable(next.teamMelds[myTeamId], [
       { rank: topCard.rank, cards: [topCard, ...usedNaturals] },
       ...extraOpeningMelds,
     ]);
@@ -2026,11 +2257,11 @@ export default function App() {
 
     if (!humanWasOpen) {
       p.hasOpened = true;
-      next.teamOpened.team1 = true;
+      next.teamOpened[myTeamId] = true;
       appendTableAction(next, {
         type: 'open',
         playerName: p.name,
-        teamId: 'team1',
+        teamId: myTeamId,
         textEn: `${p.name} opened with the discard pile (${pileCards.length} cards)!`,
         textFr: `${p.name} a ouvert avec la défausse (${pileCards.length} cartes) !`,
       });
@@ -2038,7 +2269,7 @@ export default function App() {
       appendTableAction(next, {
         type: 'pile',
         playerName: p.name,
-        teamId: 'team1',
+        teamId: myTeamId,
         textEn: `${p.name} picked up the discard pile (${pileCards.length} cards) with ${topCard.rank}s`,
         textFr: `${p.name} a ramassé la défausse (${pileCards.length} cartes) avec des ${topCard.rank}`,
       });
@@ -2049,10 +2280,14 @@ export default function App() {
       p.inFoot = true;
       appendTableAction(next, {
         type: 'foot',
-        playerName: 'You',
-        teamId: 'team1',
-        textEn: `You picked up your 11-card Foot and keep playing!`,
-        textFr: `Vous avez ramassé votre Pied de 11 cartes et continuez à jouer !`,
+        playerName: isMultiplayer ? p.name : 'You',
+        teamId: myTeamId,
+        textEn: isMultiplayer
+          ? `${p.name} picked up their 11-card Foot and keeps playing!`
+          : `You picked up your 11-card Foot and keep playing!`,
+        textFr: isMultiplayer
+          ? `${p.name} a ramassé son Pied de 11 cartes et continue à jouer !`
+          : `Vous avez ramassé votre Pied de 11 cartes et continuez à jouer !`,
       });
       soundFx.playCanasta();
       showFeedback(
@@ -2060,15 +2295,23 @@ export default function App() {
           ? 'Main vidée ! Vous prenez votre Pied et continuez votre tour !'
           : 'Hand empty! Picked up your Foot — continue playing!'
       );
-      next.lastActionText = `You took the pile, emptied your Hand, and picked up your Foot!`;
-      next.lastActionTextFr = `Pile prise et Main vidée — vous continuez avec votre Pied !`;
+      next.lastActionText = isMultiplayer
+        ? `${p.name} took the pile, emptied their Hand, and picked up their Foot!`
+        : `You took the pile, emptied your Hand, and picked up your Foot!`;
+      next.lastActionTextFr = isMultiplayer
+        ? `${p.name} a pris la pile et continue avec son Pied !`
+        : `Pile prise et Main vidée — vous continuez avec votre Pied !`;
     } else {
-      next.lastActionText = `You picked up the discard pile (${pileCards.length} cards) and melded ${topCard.rank}s!`;
-      next.lastActionTextFr = `Vous avez pris la pile (${pileCards.length} cartes) et étalé des ${topCard.rank} !`;
+      next.lastActionText = isMultiplayer
+        ? `${p.name} picked up the discard pile (${pileCards.length} cards) and melded ${topCard.rank}s!`
+        : `You picked up the discard pile (${pileCards.length} cards) and melded ${topCard.rank}s!`;
+      next.lastActionTextFr = isMultiplayer
+        ? `${p.name} a pris la pile (${pileCards.length} cartes) et étalé des ${topCard.rank} !`
+        : `Vous avez pris la pile (${pileCards.length} cartes) et étalé des ${topCard.rank} !`;
     }
     setSelectedIds([]);
     setMeldTab('team1');
-    setGame(next);
+    commitGameState(next);
   };
 
   // Human Meld Selected Cards (supports choosing between New Meld vs Extending Completed Canasta + explicit dragged wild placements)
@@ -2088,7 +2331,7 @@ export default function App() {
 
     const analysis = groupSelectionIntoMelds(
       effectiveCards,
-      game.teamMelds.team1,
+      game.teamMelds[myTeamId],
       humanHasOpened,
       completedRankMode,
       effectiveAssignments
@@ -2120,7 +2363,7 @@ export default function App() {
             : 'A wild card can never be placed on an already completed Canasta (7+).'
         );
       } else if (analysis.errorKey === 'need_pure_and_impure_open') {
-        const req = getOpeningThreshold(game.teamScores.team1);
+        const req = getOpeningThreshold(game.teamScores[myTeamId]);
         showFeedback(
           fr
             ? `Pour descendre, incluez au moins 1 étalement Pur + 1 Impur (${req}+ pts), même si votre partenaire a ouvert.`
@@ -2136,7 +2379,7 @@ export default function App() {
 
     setPendingMeldChoiceRanks(null);
 
-    const threshold = getOpeningThreshold(game.teamScores.team1);
+    const threshold = getOpeningThreshold(game.teamScores[myTeamId]);
     if (!humanHasOpened && analysis.totalPoints < threshold) {
       showFeedback(
         fr
@@ -2147,19 +2390,19 @@ export default function App() {
     }
 
     const next = structuredClone(game) as GameState;
-    const p = next.players[0];
+    const p = next.players[localSeatIndex];
     const active = p.inFoot ? p.foot : p.hand;
     const selectedSet = effectiveSet;
     const remainingCount = active.length - selectedSet.size;
-    const beforeCounts = getTeamCanastaCounts(next.teamMelds.team1);
+    const beforeCounts = getTeamCanastaCounts(next.teamMelds[myTeamId]);
     const wasPlayerOpenedBefore = hasPlayerOpened(next, p);
 
     // Apply melds temporarily to check Canasta completion if emptying Foot
     if (!wasPlayerOpenedBefore) {
-      placeOpeningMeldsOnTeamTable(next.teamMelds.team1, analysis.newMelds);
+      placeOpeningMeldsOnTeamTable(next.teamMelds[myTeamId], analysis.newMelds);
     } else {
       for (const nm of analysis.newMelds) {
-        next.teamMelds.team1.push({
+        next.teamMelds[myTeamId].push({
           id: `meld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           rank: nm.rank,
           cards: nm.cards,
@@ -2167,7 +2410,7 @@ export default function App() {
       }
     }
     for (const ext of analysis.extensions) {
-      const target = next.teamMelds.team1.find((m) => m.id === ext.meldId);
+      const target = next.teamMelds[myTeamId].find((m) => m.id === ext.meldId);
       if (target) target.cards.push(...ext.cards);
     }
 
@@ -2180,7 +2423,7 @@ export default function App() {
       if (
         lastCard &&
         (humanGoOutApproved === false ||
-          !canLastFootCardLegallyFinish(lastCard, next.teamMelds.team1))
+          !canLastFootCardLegallyFinish(lastCard, next.teamMelds[myTeamId]))
       ) {
         const lastLabel = formatCardShort(lastCard);
         const returnedLabels = effectiveCards.map(formatCardShort).join(', ');
@@ -2193,7 +2436,7 @@ export default function App() {
             ? fr
               ? `Votre partenaire a demandé de ne pas terminer ce tour et vous ne pouvez jamais défausser votre dernière carte (${lastLabel}). ${returnedLabels} remis en main pour défausser validement.`
               : `Your teammate asked not to end the round this turn, and you can never discard your last card (${lastLabel}). ${returnedLabels} returned to your hand so you can end your turn properly.`
-            : !canTeamGoOut(next.teamMelds.team1)
+            : !canTeamGoOut(next.teamMelds[myTeamId])
               ? fr
                 ? `Il vous faut 3 Pure + 3 Impure Canastas pour finir et vous ne pouvez jamais défausser votre dernière carte (${lastLabel}). ${returnedLabels} remis en main pour ajuster votre jeu et défausser validement.`
                 : `You need 3 Pure + 3 Impure Canastas to finish, and you can never discard your last card (${lastLabel}). ${returnedLabels} returned to your hand so you can adjust your play and discard properly.`
@@ -2206,7 +2449,7 @@ export default function App() {
     }
 
     if (p.inFoot && remainingCount === 0) {
-      if (!canTeamGoOut(next.teamMelds.team1)) {
+      if (!canTeamGoOut(next.teamMelds[myTeamId])) {
         showRuleAlert(
           fr ? 'Impossible de terminer' : 'Cannot Finish Yet',
           fr
@@ -2249,14 +2492,14 @@ export default function App() {
     else p.hand = updatedActive;
 
     p.hasOpened = true;
-    next.teamOpened.team1 = true;
+    next.teamOpened[myTeamId] = true;
 
-    const afterCounts = getTeamCanastaCounts(next.teamMelds.team1);
+    const afterCounts = getTeamCanastaCounts(next.teamMelds[myTeamId]);
     if (!wasPlayerOpenedBefore) {
       appendTableAction(next, {
         type: 'open',
         playerName: p.name,
-        teamId: 'team1',
+        teamId: myTeamId,
         textEn: `${p.name} opened (${analysis.totalPoints} pts)!`,
         textFr: `${p.name} a ouvert (${analysis.totalPoints} pts) !`,
       });
@@ -2265,20 +2508,24 @@ export default function App() {
       const diff = afterCounts.pure - beforeCounts.pure;
       appendTableAction(next, {
         type: 'pure',
-        playerName: 'You',
-        teamId: 'team1',
-        textEn: `You completed ${diff > 1 ? `${diff} Pure Canastas` : 'a Pure Canasta (+500)'}!`,
-        textFr: `Vous avez complété ${diff > 1 ? `${diff} Canastas Pures` : 'une Canasta Pure (+500)'} !`,
+        playerName: isMultiplayer ? p.name : 'You',
+        teamId: myTeamId,
+        textEn: `${isMultiplayer ? p.name : 'You'} completed ${diff > 1 ? `${diff} Pure Canastas` : 'a Pure Canasta (+500)'}!`,
+        textFr: isMultiplayer
+          ? `${p.name} a complété ${diff > 1 ? `${diff} Canastas Pures` : 'une Canasta Pure (+500)'} !`
+          : `Vous avez complété ${diff > 1 ? `${diff} Canastas Pures` : 'une Canasta Pure (+500)'} !`,
       });
     }
     if (afterCounts.impure > beforeCounts.impure) {
       const diff = afterCounts.impure - beforeCounts.impure;
       appendTableAction(next, {
         type: 'impure',
-        playerName: 'You',
-        teamId: 'team1',
-        textEn: `You completed ${diff > 1 ? `${diff} Impure Canastas` : 'an Impure Canasta (+300)'}!`,
-        textFr: `Vous avez complété ${diff > 1 ? `${diff} Canastas Impures` : 'une Canasta Impure (+300)'} !`,
+        playerName: isMultiplayer ? p.name : 'You',
+        teamId: myTeamId,
+        textEn: `${isMultiplayer ? p.name : 'You'} completed ${diff > 1 ? `${diff} Impure Canastas` : 'an Impure Canasta (+300)'}!`,
+        textFr: isMultiplayer
+          ? `${p.name} a complété ${diff > 1 ? `${diff} Canastas Impures` : 'une Canasta Impure (+300)'} !`
+          : `Vous avez complété ${diff > 1 ? `${diff} Canastas Impures` : 'une Canasta Impure (+300)'} !`,
       });
     }
 
@@ -2293,14 +2540,22 @@ export default function App() {
       p.inFoot = true;
       appendTableAction(next, {
         type: 'foot',
-        playerName: 'You',
-        teamId: 'team1',
-        textEn: `You picked up your 11-card Foot and keep playing!`,
-        textFr: `Vous avez ramassé votre Pied de 11 cartes et continuez à jouer !`,
+        playerName: isMultiplayer ? p.name : 'You',
+        teamId: myTeamId,
+        textEn: isMultiplayer
+          ? `${p.name} picked up their 11-card Foot and keeps playing!`
+          : `You picked up your 11-card Foot and keep playing!`,
+        textFr: isMultiplayer
+          ? `${p.name} a ramassé son Pied de 11 cartes et continue à jouer !`
+          : `Vous avez ramassé votre Pied de 11 cartes et continuez à jouer !`,
       });
       soundFx.playCanasta();
-      next.lastActionText = `You melded ${selectedCards.length} cards and picked up your Foot — continue playing!`;
-      next.lastActionTextFr = `Étalement réussi ! Vous ramassez votre Pied et continuez à jouer !`;
+      next.lastActionText = isMultiplayer
+        ? `${p.name} melded ${effectiveCards.length} cards and picked up their Foot!`
+        : `You melded ${selectedCards.length} cards and picked up your Foot — continue playing!`;
+      next.lastActionTextFr = isMultiplayer
+        ? `${p.name} a étalé et ramassé son Pied — continue à jouer !`
+        : `Étalement réussi ! Vous ramassez votre Pied et continuez à jouer !`;
       showFeedback(
         fr
           ? 'Main vidée ! Vous prenez votre Pied et continuez votre tour !'
@@ -2309,7 +2564,7 @@ export default function App() {
       setSelectedIds([]);
       clearJustDrawn();
       setMeldTab('team1');
-      setGame(next);
+      commitGameState(next);
       return;
     }
 
@@ -2319,7 +2574,7 @@ export default function App() {
       setSelectedIds([]);
       clearJustDrawn();
       setPartnerAskModal(null);
-      setGame(
+      commitGameState(
         finalizeRound(
           next,
           p,
@@ -2337,14 +2592,18 @@ export default function App() {
       return cleaned;
     });
 
-    next.lastActionText = `You melded ${effectiveCards.length} cards (${analysis.totalPoints} pts).`;
-    next.lastActionTextFr = `Vous avez étalé ${effectiveCards.length} cartes (${analysis.totalPoints} pts).`;
+    next.lastActionText = isMultiplayer
+      ? `${p.name} melded ${effectiveCards.length} cards (${analysis.totalPoints} pts).`
+      : `You melded ${effectiveCards.length} cards (${analysis.totalPoints} pts).`;
+    next.lastActionTextFr = isMultiplayer
+      ? `${p.name} a étalé ${effectiveCards.length} cartes (${analysis.totalPoints} pts).`
+      : `Vous avez étalé ${effectiveCards.length} cartes (${analysis.totalPoints} pts).`;
     setSelectedIds([]);
     clearJustDrawn();
     setActiveHint(null);
     setImpureBuilderOpen(false);
     setMeldTab('team1');
-    setGame(next);
+    commitGameState(next);
   };
 
   const handleMeldSelected = () => {
@@ -2410,7 +2669,7 @@ export default function App() {
     if (!game || !isHumanTurn || game.turnPhase !== 'PLAY') return;
     if (selectedCards.length === 0) return;
     if (!humanHasOpened) {
-      const req = getOpeningThreshold(game.teamScores.team1);
+      const req = getOpeningThreshold(game.teamScores[myTeamId]);
       showRuleAlert(
         fr ? 'Ouverture personnelle requise' : 'Personal Opening Required',
         fr
@@ -2420,7 +2679,7 @@ export default function App() {
       return;
     }
 
-    const targetMeld = game.teamMelds.team1.find((m) => m.id === meldId);
+    const targetMeld = game.teamMelds[myTeamId].find((m) => m.id === meldId);
     if (!targetMeld) return;
 
     const blockReason = getExtendMeldBlockReason(selectedCards, targetMeld);
@@ -2467,13 +2726,13 @@ export default function App() {
     }
 
     const next = structuredClone(game) as GameState;
-    const p = next.players[0];
+    const p = next.players[localSeatIndex];
     const active = p.inFoot ? p.foot : p.hand;
     const selectedSet = new Set(selectedIds);
     const remainingCount = active.length - selectedSet.size;
-    const beforeCounts = getTeamCanastaCounts(next.teamMelds.team1);
+    const beforeCounts = getTeamCanastaCounts(next.teamMelds[myTeamId]);
 
-    const nextTarget = next.teamMelds.team1.find((m) => m.id === meldId)!;
+    const nextTarget = next.teamMelds[myTeamId].find((m) => m.id === meldId)!;
     const wasBelowSeven = nextTarget.cards.length < 7;
     nextTarget.cards.push(...selectedCards);
 
@@ -2485,7 +2744,7 @@ export default function App() {
       if (
         lastCard &&
         (humanGoOutApproved === false ||
-          !canLastFootCardLegallyFinish(lastCard, next.teamMelds.team1))
+          !canLastFootCardLegallyFinish(lastCard, next.teamMelds[myTeamId]))
       ) {
         const lastLabel = formatCardShort(lastCard);
         const returnedLabels = selectedCards.map(formatCardShort).join(', ');
@@ -2496,7 +2755,7 @@ export default function App() {
             ? fr
               ? `Votre partenaire a demandé de ne pas terminer ce tour et vous ne pouvez jamais défausser votre dernière carte (${lastLabel}). ${returnedLabels} remis en main pour défausser validement.`
               : `Your teammate asked not to end the round this turn, and you can never discard your last card (${lastLabel}). ${returnedLabels} returned to your hand so you can end your turn properly.`
-            : !canTeamGoOut(next.teamMelds.team1)
+            : !canTeamGoOut(next.teamMelds[myTeamId])
               ? fr
                 ? `Il vous faut 3 Pure + 3 Impure Canastas pour finir et vous ne pouvez jamais défausser votre dernière carte (${lastLabel}). ${returnedLabels} remis en main pour ajuster votre jeu et défausser validement.`
                 : `You need 3 Pure + 3 Impure Canastas to finish, and you can never discard your last card (${lastLabel}). ${returnedLabels} returned to your hand so you can adjust your play and discard properly.`
@@ -2509,7 +2768,7 @@ export default function App() {
     }
 
     if (p.inFoot && remainingCount === 0) {
-      if (!canTeamGoOut(next.teamMelds.team1)) {
+      if (!canTeamGoOut(next.teamMelds[myTeamId])) {
         showRuleAlert(
           fr ? 'Impossible de terminer' : 'Cannot Finish Yet',
           fr
@@ -2548,22 +2807,26 @@ export default function App() {
     if (p.inFoot) p.foot = updatedActive;
     else p.hand = updatedActive;
 
-    const afterCounts = getTeamCanastaCounts(next.teamMelds.team1);
+    const afterCounts = getTeamCanastaCounts(next.teamMelds[myTeamId]);
     if (afterCounts.pure > beforeCounts.pure) {
       appendTableAction(next, {
         type: 'pure',
-        playerName: 'You',
-        teamId: 'team1',
-        textEn: `You completed a Pure Canasta of ${targetMeld.rank}s (+500)!`,
-        textFr: `Vous avez complété une Canasta Pure de ${targetMeld.rank} (+500) !`,
+        playerName: isMultiplayer ? p.name : 'You',
+        teamId: myTeamId,
+        textEn: `${isMultiplayer ? p.name : 'You'} completed a Pure Canasta of ${targetMeld.rank}s (+500)!`,
+        textFr: isMultiplayer
+          ? `${p.name} a complété une Canasta Pure de ${targetMeld.rank} (+500) !`
+          : `Vous avez complété une Canasta Pure de ${targetMeld.rank} (+500) !`,
       });
     } else if (afterCounts.impure > beforeCounts.impure) {
       appendTableAction(next, {
         type: 'impure',
-        playerName: 'You',
-        teamId: 'team1',
-        textEn: `You completed an Impure Canasta of ${targetMeld.rank}s (+300)!`,
-        textFr: `Vous avez complété une Canasta Impure de ${targetMeld.rank} (+300) !`,
+        playerName: isMultiplayer ? p.name : 'You',
+        teamId: myTeamId,
+        textEn: `${isMultiplayer ? p.name : 'You'} completed an Impure Canasta of ${targetMeld.rank}s (+300)!`,
+        textFr: isMultiplayer
+          ? `${p.name} a complété une Canasta Impure de ${targetMeld.rank} (+300) !`
+          : `Vous avez complété une Canasta Impure de ${targetMeld.rank} (+300) !`,
       });
     }
 
@@ -2577,10 +2840,14 @@ export default function App() {
       p.inFoot = true;
       appendTableAction(next, {
         type: 'foot',
-        playerName: 'You',
-        teamId: 'team1',
-        textEn: `You picked up your 11-card Foot and keep playing!`,
-        textFr: `Vous avez ramassé votre Pied de 11 cartes et continuez à jouer !`,
+        playerName: isMultiplayer ? p.name : 'You',
+        teamId: myTeamId,
+        textEn: isMultiplayer
+          ? `${p.name} picked up their 11-card Foot and keeps playing!`
+          : `You picked up your 11-card Foot and keep playing!`,
+        textFr: isMultiplayer
+          ? `${p.name} a ramassé son Pied de 11 cartes et continue à jouer !`
+          : `Vous avez ramassé votre Pied de 11 cartes et continuez à jouer !`,
       });
       soundFx.playCanasta();
       showFeedback(
@@ -2588,11 +2855,15 @@ export default function App() {
           ? 'Main vidée ! Vous prenez votre Pied et continuez votre tour !'
           : 'Hand empty! Picked up your Foot — continue playing!'
       );
-      next.lastActionText = `Added to ${targetMeld.rank}s and picked up your Foot — continue playing!`;
-      next.lastActionTextFr = `Ajouté aux ${targetMeld.rank} et ramassé votre Pied — continuez à jouer !`;
+      next.lastActionText = isMultiplayer
+        ? `${p.name} added to ${targetMeld.rank}s and picked up their Foot!`
+        : `Added to ${targetMeld.rank}s and picked up your Foot — continue playing!`;
+      next.lastActionTextFr = isMultiplayer
+        ? `${p.name} a ajouté aux ${targetMeld.rank} et ramassé son Pied !`
+        : `Ajouté aux ${targetMeld.rank} et ramassé votre Pied — continuez à jouer !`;
       setSelectedIds([]);
       clearJustDrawn();
-      setGame(next);
+      commitGameState(next);
       return;
     }
 
@@ -2601,7 +2872,7 @@ export default function App() {
       setSelectedIds([]);
       clearJustDrawn();
       setPartnerAskModal(null);
-      setGame(
+      commitGameState(
         finalizeRound(
           next,
           p,
@@ -2612,12 +2883,16 @@ export default function App() {
       return;
     }
 
-    next.lastActionText = `Added ${selectedCards.length} card(s) to ${targetMeld.rank}s.`;
-    next.lastActionTextFr = `Ajouté ${selectedCards.length} carte(s) aux ${targetMeld.rank}.`;
+    next.lastActionText = isMultiplayer
+      ? `${p.name} added ${selectedCards.length} card(s) to ${targetMeld.rank}s.`
+      : `Added ${selectedCards.length} card(s) to ${targetMeld.rank}s.`;
+    next.lastActionTextFr = isMultiplayer
+      ? `${p.name} a ajouté ${selectedCards.length} carte(s) aux ${targetMeld.rank}.`
+      : `Ajouté ${selectedCards.length} carte(s) aux ${targetMeld.rank}.`;
     setSelectedIds([]);
     clearJustDrawn();
     setActiveHint(null);
-    setGame(next);
+    commitGameState(next);
   };
 
   // Human Discard 1 Card (Batch 3 Rule: NEVER discard last card in Foot to end the round)
@@ -2630,7 +2905,7 @@ export default function App() {
 
     const card = selectedCards[0];
     const next = structuredClone(game) as GameState;
-    const p = next.players[0];
+    const p = next.players[localSeatIndex];
     const active = p.inFoot ? p.foot : p.hand;
     const remaining = active.filter((c) => c.id !== card.id);
 
@@ -2639,7 +2914,7 @@ export default function App() {
         const restored = turnMeldHistory[turnMeldHistory.length - 1];
         setTurnMeldHistory((prev) => prev.slice(0, -1));
         setSelectedIds([]);
-        setGame(restored);
+        commitGameState(restored);
         showRuleAlert(
           fr ? 'Défausse interdite — Cartes remises en main' : 'Discard Not Allowed — Cards Returned',
           fr
@@ -2670,7 +2945,7 @@ export default function App() {
       appendTableAction(next, {
         type: 'foot',
         playerName: p.name,
-        teamId: 'team1',
+        teamId: myTeamId,
         textEn: `${p.name} discarded the last Hand card and picked up ${getPronouns(resolvePlayerGender(p)).pos} 11-card Foot for next turn!`,
         textFr: `${p.name} a défaussé sa dernière carte et pris son Pied de 11 cartes pour le prochain tour !`,
       });
@@ -2683,15 +2958,19 @@ export default function App() {
     }
 
     const cardLabel = formatCardShort(card);
-    next.currentPlayerIndex = 1;
+    next.currentPlayerIndex = (localSeatIndex + 1) % 4;
     next.turnPhase = 'DRAW';
-    next.lastActionText = `You discarded ${cardLabel}.`;
-    next.lastActionTextFr = `Vous avez défaussé ${cardLabel}.`;
+    next.lastActionText = isMultiplayer
+      ? `${p.name} discarded ${cardLabel}.`
+      : `You discarded ${cardLabel}.`;
+    next.lastActionTextFr = isMultiplayer
+      ? `${p.name} a défaussé ${cardLabel}.`
+      : `Vous avez défaussé ${cardLabel}.`;
     setSelectedIds([]);
     setTurnMeldHistory([]); // Cards committed by discard — no undo available
     clearJustDrawn();
     setActiveHint(null);
-    setGame(next);
+    commitGameState(next);
   };
 
   // Fallback when human has 1 unmeldable card left in Foot (cannot discard last card to end round, cannot end with a card in hand)
@@ -2700,14 +2979,19 @@ export default function App() {
     if (!humanPlayer?.inFoot || humanActiveCards.length !== 1) return;
     soundFx.playTap();
     const next = structuredClone(game) as GameState;
-    next.currentPlayerIndex = 1;
+    const p = next.players[localSeatIndex];
+    next.currentPlayerIndex = (localSeatIndex + 1) % 4;
     next.turnPhase = 'DRAW';
-    next.lastActionText = `You kept your last Foot card and ended your turn.`;
-    next.lastActionTextFr = `Vous avez gardé votre dernière carte du Pied et passé votre tour.`;
+    next.lastActionText = isMultiplayer
+      ? `${p.name} kept their last Foot card and ended their turn.`
+      : `You kept your last Foot card and ended your turn.`;
+    next.lastActionTextFr = isMultiplayer
+      ? `${p.name} a gardé sa dernière carte du Pied et passé son tour.`
+      : `Vous avez gardé votre dernière carte du Pied et passé votre tour.`;
     setSelectedIds([]);
     clearJustDrawn();
     setActiveHint(null);
-    setGame(next);
+    commitGameState(next);
   };
 
   const handleRequestHint = () => {
@@ -2717,7 +3001,7 @@ export default function App() {
       setActiveHint(null);
       return;
     }
-    const hint = computeStrategicHint(game, 0);
+    const hint = computeStrategicHint(game, localSeatIndex);
     setActiveHint(hint);
     if (hint.targetMeldId) {
       setMeldTab('team1');
@@ -2735,6 +3019,7 @@ export default function App() {
 
   const handleNextRound = () => {
     if (!game) return;
+    if (isMultiplayer && !isMpHost) return;
     soundFx.playMeld();
     setSelectedIds([]);
     clearJustDrawn();
@@ -2750,6 +3035,21 @@ export default function App() {
     setRoundStatsModalOpen(false);
     setStatusStripCollapsed(false);
     const nextRoundNum = game.roundNumber + 1;
+    const round1Starter = game.firstRoundStarterIndex ?? game.dealerOffset ?? 0;
+    const nextStarterIndex = getStarterIndexForRound(round1Starter, nextRoundNum);
+
+    if (isMultiplayer && mpRoom) {
+      const nextRoundState = buildMultiplayerRoundState(mpRoom, lang, nextRoundNum, {
+        teamScores: game.teamScores,
+        roundHistory: game.roundHistory,
+        starterIndex: nextStarterIndex,
+        round1StarterIndex: round1Starter,
+        maxRounds: Math.max(game.maxRounds, nextRoundNum > 4 ? 5 : 4),
+      });
+      commitGameState(nextRoundState);
+      return;
+    }
+
     const botNames: [string, string, string] = [
       game.players[1].name,
       game.players[2].name,
@@ -2762,8 +3062,6 @@ export default function App() {
       avatarId: currentHuman?.avatarId ?? humanSetup.avatarId,
       customAvatarDataUrl: currentHuman?.customAvatarDataUrl ?? humanSetup.customAvatarDataUrl,
     };
-    const round1Starter = game.firstRoundStarterIndex ?? game.dealerOffset ?? 0;
-    const nextStarterIndex = getStarterIndexForRound(round1Starter, nextRoundNum);
     const nextRoundState = createInitialRoundState(
       nextRoundNum,
       game.teamScores,
@@ -3055,6 +3353,24 @@ export default function App() {
                 </span>
               </button>
             </div>
+
+            {/* Modular Multiplayer Entry Point — easy to keep or remove independently of Solo mode */}
+            <button
+              type="button"
+              data-testid="play-with-friends-btn"
+              onClick={() => {
+                soundFx.playTap();
+                setMpLobbyOpen(true);
+              }}
+              className="w-full min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-sky-500/25 via-emerald-500/25 to-amber-400/25 hover:from-sky-500/35 hover:via-emerald-500/35 hover:to-amber-400/35 active:scale-[0.99] border-2 border-emerald-400/60 text-white font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-lg transition-all cursor-pointer"
+            >
+              <Wifi className="w-4 h-4 text-emerald-300 shrink-0" />
+              <span>
+                {fr
+                  ? 'Jouer avec Amis · Code de salle (2–4 joueurs)'
+                  : 'Play with Friends · Room Code (2–4 Players)'}
+              </span>
+            </button>
 
             {savedGame && (
               <button
@@ -4069,27 +4385,67 @@ export default function App() {
           open={showStandingsModal}
           lang={lang}
           currentHumanName={humanSetup.name}
+          initialTournamentSlug={standingsTournamentSlug}
           onClearHumanCareerStats={handleClearHumanCareerStats}
-          onClose={() => setShowStandingsModal(false)}
+          onClose={() => {
+            setShowStandingsModal(false);
+            setStandingsTournamentSlug(null);
+          }}
         />
         <AdminModal open={showAdminModal} lang={lang} onClose={() => setShowAdminModal(false)} />
+        <MultiplayerLobbyModal
+          open={mpLobbyOpen}
+          lang={lang}
+          defaultPlayerName={humanSetup.name}
+          defaultGender={humanSetup.gender}
+          defaultAvatarId={humanSetup.avatarId}
+          defaultTeam1Name={teamNamesSetup.team1}
+          defaultTeam2Name={teamNamesSetup.team2}
+          initialJoinCode={mpInitialJoinCode ?? undefined}
+          activeSession={mpSession}
+          activeRoom={mpRoom}
+          onSessionChange={(session, room) => {
+            setMpSession(session);
+            if (!session) {
+              setMpRoom(null);
+            } else if (room) {
+              setMpRoom(room);
+              if ((room.status === 'PLAYING' || room.status === 'FINISHED') && room.state) {
+                setGame(room.state);
+                setMpLobbyOpen(false);
+                setMpInitialJoinCode(null);
+              }
+            }
+          }}
+          onOpenTournamentStandings={(slug) => {
+            setStandingsTournamentSlug(slug);
+            setMpLobbyOpen(false);
+            setShowStandingsModal(true);
+          }}
+          onClose={() => {
+            setMpLobbyOpen(false);
+            setMpInitialJoinCode(null);
+          }}
+        />
       </div>
     );
   }
 
   /* ---------------- ACTIVE PLAY TABLE ---------------- */
-  const team1Canastas = getTeamCanastaCounts(game.teamMelds.team1);
-  const team2Canastas = getTeamCanastaCounts(game.teamMelds.team2);
-  const team1Threshold = getOpeningThreshold(game.teamScores.team1);
-  const team2Threshold = getOpeningThreshold(game.teamScores.team2);
+  const team1Canastas = getTeamCanastaCounts(game.teamMelds[myTeamId]);
+  const team2Canastas = getTeamCanastaCounts(game.teamMelds[oppTeamId]);
+  const team1Threshold = getOpeningThreshold(game.teamScores[myTeamId]);
+  const team2Threshold = getOpeningThreshold(game.teamScores[oppTeamId]);
   const topDiscard = game.discardPile[game.discardPile.length - 1];
   const currentPlayer = game.players[game.currentPlayerIndex];
-  const team1SortedMelds = sortMeldsAscending(game.teamMelds.team1);
-  const team2SortedMelds = sortMeldsAscending(game.teamMelds.team2);
-  const team1ReadyToGoOut = canTeamGoOut(game.teamMelds.team1);
-  const team2ReadyToGoOut = canTeamGoOut(game.teamMelds.team2);
+  const team1SortedMelds = sortMeldsAscending(game.teamMelds[myTeamId]);
+  const team2SortedMelds = sortMeldsAscending(game.teamMelds[oppTeamId]);
+  const team1ReadyToGoOut = canTeamGoOut(game.teamMelds[myTeamId]);
+  const team2ReadyToGoOut = canTeamGoOut(game.teamMelds[oppTeamId]);
   const personalDecksRemaining = totalPersonalDeckCount(game) > 0;
-  const partnerPlayer = game.players[2];
+  const partnerPlayer = game.players[partnerSeatIndex];
+  const leftOppPlayer = game.players[seatPerspective.leftOppSeatIndex];
+  const rightOppPlayer = game.players[seatPerspective.rightOppSeatIndex];
   const humanAtLastFootCard =
     Boolean(isHumanTurn && game.turnPhase === 'PLAY' && humanPlayer?.inFoot && humanActiveCards.length === 1);
   const lastDiscardName = game.lastDiscardedBy ?? '—';
@@ -4121,7 +4477,7 @@ export default function App() {
     (humanHasOpened || (meldAnalysis?.totalPoints ?? 0) >= team1Threshold);
 
   const partnerHasOpened = Boolean(partnerPlayer && hasPlayerOpened(game, partnerPlayer));
-  const oppPlayersOpenedCount = [game.players[1], game.players[3]].filter(
+  const oppPlayersOpenedCount = [leftOppPlayer, rightOppPlayer].filter(
     (pl) => pl && hasPlayerOpened(game, pl)
   ).length;
 
@@ -4134,22 +4490,25 @@ export default function App() {
     setActionLogOpen(true);
   };
 
-  const renderTeamMeldsBlock = (teamId: TeamId, compactMode: boolean) => {
-    const isTeam1 = teamId === 'team1';
-    const melds = isTeam1 ? team1SortedMelds : team2SortedMelds;
-    const counts = isTeam1 ? team1Canastas : team2Canastas;
-    const threshold = isTeam1 ? team1Threshold : team2Threshold;
-    const readyToGoOut = isTeam1 ? team1ReadyToGoOut : team2ReadyToGoOut;
-    const teamPlayers: [Player, Player] = isTeam1
-      ? [game.players[0], game.players[2]]
-      : [game.players[1], game.players[3]];
-    const teamName = isTeam1
-      ? game?.teamNames?.team1?.trim() || t.yourMelds
-      : game?.teamNames?.team2?.trim() || t.oppMelds;
+  const renderTeamMeldsBlock = (slot: TeamId, compactMode: boolean) => {
+    const isMyBoard = slot === 'team1';
+    const actualTeamId: TeamId = isMyBoard ? myTeamId : oppTeamId;
+    const melds = isMyBoard ? team1SortedMelds : team2SortedMelds;
+    const counts = isMyBoard ? team1Canastas : team2Canastas;
+    const threshold = isMyBoard ? team1Threshold : team2Threshold;
+    const readyToGoOut = isMyBoard ? team1ReadyToGoOut : team2ReadyToGoOut;
+    const teamPlayers: [Player, Player] = isMyBoard
+      ? [game.players[localSeatIndex], game.players[partnerSeatIndex]]
+      : [leftOppPlayer, rightOppPlayer];
+    const teamName = isMyBoard
+      ? game?.teamNames?.[actualTeamId]?.trim() || t.yourMelds
+      : game?.teamNames?.[actualTeamId]?.trim() || t.oppMelds;
 
     return (
       <TeamBoardCard
-        teamId={teamId}
+        teamId={actualTeamId}
+        isMyTeam={isMyBoard}
+        localPlayerId={humanPlayer?.id}
         teamName={teamName}
         teamPlayers={teamPlayers}
         activePlayerId={game.players[game.currentPlayerIndex]?.id}
@@ -4157,7 +4516,7 @@ export default function App() {
         customPlayers={customPlayers}
         melds={melds}
         counts={counts}
-        teamOpened={isTeam1 ? humanHasOpened || partnerHasOpened : oppPlayersOpenedCount > 0}
+        teamOpened={isMyBoard ? humanHasOpened || partnerHasOpened : oppPlayersOpenedCount > 0}
         teamThreshold={threshold}
         readyToGoOut={readyToGoOut}
         humanHasOpened={humanHasOpened}
@@ -4223,13 +4582,20 @@ export default function App() {
               </span>
             </button>
             <div className="text-[11px] sm:text-xs font-mono-num leading-tight pl-0.5 sm:pl-1 shrink-0">
-              <div className="font-bold text-amber-300 whitespace-nowrap">
+              <div className="font-bold text-amber-300 whitespace-nowrap flex items-center gap-1.5">
                 <span className="sm:hidden">R{game.roundNumber}/{game.maxRounds}</span>
                 <span className="hidden sm:inline">
                   {t.roundLabel} {game.roundNumber}/{game.maxRounds}
                 </span>
+                {mpSession && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[10px] font-black tracking-wider">
+                    {mpSession.roomCode}
+                  </span>
+                )}
               </div>
-              <div className="text-[10px] text-slate-400 hidden md:block">{t.targetLabel}</div>
+              <div className="text-[10px] text-slate-400 hidden md:block">
+                {mpRoom?.tournamentName ? mpRoom.tournamentName : t.targetLabel}
+              </div>
             </div>
           </div>
 
@@ -5122,139 +5488,182 @@ export default function App() {
         </div>
       )}
 
-      {/* Teammate Asks YOU: Yes or No to Finish the Round */}
-      {game.pendingGoOutRequest && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-slate-900 border-2 border-amber-400/80 p-5 pb-8 sm:pb-5 text-slate-100 shadow-2xl space-y-4">
-            <div className="flex items-center gap-2.5">
-              <PlayerAvatar
-                player={game.players[game.pendingGoOutRequest.requesterIndex]}
-                name={game.pendingGoOutRequest.requesterName}
-                teamId="team1"
-                size="md"
-                active
-              />
-              <div>
-                <p className="text-xs font-bold text-amber-300">
-                  {fr ? 'Demande de fin de manche' : 'Finish Round Request'}
-                </p>
-                <h2 className="font-display text-xl font-bold text-white">
-                  {fr
-                    ? `${game.pendingGoOutRequest.requesterName} peut terminer !`
-                    : `${game.pendingGoOutRequest.requesterName} can finish the round!`}
-                </h2>
+      {/* Waiting for Human Partner's Go-Out Response (Multiplayer) */}
+      {mpRoom?.pendingGoOutRequest &&
+        mpRoom.pendingGoOutRequest.requesterSeatIndex === localSeatIndex && (
+          <div className="fixed inset-x-0 top-1/2 -translate-y-1/2 z-50 flex justify-center px-4 pointer-events-none">
+            <div className="pointer-events-auto w-full max-w-sm rounded-2xl bg-slate-900/95 border-2 border-amber-400 p-4 text-center space-y-2 shadow-2xl">
+              <div className="text-xs font-extrabold uppercase tracking-wide text-amber-300">
+                {fr ? 'En attente du partenaire' : 'Waiting for Partner'}
               </div>
+              <p className="text-sm font-bold text-white">
+                {fr
+                  ? `Demande envoyée à ${partnerPlayer?.name ?? 'votre partenaire'} pour terminer la manche...`
+                  : `Asked ${partnerPlayer?.name ?? 'your partner'} if you may finish the round...`}
+              </p>
             </div>
+          </div>
+        )}
 
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              {fr
-                ? `${game.pendingGoOutRequest.requesterName} peut étaler ses dernières cartes (0 carte restante). Voulez-vous qu'${getPronouns(resolvePlayerGender(game.pendingGoOutRequest.requesterGender ?? game.pendingGoOutRequest.requesterName)).frSubj} termine la manche maintenant ?`
-                : `${game.pendingGoOutRequest.requesterName} can meld out ${getPronouns(resolvePlayerGender(game.pendingGoOutRequest.requesterGender ?? game.pendingGoOutRequest.requesterName)).pos} final cards with 0 cards left. Do you approve finishing the round now?`}
-            </p>
+      {/* Teammate Asks YOU: Yes or No to Finish the Round (Solo Bot OR Cross-Phone Human Partner) */}
+      {(() => {
+        const botReq =
+          game.pendingGoOutRequest &&
+          game.pendingGoOutRequest.teamId === myTeamId &&
+          game.pendingGoOutRequest.requesterIndex !== localSeatIndex
+            ? {
+                requesterIndex: game.pendingGoOutRequest.requesterIndex,
+                requesterName: game.pendingGoOutRequest.requesterName,
+                requesterGender: game.pendingGoOutRequest.requesterGender,
+                teamId: game.pendingGoOutRequest.teamId,
+              }
+            : null;
+        const humanReq =
+          mpRoom?.pendingGoOutRequest &&
+          mpRoom.pendingGoOutRequest.partnerSeatIndex === localSeatIndex
+            ? {
+                requesterIndex: mpRoom.pendingGoOutRequest.requesterSeatIndex,
+                requesterName: mpRoom.pendingGoOutRequest.requesterName,
+                requesterGender: game.players[mpRoom.pendingGoOutRequest.requesterSeatIndex]?.gender,
+                teamId: myTeamId,
+              }
+            : null;
+        const activeGoOutReq = humanReq ?? botReq;
+        if (!activeGoOutReq) return null;
 
-            {humanPlayer && (() => {
-              const humanAssessment = assessPartnerGoOutWithThrees(game, 0);
-              return (
-                <div className="space-y-2.5">
-                  <div className="rounded-xl bg-slate-950/75 border border-white/10 p-3 text-xs font-mono-num flex items-center justify-between">
-                    <span className="text-slate-300">
-                      {fr ? 'Vos cartes restantes :' : 'Your remaining cards:'}{' '}
-                      <strong className="text-white">
-                        {humanPlayer.hand.length + humanPlayer.foot.length}
-                      </strong>
-                    </span>
-                    <span className="text-rose-300 font-bold">
-                      -
-                      {humanPlayer.hand.reduce((s, c) => s + getUnmeldedCardPenalty(c), 0) +
-                        humanPlayer.foot.reduce((s, c) => s + getUnmeldedCardPenalty(c), 0)}{' '}
-                      pts
-                    </span>
-                  </div>
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-slate-900 border-2 border-amber-400/80 p-5 pb-8 sm:pb-5 text-slate-100 shadow-2xl space-y-4">
+              <div className="flex items-center gap-2.5">
+                <PlayerAvatar
+                  player={game.players[activeGoOutReq.requesterIndex]}
+                  name={activeGoOutReq.requesterName}
+                  teamId={activeGoOutReq.teamId}
+                  size="md"
+                  active
+                />
+                <div>
+                  <p className="text-xs font-bold text-amber-300">
+                    {fr ? 'Demande de fin de manche' : 'Finish Round Request'}
+                  </p>
+                  <h2 className="font-display text-xl font-bold text-white">
+                    {fr
+                      ? `${activeGoOutReq.requesterName} peut terminer !`
+                      : `${activeGoOutReq.requesterName} can finish the round!`}
+                  </h2>
+                </div>
+              </div>
 
-                  {humanAssessment.threesInHand > 0 && (
-                    <div
-                      className={`rounded-xl p-3 border text-xs leading-relaxed ${
-                        humanAssessment.approved
-                          ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
-                          : 'bg-rose-950/65 border-rose-500/60 text-rose-100'
-                      }`}
-                    >
-                      {humanAssessment.approved ? (
-                        fr ? (
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                {fr
+                  ? `${activeGoOutReq.requesterName} peut étaler ses dernières cartes (0 carte restante). Voulez-vous qu'${getPronouns(resolvePlayerGender(activeGoOutReq.requesterGender ?? activeGoOutReq.requesterName)).frSubj} termine la manche maintenant ?`
+                  : `${activeGoOutReq.requesterName} can meld out ${getPronouns(resolvePlayerGender(activeGoOutReq.requesterGender ?? activeGoOutReq.requesterName)).pos} final cards with 0 cards left. Do you approve finishing the round now?`}
+              </p>
+
+              {humanPlayer && (() => {
+                const humanAssessment = assessPartnerGoOutWithThrees(game, localSeatIndex);
+                return (
+                  <div className="space-y-2.5">
+                    <div className="rounded-xl bg-slate-950/75 border border-white/10 p-3 text-xs font-mono-num flex items-center justify-between">
+                      <span className="text-slate-300">
+                        {fr ? 'Vos cartes restantes :' : 'Your remaining cards:'}{' '}
+                        <strong className="text-white">
+                          {humanPlayer.hand.length + humanPlayer.foot.length}
+                        </strong>
+                      </span>
+                      <span className="text-rose-300 font-bold">
+                        -
+                        {humanPlayer.hand.reduce((s, c) => s + getUnmeldedCardPenalty(c), 0) +
+                          humanPlayer.foot.reduce((s, c) => s + getUnmeldedCardPenalty(c), 0)}{' '}
+                        pts
+                      </span>
+                    </div>
+
+                    {humanAssessment.threesInHand > 0 && (
+                      <div
+                        className={`rounded-xl p-3 border text-xs leading-relaxed ${
+                          humanAssessment.approved
+                            ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                            : 'bg-rose-950/65 border-rose-500/60 text-rose-100'
+                        }`}
+                      >
+                        {humanAssessment.approved ? (
+                          fr ? (
+                            <>
+                              <strong>Exception favorable :</strong> Vous avez{' '}
+                              {humanAssessment.threesInHand === 1
+                                ? 'un 3 (-100 pts)'
+                                : `${humanAssessment.threesInHand} trois (-${humanAssessment.threesPenalty} pts)`}
+                              , mais{' '}
+                              {humanAssessment.exceptionKind === 'opp_unpicked_foot'
+                                ? humanAssessment.oppUnpickedFeet === 2
+                                  ? "les deux adversaires n'ont pas encore pris leur Pied"
+                                  : "un adversaire n'a pas encore pris son Pied"
+                                : `l'autre équipe n'a que ${humanAssessment.oppTotalCanastas} Canasta(s)`}{' '}
+                              — terminer maintenant compense largement !
+                            </>
+                          ) : (
+                            <>
+                              <strong>Good exception:</strong> You hold{' '}
+                              {humanAssessment.threesInHand === 1
+                                ? 'a 3 (-100 pts)'
+                                : `${humanAssessment.threesInHand} threes (-${humanAssessment.threesPenalty} pts)`}
+                              , but{' '}
+                              {humanAssessment.exceptionKind === 'opp_unpicked_foot'
+                                ? humanAssessment.oppUnpickedFeet === 2
+                                  ? "neither opponent has picked up their Foot yet"
+                                  : "an opponent still hasn't picked up their Foot"
+                                : `opponents only have ${humanAssessment.oppTotalCanastas} Canasta(s)`}{' '}
+                              — ending now likely pays off!
+                            </>
+                          )
+                        ) : fr ? (
                           <>
-                            <strong>Exception favorable :</strong> Vous avez{' '}
+                            <strong>Attention (3 en main) :</strong> Vous avez encore{' '}
                             {humanAssessment.threesInHand === 1
                               ? 'un 3 (-100 pts)'
                               : `${humanAssessment.threesInHand} trois (-${humanAssessment.threesPenalty} pts)`}
-                            , mais{' '}
-                            {humanAssessment.exceptionKind === 'opp_unpicked_foot'
-                              ? humanAssessment.oppUnpickedFeet === 2
-                                ? "les deux adversaires n'ont pas encore pris leur Pied"
-                                : "un adversaire n'a pas encore pris son Pied"
-                              : `l'autre équipe n'a que ${humanAssessment.oppTotalCanastas} Canasta(s)`}{' '}
-                            — terminer maintenant compense largement !
+                            . Répondez <strong>Non</strong> pour vous en débarrasser au plus vite avant de terminer !
                           </>
                         ) : (
                           <>
-                            <strong>Good exception:</strong> You hold{' '}
+                            <strong>Warning (3 in hand):</strong> You still hold{' '}
                             {humanAssessment.threesInHand === 1
-                              ? 'a 3 (-100 pts)'
-                              : `${humanAssessment.threesInHand} threes (-${humanAssessment.threesPenalty} pts)`}
-                            , but{' '}
-                            {humanAssessment.exceptionKind === 'opp_unpicked_foot'
-                              ? humanAssessment.oppUnpickedFeet === 2
-                                ? "neither opponent has picked up their Foot yet"
-                                : "an opponent still hasn't picked up their Foot"
-                              : `opponents only have ${humanAssessment.oppTotalCanastas} Canasta(s)`}{' '}
-                            — ending now likely pays off!
+                              ? 'a 3 (-100 penalty)'
+                              : `${humanAssessment.threesInHand} threes (-${humanAssessment.threesPenalty} penalty)`}
+                            . Say <strong>No</strong> so you can discard it ASAP before ending the round!
                           </>
-                        )
-                      ) : fr ? (
-                        <>
-                          <strong>Attention (3 en main) :</strong> Vous avez encore{' '}
-                          {humanAssessment.threesInHand === 1
-                            ? 'un 3 (-100 pts)'
-                            : `${humanAssessment.threesInHand} trois (-${humanAssessment.threesPenalty} pts)`}
-                          . Répondez <strong>Non</strong> pour vous en débarrasser au plus vite avant de terminer !
-                        </>
-                      ) : (
-                        <>
-                          <strong>Warning (3 in hand):</strong> You still hold{' '}
-                          {humanAssessment.threesInHand === 1
-                            ? 'a 3 (-100 penalty)'
-                            : `${humanAssessment.threesInHand} threes (-${humanAssessment.threesPenalty} penalty)`}
-                          . Say <strong>No</strong> so you can discard it ASAP before ending the round!
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => handleAnswerPartnerGoOut(true)}
-                className="min-h-[48px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm cursor-pointer transition-all"
-              >
-                {fr ? 'Oui — Terminer' : 'Yes — End Round'}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAnswerPartnerGoOut(false)}
-                className="min-h-[48px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-sm cursor-pointer transition-all"
-              >
-                {fr ? 'Non — Continuer' : 'No — Keep Playing'}
-              </button>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleAnswerPartnerGoOut(true)}
+                  className="min-h-[48px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm cursor-pointer transition-all"
+                >
+                  {fr ? 'Oui — Terminer' : 'Yes — End Round'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAnswerPartnerGoOut(false)}
+                  className="min-h-[48px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-sm cursor-pointer transition-all"
+                >
+                  {fr ? 'Non — Continuer' : 'No — Keep Playing'}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Partner Reply Modal when YOU Ask to Finish the Round */}
       {partnerAskModal && (
@@ -5486,26 +5895,66 @@ export default function App() {
           selectedIds={selectedIds}
           sortMode={sortMode}
           lang={lang}
+          localSeatIndex={localSeatIndex}
           onClose={() => setTableViewOpen(false)}
         />
       )}
 
-      {game.status === 'CUT_DECK' && (
-        <CutDeckModal
-          roundNumber={game.roundNumber}
-          maxRounds={game.maxRounds}
-          personalDeckCount={game.players[0]?.personalDeck?.length ?? 67}
-          players={game.players}
-          botNames={game.players.slice(1).map((p) => p.name)}
-          cutResults={game.cutResults}
-          roundStarterIndex={game.dealerOffset ?? game.currentPlayerIndex}
-          onShuffleDeck={handleShufflePersonalDeck}
-          onPerformCut={handlePerformCut}
-          onStartRound={handleStartAfterCut}
-          onFirstPlayerCutSound={handleFirstPlayerCutSound}
-          lang={lang}
-        />
-      )}
+      {game.status === 'CUT_DECK' &&
+        (isMultiplayer && !isMpHost ? (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-emerald-400/50 p-5 text-center text-slate-100 shadow-2xl space-y-3">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-xs font-extrabold text-emerald-200 font-mono-num">
+                <Wifi className="w-3.5 h-3.5" />
+                <span>{mpSession?.roomCode}</span>
+              </div>
+              <h2 className="font-display text-xl font-bold text-white">
+                {fr
+                  ? `Manche ${game.roundNumber} / ${game.maxRounds}`
+                  : `Round ${game.roundNumber} / ${game.maxRounds}`}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                {fr
+                  ? `En attente que ${mpRoom?.seats.find((s) => s.uid === mpRoom.hostUid)?.name ?? "l'hôte"} coupe et distribue les cartes...`
+                  : `Waiting for ${mpRoom?.seats.find((s) => s.uid === mpRoom.hostUid)?.name ?? 'the host'} to cut & deal the decks...`}
+              </p>
+              {game.cutResults && game.cutResults.length === 4 && (
+                <div className="space-y-1.5 text-left pt-1">
+                  {game.cutResults.map((res) => (
+                    <div
+                      key={res.playerId}
+                      className="rounded-lg bg-slate-800/80 border border-white/10 px-3 py-1.5 flex items-center justify-between text-xs"
+                    >
+                      <span className="font-bold text-white">{res.playerName}</span>
+                      <span className="font-mono-num font-extrabold text-amber-300">
+                        {res.cutCount} {res.bonusEarned ? '(+100!)' : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <CutDeckModal
+            roundNumber={game.roundNumber}
+            maxRounds={game.maxRounds}
+            personalDeckCount={game.players[localSeatIndex]?.personalDeck?.length ?? 67}
+            players={game.players}
+            botNames={game.players.filter((_, idx) => idx !== localSeatIndex).map((p) => p.name)}
+            cutResults={game.cutResults}
+            roundStarterIndex={game.dealerOffset ?? game.currentPlayerIndex}
+            onShuffleDeck={handleShufflePersonalDeck}
+            onPerformCut={handlePerformCut}
+            onStartRound={handleStartAfterCut}
+            onFirstPlayerCutSound={handleFirstPlayerCutSound}
+            lang={lang}
+          />
+        ))}
 
       {impureBuilderOpen && isHumanTurn && game.turnPhase === 'PLAY' && (
         <ImpureMeldBuilderModal
@@ -5603,20 +6052,54 @@ export default function App() {
             isGameOver={game.status === 'GAME_OVER'}
             roundRecord={game.roundHistory[game.roundHistory.length - 1]}
             maxRounds={game.maxRounds}
-            team1Score={game.teamScores.team1}
-            team2Score={game.teamScores.team2}
+            myTeamId={myTeamId}
+            team1Score={game.teamScores[myTeamId]}
+            team2Score={game.teamScores[oppTeamId]}
             youTeamName={
-              game.teamNames?.team1?.trim()
-                ? `${game.teamNames.team1.trim()} (${game.players[0]?.name ?? 'Player 1'} & ${game.players[2]?.name ?? 'Partner'})`
-                : `${game.players[0]?.name ?? 'Player 1'} & ${game.players[2]?.name ?? 'Partner'}`
+              game.teamNames?.[myTeamId]?.trim()
+                ? `${game.teamNames[myTeamId].trim()} (${humanPlayer?.name ?? 'Player 1'} & ${partnerPlayer?.name ?? 'Partner'})`
+                : `${humanPlayer?.name ?? 'Player 1'} & ${partnerPlayer?.name ?? 'Partner'}`
             }
             oppTeamName={
-              game.teamNames?.team2?.trim()
-                ? `${game.teamNames.team2.trim()} (${game.players[1]?.name ?? 'Opponent 1'} & ${game.players[3]?.name ?? 'Opponent 2'})`
-                : `${game.players[1]?.name ?? 'Opponent 1'} & ${game.players[3]?.name ?? 'Opponent 2'}`
+              game.teamNames?.[oppTeamId]?.trim()
+                ? `${game.teamNames[oppTeamId].trim()} (${leftOppPlayer?.name ?? 'Opponent 1'} & ${rightOppPlayer?.name ?? 'Opponent 2'})`
+                : `${leftOppPlayer?.name ?? 'Opponent 1'} & ${rightOppPlayer?.name ?? 'Opponent 2'}`
+            }
+            waitingForHostMessage={
+              isMultiplayer && !isMpHost
+                ? fr
+                  ? `En attente que ${mpRoom?.seats.find((s) => s.uid === mpRoom.hostUid)?.name ?? "l'hôte"} lance la manche suivante...`
+                  : `Waiting for ${mpRoom?.seats.find((s) => s.uid === mpRoom.hostUid)?.name ?? 'the host'} to start next round...`
+                : null
+            }
+            playAgainLabel={
+              isMultiplayer
+                ? fr
+                  ? 'Nouvelle salle / Tournoi'
+                  : 'New Room / Tournament'
+                : undefined
             }
             onNextRound={handleNextRound}
-            onPlayAgain={startNewMatch}
+            onPlayAgain={() => {
+              if (isMultiplayer) {
+                clearActiveMultiplayerSession();
+                setMpSession(null);
+                setMpRoom(null);
+                setGame(null);
+                setRoundStatsModalOpen(false);
+                setMpLobbyOpen(true);
+              } else {
+                startNewMatch();
+              }
+            }}
+            onOpenStats={
+              isMultiplayer && mpRoom?.tournamentId
+                ? () => {
+                    setStandingsTournamentSlug(mpRoom.tournamentId);
+                    setShowStandingsModal(true);
+                  }
+                : undefined
+            }
             onBackToTable={() => setRoundStatsModalOpen(false)}
             onQuit={() => {
               setRoundStatsModalOpen(false);
@@ -5630,8 +6113,12 @@ export default function App() {
         open={showStandingsModal}
         lang={lang}
         currentHumanName={humanSetup.name}
+        initialTournamentSlug={standingsTournamentSlug ?? (mpRoom?.tournamentId || null)}
         onClearHumanCareerStats={handleClearHumanCareerStats}
-        onClose={() => setShowStandingsModal(false)}
+        onClose={() => {
+          setShowStandingsModal(false);
+          setStandingsTournamentSlug(null);
+        }}
       />
       <AdminModal open={showAdminModal} lang={lang} onClose={() => setShowAdminModal(false)} />
     </div>

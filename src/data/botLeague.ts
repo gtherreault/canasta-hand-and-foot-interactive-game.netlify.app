@@ -13,7 +13,7 @@ import {
   resolvePlayerSkill,
 } from './players';
 
-export type HumanLeagueId = 'guru' | 'expert' | 'intermediate' | 'beginner' | 'mixed';
+export type HumanLeagueId = 'guru' | 'expert' | 'intermediate' | 'beginner' | 'mixed' | 'multiplayer';
 export type TrainingLeagueId =
   | 'ai_bot_training'
   | 'all_combos'
@@ -82,6 +82,7 @@ export const HUMAN_LEAGUE_IDS: readonly HumanLeagueId[] = [
   'expert',
   'guru',
   'mixed',
+  'multiplayer',
 ];
 
 export const TRAINING_LEAGUE_IDS: readonly TrainingLeagueId[] = [
@@ -950,6 +951,7 @@ export function createEmptyHumanStandingsStore(): HumanStandingsStore {
     expert: { leagueId: 'expert', teams: {}, players: {} },
     guru: { leagueId: 'guru', teams: {}, players: {} },
     mixed: { leagueId: 'mixed', teams: {}, players: {} },
+    multiplayer: { leagueId: 'multiplayer', teams: {}, players: {} },
   };
 }
 
@@ -1009,17 +1011,22 @@ export function parseTeamDisplayName(
 export function recordHumanMatchOnStore(
   inputStore: HumanStandingsStore,
   game: GameState,
-  customPlayers: readonly SavedCustomPlayer[] = []
+  customPlayers: readonly SavedCustomPlayer[] = [],
+  options?: { isMultiplayer?: boolean }
 ): { store: HumanStandingsStore; leagueId: HumanLeagueId } {
   const { store } = sanitizeHumanStandingsStore(inputStore);
   if (game.status !== 'GAME_OVER') {
-    return { store, leagueId: 'mixed' };
+    return { store, leagueId: options?.isMultiplayer ? 'multiplayer' : 'mixed' };
   }
 
   const t1Players = game.players.filter((p) => p.teamId === 'team1');
   const t2Players = game.players.filter((p) => p.teamId === 'team2');
+  const humanCount = game.players.filter((p) => p.isHuman).length;
 
-  const leagueId = classifyOpponentLeague(t2Players, customPlayers);
+  const leagueId: HumanLeagueId =
+    options?.isMultiplayer || humanCount >= 2
+      ? 'multiplayer'
+      : classifyOpponentLeague(t2Players, customPlayers);
   const league = store[leagueId];
 
   const t1Score = game.teamScores.team1;
@@ -1164,6 +1171,29 @@ export function recordHumanMatchOnStore(
   }
 
   return { store, leagueId };
+}
+
+/**
+ * Applies a finished multiplayer match directly onto a single Multiplayer LeagueStats
+ * object (used for persistent shared Firestore tournaments across sessions).
+ */
+export function recordMultiplayerMatchOnLeagueStats(
+  inputLeague: LeagueStats<'multiplayer'> | null | undefined,
+  game: GameState,
+  customPlayers: readonly SavedCustomPlayer[] = []
+): LeagueStats<'multiplayer'> {
+  const baseStore = createEmptyHumanStandingsStore();
+  if (inputLeague && typeof inputLeague === 'object') {
+    baseStore.multiplayer = {
+      leagueId: 'multiplayer',
+      teams: JSON.parse(JSON.stringify(inputLeague.teams || {})),
+      players: JSON.parse(JSON.stringify(inputLeague.players || {})),
+    };
+  }
+  const { store } = recordHumanMatchOnStore(baseStore, game, customPlayers, {
+    isMultiplayer: true,
+  });
+  return store.multiplayer as LeagueStats<'multiplayer'>;
 }
 
 export function sanitizeHumanStandingsStore(
