@@ -462,6 +462,7 @@ export default function App() {
 
   const [muted, setMuted] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [iosStandaloneAuthNoticeOpen, setIosStandaloneAuthNoticeOpen] = useState(false);
   const [footPopup, setFootPopup] = useState<{
     player: Player;
     playerName: string;
@@ -964,19 +965,27 @@ export default function App() {
   const handleSignInCloud = async () => {
     soundFx.playTap();
     setCloudSyncing(true);
-    const isIosStandalone =
+    const isIosDevice =
       typeof window !== 'undefined' &&
+      (/iphone|ipad|ipod/i.test(window.navigator.userAgent) ||
+        (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1));
+    const isIosStandalone =
+      isIosDevice &&
       'standalone' in window.navigator &&
-      Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone) &&
-      /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+      Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
 
-    if (isIosStandalone && isSameOriginAuthDomain()) {
-      try {
-        await signInWithRedirect(auth, googleProvider);
-        return;
-      } catch (err) {
-        console.error('Google redirect sign-in failed:', err);
+    if (isIosStandalone) {
+      if (isSameOriginAuthDomain()) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (err) {
+          console.error('Google redirect sign-in failed:', err);
+        }
       }
+      setCloudSyncing(false);
+      setIosStandaloneAuthNoticeOpen(true);
+      return;
     }
 
     try {
@@ -3267,8 +3276,74 @@ export default function App() {
           </div>
         )}
 
+        {iosStandaloneAuthNoticeOpen && (
+          <div
+            className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)]"
+            onClick={() => setIosStandaloneAuthNoticeOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={fr ? 'Connexion Cloud sur iPhone' : 'Cloud Save on iPhone'}
+              className="w-full max-w-md rounded-2xl bg-slate-900 border border-sky-400/40 p-5 text-left shadow-2xl space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <h3 className="font-display text-base font-bold text-white flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-sky-300 shrink-0" />
+                  {fr ? 'Cloud Save sur iPhone' : 'Cloud Save on iPhone'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setIosStandaloneAuthNoticeOpen(false)}
+                  aria-label="Close"
+                  className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                {fr
+                  ? 'Apple bloque les fenêtres de connexion Google à l’intérieur des applications installées sur l’écran d’accueil iPhone.'
+                  : 'Apple blocks Google Sign-In popups inside iPhone Home Screen apps.'}
+              </p>
+              <p className="text-xs sm:text-sm text-emerald-200 leading-relaxed">
+                {fr
+                  ? 'Pour utiliser la sauvegarde Cloud avec Google, ouvrez directement le lien du jeu dans Safari (onglet normal). Vos sauvegardes locales fonctionnent déjà ici sans connexion.'
+                  : 'To use Google Cloud Save, open the game link directly in Safari (a normal browser tab). Local saves already work right here without signing in.'}
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = typeof window !== 'undefined' ? window.location.origin : '';
+                    if (url && navigator.clipboard?.writeText) {
+                      void navigator.clipboard.writeText(url).then(() => {
+                        showFeedback(
+                          fr ? 'Lien copié — collez-le dans Safari.' : 'Link copied — paste it into Safari.'
+                        );
+                      });
+                    }
+                    setIosStandaloneAuthNoticeOpen(false);
+                  }}
+                  className="flex-1 min-h-[42px] px-3 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-extrabold text-xs cursor-pointer transition-colors"
+                >
+                  {fr ? 'Copier le lien pour Safari' : 'Copy Link for Safari'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIosStandaloneAuthNoticeOpen(false)}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs cursor-pointer transition-colors"
+                >
+                  {fr ? 'Fermer' : 'Close'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {feedbackMsg && (
-          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-xl bg-slate-950/95 border border-emerald-400/50 text-emerald-200 text-xs font-bold shadow-2xl">
+          <div className="fixed bottom-[calc(env(safe-area-inset-bottom)+1.25rem)] left-1/2 -translate-x-1/2 z-[60] max-w-[92vw] text-center px-4 py-2 rounded-xl bg-slate-950/95 border border-emerald-400/50 text-emerald-200 text-xs font-bold shadow-2xl">
             {feedbackMsg}
           </div>
         )}
