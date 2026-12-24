@@ -1,11 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  CheckCircle2,
   Cpu,
   Download,
+  Globe,
   Layers,
+  Lock,
+  Mail,
+  MessageSquare,
   Play,
   Printer,
+  RefreshCw,
   Shield,
   Trash2,
   Upload,
@@ -27,16 +33,37 @@ import {
   sanitizeAiTrainingStore,
   saveAiTrainingStore,
 } from '../data/botLeague';
+import {
+  PlayerFeedbackRecord,
+  deleteFeedbackAdmin,
+  isAdminFeedbackEmail,
+  listPlayerFeedbackAdmin,
+  setFeedbackStatusAdmin,
+} from '../data/feedback';
 import { LeagueStatsViewer, printLeagueReportHtml } from './LeagueStatsViewer';
 
 export interface AdminModalProps {
   open: boolean;
   lang: Language;
+  adminEmail?: string | null;
+  adminEmailVerified?: boolean;
+  onRequestAdminSignIn?: () => void;
   onClose: () => void;
 }
 
-export const AdminModal: React.FC<AdminModalProps> = ({ open, lang, onClose }) => {
+export const AdminModal: React.FC<AdminModalProps> = ({
+  open,
+  lang,
+  adminEmail,
+  adminEmailVerified,
+  onRequestAdminSignIn,
+  onClose,
+}) => {
   const [selectedTrainingId, setSelectedTrainingId] = useState<TrainingLeagueId | null>(null);
+  const [viewingFeedbackInbox, setViewingFeedbackInbox] = useState<boolean>(false);
+  const [feedbackItems, setFeedbackItems] = useState<PlayerFeedbackRecord[]>([]);
+  const [feedbackLoading, setFeedbackLoading] = useState<boolean>(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [trainingStore, setTrainingStore] = useState<AiTrainingStore>(() => loadAiTrainingStore());
   const [simMode, setSimMode] = useState<'fixed' | 'all_combos'>('fixed');
   const [simCount, setSimCount] = useState<number>(1000);
@@ -47,11 +74,92 @@ export const AdminModal: React.FC<AdminModalProps> = ({ open, lang, onClose }) =
   const sortedTeamsRef = useRef<TeamStatRecord[]>([]);
   const sortedPlayersRef = useRef<PlayerStatRecord[]>([]);
 
+  const isVerifiedAdmin = isAdminFeedbackEmail(adminEmail, adminEmailVerified);
+
+  const loadFeedbackInbox = useCallback(async () => {
+    if (!isVerifiedAdmin) {
+      setFeedbackItems([]);
+      return;
+    }
+    setFeedbackLoading(true);
+    setFeedbackError(null);
+    try {
+      const items = await listPlayerFeedbackAdmin(150);
+      setFeedbackItems(items);
+    } catch (err) {
+      console.error('Failed to load feedback inbox:', err);
+      setFeedbackError(
+        lang === 'fr'
+          ? 'Impossible de charger la boîte de commentaires.'
+          : 'Could not load the feedback inbox.'
+      );
+    } finally {
+      setFeedbackLoading(false);
+    }
+  }, [isVerifiedAdmin, lang]);
+
   useEffect(() => {
     if (open) {
       setTrainingStore(loadAiTrainingStore());
+      if (isVerifiedAdmin) {
+        void loadFeedbackInbox();
+      }
+    } else {
+      setViewingFeedbackInbox(false);
     }
-  }, [open]);
+  }, [open, isVerifiedAdmin, loadFeedbackInbox]);
+
+  const handleToggleFeedbackRead = async (item: PlayerFeedbackRecord) => {
+    const nextStatus = item.status === 'read' ? 'new' : 'read';
+    setFeedbackItems((prev) =>
+      prev.map((f) => (f.feedbackId === item.feedbackId ? { ...f, status: nextStatus } : f))
+    );
+    try {
+      await setFeedbackStatusAdmin(item.feedbackId, nextStatus);
+    } catch {
+      void loadFeedbackInbox();
+    }
+  };
+
+  const handleDeleteFeedback = async (feedbackId: string) => {
+    setFeedbackItems((prev) => prev.filter((f) => f.feedbackId !== feedbackId));
+    try {
+      await deleteFeedbackAdmin(feedbackId);
+    } catch {
+      void loadFeedbackInbox();
+    }
+  };
+
+  const handleExportFeedbackCsv = () => {
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const header = ['Date', 'Status', 'Category', 'Name', 'Email', 'Country', 'Lang', 'Message'];
+    const rows = feedbackItems.map((f) => [
+      new Date(f.createdAtMs).toISOString(),
+      f.status,
+      f.category,
+      f.name,
+      f.email,
+      f.country,
+      f.appLang,
+      f.message,
+    ]);
+    const csv = [header, ...rows].map((r) => r.map(esc).join(',')).join('\n');
+    try {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `canasta-feedback-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  };
+
+  const unreadFeedbackCount = feedbackItems.filter((f) => f.status === 'new').length;
 
   const handleSortedChange = useCallback(
     (teams: TeamStatRecord[], players: PlayerStatRecord[]) => {
@@ -198,10 +306,13 @@ export const AdminModal: React.FC<AdminModalProps> = ({ open, lang, onClose }) =
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2 bg-slate-950/75">
           <div className="flex items-center gap-2.5 min-w-0">
-            {selectedTrainingId ? (
+            {selectedTrainingId || viewingFeedbackInbox ? (
               <button
                 type="button"
-                onClick={() => setSelectedTrainingId(null)}
+                onClick={() => {
+                  setSelectedTrainingId(null);
+                  setViewingFeedbackInbox(false);
+                }}
                 className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-sky-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
                 aria-label={fr ? 'Retour à Admin' : 'Back to Admin'}
               >
@@ -214,24 +325,55 @@ export const AdminModal: React.FC<AdminModalProps> = ({ open, lang, onClose }) =
             )}
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-extrabold text-white truncate">
-                {selectedTrainingId
-                  ? trainingLabels[selectedTrainingId][fr ? 'fr' : 'en']
-                  : fr
-                    ? 'Admin · Entraînement des Bots IA'
-                    : 'Admin · AI Bot Training'}
+                {viewingFeedbackInbox
+                  ? fr
+                    ? 'Boîte de Commentaires des Joueurs'
+                    : 'Player Comments & Feedback Inbox'
+                  : selectedTrainingId
+                    ? trainingLabels[selectedTrainingId][fr ? 'fr' : 'en']
+                    : fr
+                      ? 'Admin · Bots IA & Commentaires'
+                      : 'Admin · AI Bots & Feedback'}
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
-                {selectedTrainingId
-                  ? trainingLabels[selectedTrainingId][fr ? 'descFr' : 'descEn']
-                  : fr
-                    ? 'Totalement séparé des statistiques des joueurs humains.'
-                    : 'Completely isolated from Human vs AI player standings.'}
+                {viewingFeedbackInbox
+                  ? fr
+                    ? 'Visible uniquement avec votre compte Google créateur.'
+                    : 'Private creator inbox — visible only to your verified Google account.'
+                  : selectedTrainingId
+                    ? trainingLabels[selectedTrainingId][fr ? 'descFr' : 'descEn']
+                    : fr
+                      ? 'Entraînement des bots IA et commentaires reçus des joueurs.'
+                      : 'AI bot training benchmarks and private player feedback inbox.'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {selectedTrainingId && (
+            {viewingFeedbackInbox && isVerifiedAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void loadFeedbackInbox()}
+                  className="min-h-[34px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  title={fr ? 'Rafraîchir' : 'Refresh'}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${feedbackLoading ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">{fr ? 'Rafraîchir' : 'Refresh'}</span>
+                </button>
+                {feedbackItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportFeedbackCsv}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV</span>
+                  </button>
+                )}
+              </>
+            )}
+            {selectedTrainingId && !viewingFeedbackInbox && (
               <button
                 type="button"
                 onClick={handlePrint}
@@ -255,8 +397,178 @@ export const AdminModal: React.FC<AdminModalProps> = ({ open, lang, onClose }) =
         </div>
 
         {/* Body */}
-        {selectedTrainingId === null ? (
+        {viewingFeedbackInbox ? (
+          <div className="p-4 overflow-y-auto flex-1 space-y-3">
+            {!isVerifiedAdmin ? (
+              <div className="rounded-2xl bg-slate-950/80 border border-amber-400/40 p-6 text-center space-y-3 max-w-md mx-auto my-6">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <h3 className="text-base font-extrabold text-white">
+                  {fr ? 'Boîte privée du créateur' : 'Private Creator Inbox'}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                  {fr
+                    ? 'Connectez-vous avec votre compte Google créateur (jginteractivegaming@gmail.com) pour lire les commentaires, courriels et pays des joueurs.'
+                    : 'Sign in with your verified creator Google account (jginteractivegaming@gmail.com) to read player comments, emails, and countries.'}
+                </p>
+                {onRequestAdminSignIn && (
+                  <button
+                    type="button"
+                    onClick={onRequestAdminSignIn}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer"
+                  >
+                    {fr ? 'Connexion Google' : 'Sign in with Google'}
+                  </button>
+                )}
+              </div>
+            ) : feedbackError ? (
+              <div className="rounded-xl bg-rose-950/60 border border-rose-400/40 p-4 text-xs text-rose-200">
+                {feedbackError}
+              </div>
+            ) : feedbackLoading && feedbackItems.length === 0 ? (
+              <div className="text-center py-10 text-sm text-slate-400">
+                {fr ? 'Chargement des commentaires...' : 'Loading comments...'}
+              </div>
+            ) : feedbackItems.length === 0 ? (
+              <div className="rounded-2xl bg-slate-950/60 border border-white/10 p-8 text-center text-sm text-slate-400">
+                {fr
+                  ? 'Aucun commentaire reçu pour le moment.'
+                  : 'No player feedback logged yet.'}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {feedbackItems.map((item) => {
+                  const isNew = item.status === 'new';
+                  return (
+                    <div
+                      key={item.feedbackId}
+                      className={`rounded-xl p-4 border space-y-2.5 ${
+                        isNew
+                          ? 'bg-emerald-950/35 border-emerald-400/45'
+                          : 'bg-slate-950/70 border-white/10 opacity-85'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-extrabold text-white">{item.name}</span>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 border border-white/10 text-[11px] font-semibold text-amber-200">
+                              <Globe className="w-3 h-3" />
+                              {item.country}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/35 text-[10px] font-extrabold uppercase text-sky-200">
+                              {item.category}
+                            </span>
+                            {isNew && (
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-500/25 border border-emerald-400/50 text-[10px] font-extrabold uppercase text-emerald-200">
+                                {fr ? 'Nouveau' : 'New'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2.5">
+                            <span>{new Date(item.createdAtMs).toLocaleString()}</span>
+                            {item.email && (
+                              <a
+                                href={`mailto:${item.email}?subject=${encodeURIComponent('Re: Canasta Hand & Foot Feedback')}`}
+                                className="inline-flex items-center gap-1 text-sky-300 hover:underline font-semibold"
+                              >
+                                <Mail className="w-3 h-3" />
+                                {item.email}
+                              </a>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleFeedbackRead(item)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/10 text-[11px] font-bold text-slate-200 flex items-center gap-1 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
+                            {isNew
+                              ? fr
+                                ? 'Marquer lu'
+                                : 'Mark Read'
+                              : fr
+                                ? 'Non lu'
+                                : 'Mark Unread'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteFeedback(item.feedbackId)}
+                            className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/35 text-rose-200 cursor-pointer"
+                            title={fr ? 'Supprimer' : 'Delete'}
+                            aria-label={fr ? 'Supprimer' : 'Delete'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <p className="text-xs sm:text-sm text-slate-100 whitespace-pre-wrap leading-relaxed bg-slate-900/80 rounded-lg p-3 border border-white/5">
+                        {item.message}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : selectedTrainingId === null ? (
           <div className="p-4 overflow-y-auto flex-1 space-y-5">
+            {/* Creator Private Feedback Inbox Card */}
+            <div className="space-y-2.5">
+              <div className="text-xs font-extrabold text-emerald-300 uppercase tracking-wider">
+                {fr ? 'Commentaires & Suggestions des Joueurs' : 'Player Comments & Feedback'}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewingFeedbackInbox(true);
+                  if (isVerifiedAdmin) {
+                    void loadFeedbackInbox();
+                  }
+                }}
+                className="w-full rounded-xl p-4 bg-slate-950/85 hover:bg-slate-950 border border-emerald-400/45 hover:border-emerald-300 flex items-center justify-between gap-3 text-left transition-all group shadow-md cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-11 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 group-hover:scale-105 transition-transform shrink-0">
+                    {isVerifiedAdmin ? (
+                      <MessageSquare className="w-5 h-5" />
+                    ) : (
+                      <Lock className="w-5 h-5" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm sm:text-base font-extrabold text-white group-hover:text-emerald-200 transition-colors">
+                        {fr ? 'Boîte de Commentaires (Privée)' : 'Player Feedback Inbox (Private)'}
+                      </span>
+                      {isVerifiedAdmin && unreadFeedbackCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-500 text-slate-950 text-[11px] font-black">
+                          {unreadFeedbackCount} {fr ? 'nouv.' : 'new'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-400 mt-0.5">
+                      {isVerifiedAdmin
+                        ? fr
+                          ? `${feedbackItems.length} commentaire(s) enregistré(s) · Nom, courriel et pays`
+                          : `${feedbackItems.length} logged comment(s) · Name, email & country`
+                        : fr
+                          ? 'Connectez-vous avec votre compte Google créateur pour lire les messages'
+                          : 'Sign in with your creator Google account to read player comments'}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-xs font-extrabold text-emerald-300 group-hover:translate-x-1 transition-transform shrink-0">
+                  {fr ? 'Ouvrir →' : 'View →'}
+                </span>
+              </button>
+            </div>
+
             {/* Primary Card: AI Bot Training Statistics */}
             <div className="space-y-2.5">
               <div className="text-xs font-extrabold text-sky-300 uppercase tracking-wider">

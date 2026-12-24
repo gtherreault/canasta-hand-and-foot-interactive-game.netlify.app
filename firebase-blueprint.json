@@ -314,6 +314,83 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PlayerFeedback": {
+      "title": "PlayerFeedback",
+      "description": "Private player comment, suggestion, or bug report (contains PII: name, email, country — strictly admin-only read/manage).",
+      "type": "object",
+      "properties": {
+        "feedbackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document ID matching the Firestore path."
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID (anonymous or Google) of the player submitting feedback."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Player's display name."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Optional contact email address for follow-up."
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Player's country."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["suggestion", "bug", "compliment", "question"],
+          "description": "Type of feedback submitted."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1500,
+          "description": "Feedback or comment message body."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "read"],
+          "description": "Admin review status of the feedback."
+        },
+        "appLang": {
+          "type": "string",
+          "enum": ["en", "fr", "es", "de", "it"],
+          "description": "Language active in the app when submitted."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when submitted."
+        }
+      },
+      "required": [
+        "feedbackId",
+        "authorUid",
+        "name",
+        "email",
+        "country",
+        "category",
+        "message",
+        "status",
+        "appLang",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -340,6 +417,10 @@
     "/tournaments/{tournamentId}": {
       "schema": { "$ref": "#/entities/MultiplayerTournament" },
       "description": "Shared multi-session tournament leaderboard identified by a group slug."
+    },
+    "/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/PlayerFeedback" },
+      "description": "Private player comments and feedback inbox (create-only for players, admin-only read/update/delete)."
     }
   }
 }

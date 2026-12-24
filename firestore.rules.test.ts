@@ -22,6 +22,7 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
     '/users/{userId}/botOverrides/{botId}',
     '/rooms/{roomCode}',
     '/tournaments/{tournamentId}',
+    '/feedback/{feedbackId}',
   ]);
 
   assert.match(rulesSource, /function isValidUserProfile/);
@@ -30,6 +31,8 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
   assert.match(rulesSource, /function isValidBotNameOverride/);
   assert.match(rulesSource, /function isValidRoom/);
   assert.match(rulesSource, /function isValidTournament/);
+  assert.match(rulesSource, /function isValidFeedback/);
+  assert.match(rulesSource, /function isAppAdmin\(\)/);
 
   // Every user subcollection allow list enforces resource.data.ownerId == request.auth.uid
   const listMatches = rulesSource.match(/allow list: if isVerifiedOwner\(userId\)[\s\S]*?resource\.data\.ownerId == request\.auth\.uid/g);
@@ -38,6 +41,10 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
   // /users, /rooms, and /tournaments forbid collection scraping via list
   const denyListMatches = rulesSource.match(/allow list: if false;/g);
   assert.equal(denyListMatches?.length, 3);
+
+  // /feedback restricts read/list/update/delete strictly to isAppAdmin()
+  assert.match(rulesSource, /match \/feedback\/\{feedbackId\}[\s\S]*?allow get: if isAppAdmin\(\)/);
+  assert.match(rulesSource, /match \/feedback\/\{feedbackId\}[\s\S]*?allow list: if isAppAdmin\(\);/);
 });
 
 test('firestore.rules enforces Dirty Dozen schema bounds synchronized with firebase-blueprint.json', () => {
@@ -46,6 +53,7 @@ test('firestore.rules enforces Dirty Dozen schema bounds synchronized with fireb
   const boProps = blueprint.entities.BotNameOverride.properties;
   const rmProps = blueprint.entities.MultiplayerRoom.properties;
   const tnProps = blueprint.entities.MultiplayerTournament.properties;
+  const fbProps = blueprint.entities.PlayerFeedback.properties;
 
   assert.match(rulesSource, new RegExp(`data\\.name\\.size\\(\\)\\s*<=\\s*${hpProps.name.maxLength}`));
   assert.match(rulesSource, new RegExp(`data\\.name\\.size\\(\\)\\s*<=\\s*${stProps.name.maxLength}`));
@@ -53,6 +61,10 @@ test('firestore.rules enforces Dirty Dozen schema bounds synchronized with fireb
   assert.match(rulesSource, new RegExp(`data\\.team1Name\\.size\\(\\)\\s*<=\\s*${rmProps.team1Name.maxLength}`));
   assert.match(rulesSource, new RegExp(`data\\.tournamentName\\.size\\(\\)\\s*<=\\s*${rmProps.tournamentName.maxLength}`));
   assert.match(rulesSource, new RegExp(`data\\.name\\.size\\(\\)\\s*<=\\s*${tnProps.name.maxLength}`));
+  assert.match(rulesSource, new RegExp(`data\\.name\\.size\\(\\)\\s*<=\\s*${fbProps.name.maxLength}`));
+  assert.match(rulesSource, new RegExp(`data\\.email\\.size\\(\\)\\s*<=\\s*${fbProps.email.maxLength}`));
+  assert.match(rulesSource, new RegExp(`data\\.country\\.size\\(\\)\\s*<=\\s*${fbProps.country.maxLength}`));
+  assert.match(rulesSource, new RegExp(`data\\.message\\.size\\(\\)\\s*<=\\s*${fbProps.message.maxLength}`));
   assert.match(rulesSource, /data\.botId\.matches\('\^bot_\(\[0-9\]\|1\[0-5\]\)\$'\)/);
   assert.match(rulesSource, /existing\(\)\.status != 'FINISHED'/);
   assert.match(rulesSource, /incoming\(\)\.gameVersion == existing\(\)\.gameVersion \+ 1/);

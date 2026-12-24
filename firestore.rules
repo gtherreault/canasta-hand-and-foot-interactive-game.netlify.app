@@ -16,6 +16,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAppAdmin() {
+      return isVerifiedUser()
+        && (
+          request.auth.token.email == 'jginteractivegaming@gmail.com'
+          || request.auth.token.email == 'gtherreault@hotmail.com'
+        );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -247,6 +255,68 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidFeedback(data, feedbackId) {
+      return data.keys().hasAll([
+          'feedbackId',
+          'authorUid',
+          'name',
+          'email',
+          'country',
+          'category',
+          'message',
+          'status',
+          'appLang',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'feedbackId',
+          'authorUid',
+          'name',
+          'email',
+          'country',
+          'category',
+          'message',
+          'status',
+          'appLang',
+          'createdAt'
+        ])
+        && data.feedbackId is string
+        && isValidId(data.feedbackId)
+        && data.feedbackId == feedbackId
+        && data.authorUid is string
+        && isValidId(data.authorUid)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && data.email is string
+        && data.email.size() <= 120
+        && (data.email == '' || data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$'))
+        && data.country is string
+        && data.country.size() >= 1
+        && data.country.size() <= 64
+        && data.category is string
+        && (
+          data.category == 'suggestion'
+          || data.category == 'bug'
+          || data.category == 'compliment'
+          || data.category == 'question'
+        )
+        && data.message is string
+        && data.message.size() >= 5
+        && data.message.size() <= 1500
+        && data.status is string
+        && (data.status == 'new' || data.status == 'read')
+        && data.appLang is string
+        && (
+          data.appLang == 'en'
+          || data.appLang == 'fr'
+          || data.appLang == 'es'
+          || data.appLang == 'de'
+          || data.appLang == 'it'
+        )
+        && data.createdAt is timestamp;
+    }
+
     // Root user ownership document (Cloud Save — requires verified Google account)
     match /users/{userId} {
       allow get: if isVerifiedOwner(userId) && isValidId(userId);
@@ -469,6 +539,26 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidTournamentId(tournamentId)
         && existing().ownerUid == request.auth.uid;
+    }
+
+    // Private Player Feedback Inbox (PII isolated: players create-only, app admin reads/manages)
+    match /feedback/{feedbackId} {
+      allow get: if isAppAdmin() && isValidId(feedbackId);
+      allow list: if isAppAdmin();
+      allow create: if isSignedIn()
+        && isValidId(feedbackId)
+        && isValidFeedback(incoming(), feedbackId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time;
+      allow update: if isAppAdmin()
+        && isValidId(feedbackId)
+        && isValidFeedback(incoming(), feedbackId)
+        && incoming().feedbackId == existing().feedbackId
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAppAdmin() && isValidId(feedbackId);
     }
   }
 }

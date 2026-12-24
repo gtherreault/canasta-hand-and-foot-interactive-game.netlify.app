@@ -36,6 +36,7 @@ import {
   Cloud,
   Plus,
   Wifi,
+  MessageSquare,
 } from 'lucide-react';
 import {
   User as FirebaseUser,
@@ -132,6 +133,7 @@ import { StandingsModal, recordCompletedMatch } from './components/StandingsModa
 import { AdminModal } from './components/AdminModal';
 import { IntroSequenceOverlay } from './components/IntroSequenceOverlay';
 import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
+import { FeedbackModal } from './components/FeedbackModal';
 import {
   ActiveMultiplayerSession,
   MultiplayerRoomDoc,
@@ -526,6 +528,7 @@ export default function App() {
   const [rulesOpen, setRulesOpen] = useState(false);
   const [showStandingsModal, setShowStandingsModal] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
+  const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
 
   const [muted, setMuted] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
@@ -3270,7 +3273,7 @@ export default function App() {
             data-testid="title-toolbar"
             className="w-full rounded-2xl bg-slate-950/60 border border-white/12 p-2 sm:p-2.5"
           >
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <button
                 type="button"
                 onClick={() => setRulesOpen(true)}
@@ -3286,6 +3289,14 @@ export default function App() {
               >
                 <Trophy className="w-4 h-4 text-amber-300 shrink-0" />
                 {fr ? 'Classements' : 'Standings'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFeedbackModalOpen(true)}
+                className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/45 text-xs sm:text-sm font-bold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <MessageSquare className="w-4 h-4 text-emerald-300 shrink-0" />
+                {fr ? 'Commentaires' : 'Feedback'}
               </button>
               <button
                 type="button"
@@ -4425,7 +4436,21 @@ export default function App() {
             setStandingsTournamentSlug(null);
           }}
         />
-        <AdminModal open={showAdminModal} lang={lang} onClose={() => setShowAdminModal(false)} />
+        <AdminModal
+          open={showAdminModal}
+          lang={lang}
+          adminEmail={cloudUser?.email ?? null}
+          adminEmailVerified={Boolean(cloudUser?.emailVerified)}
+          onRequestAdminSignIn={() => void handleSignInCloud()}
+          onClose={() => setShowAdminModal(false)}
+        />
+        <FeedbackModal
+          open={feedbackModalOpen}
+          lang={lang}
+          defaultName={humanSetup.name}
+          defaultEmail={cloudUser?.email ?? ''}
+          onClose={() => setFeedbackModalOpen(false)}
+        />
         <MultiplayerLobbyModal
           open={mpLobbyOpen}
           lang={lang}
@@ -6119,7 +6144,21 @@ export default function App() {
           setStandingsTournamentSlug(null);
         }}
       />
-      <AdminModal open={showAdminModal} lang={lang} onClose={() => setShowAdminModal(false)} />
+      <AdminModal
+        open={showAdminModal}
+        lang={lang}
+        adminEmail={cloudUser?.email ?? null}
+        adminEmailVerified={Boolean(cloudUser?.emailVerified)}
+        onRequestAdminSignIn={() => void handleSignInCloud()}
+        onClose={() => setShowAdminModal(false)}
+      />
+      <FeedbackModal
+        open={feedbackModalOpen}
+        lang={lang}
+        defaultName={humanSetup.name}
+        defaultEmail={cloudUser?.email ?? ''}
+        onClose={() => setFeedbackModalOpen(false)}
+      />
     </div>
   );
 }
