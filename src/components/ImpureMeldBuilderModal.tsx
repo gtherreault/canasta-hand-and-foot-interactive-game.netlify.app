@@ -217,11 +217,11 @@ export const ImpureMeldBuilderModal: React.FC<ImpureMeldBuilderModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-3"
+      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center px-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)]"
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-lg rounded-2xl bg-gradient-to-b from-emerald-950 to-slate-950 border border-emerald-400/45 shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
+      <div className="w-full max-w-lg rounded-2xl bg-gradient-to-b from-emerald-950 to-slate-950 border border-emerald-400/45 shadow-2xl overflow-hidden flex flex-col max-h-full">
         {/* Header */}
         <div className="px-4 py-3 bg-slate-950/80 border-b border-white/10 flex items-center justify-between gap-2">
           <div className="min-w-0">

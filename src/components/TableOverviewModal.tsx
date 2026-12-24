@@ -344,7 +344,7 @@ export const TableOverviewModal: React.FC<TableOverviewModalProps> = ({
       aria-label={fr ? 'Vue complète de la table' : 'Full Table View'}
     >
       {/* Top Toggle Header */}
-      <header className="shrink-0 bg-slate-950/90 backdrop-blur-md border-b border-white/15 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2">
+      <header className="shrink-0 bg-slate-950/90 backdrop-blur-md border-b border-white/15 px-3 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-2">
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h2 className="font-display text-base sm:text-lg font-bold text-white truncate">

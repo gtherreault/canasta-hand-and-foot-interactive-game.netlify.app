@@ -148,7 +148,7 @@ export const IntroSequenceOverlay: React.FC<IntroSequenceOverlayProps> = ({
       data-testid="intro-sequence-overlay"
       data-intro-phase={step.phase}
       data-intro-slide={step.phase === 'slides' ? currentSlide.id : 'logo'}
-      className="fixed inset-0 z-[9999] h-[100dvh] w-full overflow-hidden flex flex-col items-center justify-between px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#062415] bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-[#0c3822] via-[#062415] to-[#02120a]"
+      className="fixed inset-0 z-[9999] h-[100dvh] w-full overflow-hidden flex flex-col items-center justify-between px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+1rem)] bg-[#062415] bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-[#0c3822] via-[#062415] to-[#02120a]"
     >
       {/* Subtle card-table felt frame border */}
       <div className="absolute inset-0 pointer-events-none opacity-25 border-[12px] sm:border-[20px] border-emerald-950/70 rounded-[28px] sm:rounded-[36px] m-2 sm:m-5 shadow-inner" />

@@ -249,14 +249,14 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center px-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:px-5 sm:pt-[calc(env(safe-area-inset-top)+1.25rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1.25rem)]"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={fr ? 'Classements Humain vs IA' : 'Human vs AI Standings'}
-        className="w-full max-w-5xl max-h-[92dvh] rounded-2xl bg-slate-900 border border-amber-400/40 shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-5xl max-h-full rounded-2xl bg-slate-900 border border-amber-400/40 shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

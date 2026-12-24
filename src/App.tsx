@@ -2826,7 +2826,7 @@ export default function App() {
               : 'Game Setup';
 
     return (
-      <div className="min-h-[100dvh] felt-table flex flex-col items-center justify-between px-4 py-5 sm:py-8">
+      <div className="min-h-[100dvh] felt-table flex flex-col items-center justify-between px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+1rem)] sm:pt-[calc(env(safe-area-inset-top)+1.5rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1.5rem)]">
         {showIntroSequence && (
           <IntroSequenceOverlay lang={lang} onComplete={handleCompleteIntro} />
         )}
@@ -3066,7 +3066,7 @@ export default function App() {
         {/* Game Setup Modal: Overview Text + Team Setup (2 vs 2) + Built-In Rimouski Rules */}
         {gameSetupModalOpen && (
           <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center px-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:px-4 sm:pt-[calc(env(safe-area-inset-top)+1rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1rem)]"
             onClick={() => setGameSetupModalOpen(false)}
           >
             <section
@@ -3074,7 +3074,7 @@ export default function App() {
               role="dialog"
               aria-modal="true"
               aria-label={gameSetupTitle}
-              className="w-full max-w-lg max-h-[90dvh] rounded-2xl bg-slate-900 border border-white/15 shadow-2xl flex flex-col overflow-hidden text-left"
+              className="w-full max-w-lg max-h-full rounded-2xl bg-slate-900 border border-white/15 shadow-2xl flex flex-col overflow-hidden text-left"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Modal Header */}
@@ -3303,11 +3303,11 @@ export default function App() {
         {/* Team Selection Modal (matching AvatarPhotosModal with Done button) */}
         {teamSetupModalOpen && (
           <div
-            className="fixed inset-0 z-[55] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+            className="fixed inset-0 z-[55] bg-black/80 backdrop-blur-sm flex items-center justify-center px-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:px-4 sm:pt-[calc(env(safe-area-inset-top)+1rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1rem)]"
             onClick={() => setTeamSetupModalOpen(false)}
           >
             <div
-              className="w-full max-w-lg max-h-[90dvh] rounded-2xl bg-slate-900 border border-white/15 shadow-2xl flex flex-col overflow-hidden"
+              className="w-full max-w-lg max-h-full rounded-2xl bg-slate-900 border border-white/15 shadow-2xl flex flex-col overflow-hidden"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Header */}
@@ -4116,7 +4116,7 @@ export default function App() {
         <IntroSequenceOverlay lang={lang} onComplete={handleCompleteIntro} />
       )}
       {/* Compact Sticky-Feel Top HUD (~52px, well within 15% mobile cap) */}
-      <header className="shrink-0 bg-slate-950/85 backdrop-blur-md border-b border-white/10 px-2 sm:px-3 pt-[max(0.45rem,env(safe-area-inset-top))] pb-2">
+      <header className="shrink-0 bg-slate-950/85 backdrop-blur-md border-b border-white/10 px-2 sm:px-3 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-2">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-1 sm:gap-2">
           <div className="flex items-center gap-1 min-w-0 shrink-0">
             <button
@@ -4497,7 +4497,7 @@ export default function App() {
       </main>
 
       {/* Bottom Natural Thumb Zone: Post-Round Review Banner OR Always-Visible Hand + Dynamic Right Slot */}
-      <section className="shrink-0 bg-slate-950/92 backdrop-blur-md border-t border-white/15 px-2.5 sm:px-3 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      <section className="shrink-0 bg-slate-950/92 backdrop-blur-md border-t border-white/15 px-2.5 sm:px-3 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
         {game.status === 'ROUND_SUMMARY' || game.status === 'GAME_OVER' ? (
           (() => {
             const lastRecord =

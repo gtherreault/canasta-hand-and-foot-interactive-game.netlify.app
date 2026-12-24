@@ -201,7 +201,7 @@ export const AvatarGalleryPicker: React.FC<AvatarGalleryPickerProps> = ({
         aria-label={fr ? 'Galerie des avatars' : 'Avatar Gallery'}
       >
         {/* Slim Top Header + Rank Filter Bar */}
-        <div className="px-3 sm:px-6 py-2.5 border-b border-white/10 bg-slate-950/90 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 shrink-0">
+        <div className="px-3 sm:px-6 pt-[calc(env(safe-area-inset-top)+0.65rem)] pb-2.5 border-b border-white/10 bg-slate-950/90 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 shrink-0">
           <div className="flex items-center justify-between gap-3 min-w-0">
             <div className="flex items-center gap-3 min-w-0">
               <h3 className="text-sm sm:text-base font-extrabold text-white whitespace-nowrap">
@@ -469,7 +469,7 @@ export const AvatarGalleryPicker: React.FC<AvatarGalleryPickerProps> = ({
       {/* Edge-to-Edge Full-Screen Unobstructed Image Lightbox */}
       {fullScreenOpen && (
         <div
-          className="fixed inset-0 z-[80] bg-black/96 backdrop-blur-lg flex flex-col items-center justify-between p-3 sm:p-5 gap-3"
+          className="fixed inset-0 z-[80] bg-black/96 backdrop-blur-lg flex flex-col items-center justify-between px-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:px-5 sm:pt-[calc(env(safe-area-inset-top)+1.25rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1.25rem)] gap-3"
           role="dialog"
           aria-modal="true"
           aria-label={
