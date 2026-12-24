@@ -145,6 +145,10 @@ import {
   pushRoomGameState,
   recordMatchToSharedTournament,
   saveActiveMultiplayerSession,
+  shuffleMultiplayerPersonalDeck,
+  startMultiplayerRoundAfterCut,
+  submitMultiplayerCut22,
+  submitMultiplayerFirstPlayerCut,
   subscribeToRoom,
 } from './data/multiplayer';
 import { shouldSkipIntroFromSearch } from './data/introSequence';
@@ -1911,6 +1915,12 @@ export default function App() {
   const handleShufflePersonalDeck = () => {
     if (!game || game.status !== 'CUT_DECK') return;
     soundFx.playTap();
+    if (isMultiplayer && mpSession) {
+      void shuffleMultiplayerPersonalDeck(mpSession.roomCode, localSeatIndex).then((updated) => {
+        if (updated) setGame(updated);
+      });
+      return;
+    }
     const next = structuredClone(game) as GameState;
     next.players[localSeatIndex].personalDeck = shufflePersonalDeck(
       next.players[localSeatIndex].personalDeck
@@ -1920,11 +1930,28 @@ export default function App() {
 
   const handlePerformCut = (cutCount: number) => {
     if (!game || game.status !== 'CUT_DECK') return;
+    if (isMultiplayer && mpSession) {
+      if (Math.round(cutCount) === 22) soundFx.playCanasta();
+      else soundFx.playMeld();
+      void submitMultiplayerCut22(mpSession.roomCode, localSeatIndex, cutCount).then((updated) => {
+        if (updated) setGame(updated);
+      });
+      return;
+    }
     const resolved = resolveCutPhase(game, cutCount);
     const humanBonus = resolved.players[localSeatIndex]?.bonusEarned;
     if (humanBonus) soundFx.playCanasta();
     else soundFx.playMeld();
     commitGameState(resolved);
+  };
+
+  const handleSubmitMpFirstPlayerCut = (cutIndex: number) => {
+    if (!game || game.status !== 'CUT_DECK' || !isMultiplayer || !mpSession) return;
+    void submitMultiplayerFirstPlayerCut(mpSession.roomCode, localSeatIndex, cutIndex).then(
+      (updated) => {
+        if (updated) setGame(updated);
+      }
+    );
   };
 
   const handleFirstPlayerCutSound = (kind: 'cut' | 'tie' | 'win') => {
@@ -1938,6 +1965,12 @@ export default function App() {
     soundFx.playTap();
     setSelectedIds([]);
     clearJustDrawn();
+    if (isMultiplayer && mpSession) {
+      void startMultiplayerRoundAfterCut(mpSession.roomCode, winnerPlayerIndex).then((updated) => {
+        if (updated) setGame(updated);
+      });
+      return;
+    }
     if (game.roundNumber === 1 && typeof winnerPlayerIndex === 'number') {
       const safeWinner = ((Math.trunc(winnerPlayerIndex) % 4) + 4) % 4;
       const starterName = game.players[safeWinner]?.name ?? game.players[0]?.name ?? 'You';
@@ -5900,61 +5933,27 @@ export default function App() {
         />
       )}
 
-      {game.status === 'CUT_DECK' &&
-        (isMultiplayer && !isMpHost ? (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
-            role="dialog"
-            aria-modal="true"
-          >
-            <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-emerald-400/50 p-5 text-center text-slate-100 shadow-2xl space-y-3">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-xs font-extrabold text-emerald-200 font-mono-num">
-                <Wifi className="w-3.5 h-3.5" />
-                <span>{mpSession?.roomCode}</span>
-              </div>
-              <h2 className="font-display text-xl font-bold text-white">
-                {fr
-                  ? `Manche ${game.roundNumber} / ${game.maxRounds}`
-                  : `Round ${game.roundNumber} / ${game.maxRounds}`}
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                {fr
-                  ? `En attente que ${mpRoom?.seats.find((s) => s.uid === mpRoom.hostUid)?.name ?? "l'hôte"} coupe et distribue les cartes...`
-                  : `Waiting for ${mpRoom?.seats.find((s) => s.uid === mpRoom.hostUid)?.name ?? 'the host'} to cut & deal the decks...`}
-              </p>
-              {game.cutResults && game.cutResults.length === 4 && (
-                <div className="space-y-1.5 text-left pt-1">
-                  {game.cutResults.map((res) => (
-                    <div
-                      key={res.playerId}
-                      className="rounded-lg bg-slate-800/80 border border-white/10 px-3 py-1.5 flex items-center justify-between text-xs"
-                    >
-                      <span className="font-bold text-white">{res.playerName}</span>
-                      <span className="font-mono-num font-extrabold text-amber-300">
-                        {res.cutCount} {res.bonusEarned ? '(+100!)' : ''}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          <CutDeckModal
-            roundNumber={game.roundNumber}
-            maxRounds={game.maxRounds}
-            personalDeckCount={game.players[localSeatIndex]?.personalDeck?.length ?? 67}
-            players={game.players}
-            botNames={game.players.filter((_, idx) => idx !== localSeatIndex).map((p) => p.name)}
-            cutResults={game.cutResults}
-            roundStarterIndex={game.dealerOffset ?? game.currentPlayerIndex}
-            onShuffleDeck={handleShufflePersonalDeck}
-            onPerformCut={handlePerformCut}
-            onStartRound={handleStartAfterCut}
-            onFirstPlayerCutSound={handleFirstPlayerCutSound}
-            lang={lang}
-          />
-        ))}
+      {game.status === 'CUT_DECK' && (
+        <CutDeckModal
+          roundNumber={game.roundNumber}
+          maxRounds={game.maxRounds}
+          personalDeckCount={game.players[localSeatIndex]?.personalDeck?.length ?? 67}
+          players={game.players}
+          botNames={game.players.filter((_, idx) => idx !== localSeatIndex).map((p) => p.name)}
+          cutResults={game.cutResults}
+          roundStarterIndex={game.dealerOffset ?? game.currentPlayerIndex}
+          onShuffleDeck={handleShufflePersonalDeck}
+          onPerformCut={handlePerformCut}
+          onStartRound={handleStartAfterCut}
+          onFirstPlayerCutSound={handleFirstPlayerCutSound}
+          lang={lang}
+          localSeatIndex={localSeatIndex}
+          isMultiplayer={isMultiplayer}
+          mpCut22Submissions={game.mpCut22Submissions}
+          mpFirstPlayerCut={game.mpFirstPlayerCut}
+          onSubmitMpFirstPlayerCut={handleSubmitMpFirstPlayerCut}
+        />
+      )}
 
       {impureBuilderOpen && isHumanTurn && game.turnPhase === 'PLAY' && (
         <ImpureMeldBuilderModal

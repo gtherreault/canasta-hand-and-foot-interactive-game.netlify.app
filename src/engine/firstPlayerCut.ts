@@ -95,6 +95,7 @@ export function resolveFirstPlayerCutAttempt(params: {
   personalDecks: readonly (readonly Card[])[];
   activeIndices: readonly number[];
   humanCutIndex?: number;
+  cutIndicesByPlayer?: Readonly<Record<number, number>>;
   attemptNumber: number;
   usedCardIdsByPlayer?: Readonly<Record<number, readonly string[]>>;
   rng?: () => number;
@@ -103,6 +104,7 @@ export function resolveFirstPlayerCutAttempt(params: {
     personalDecks,
     activeIndices,
     humanCutIndex,
+    cutIndicesByPlayer,
     attemptNumber,
     usedCardIdsByPlayer = {},
     rng = Math.random,
@@ -118,10 +120,13 @@ export function resolveFirstPlayerCutAttempt(params: {
       throw new Error(`Player ${playerIndex} has no cards in personal deck to cut`);
     }
     const excluded = new Set(usedCardIdsByPlayer[playerIndex] ?? []);
+    const explicitSeatIdx = cutIndicesByPlayer?.[playerIndex];
     const chosenIdx =
-      playerIndex === 0 && typeof humanCutIndex === 'number'
-        ? humanCutIndex
-        : Math.floor(rng() * pile.length);
+      typeof explicitSeatIdx === 'number' && Number.isFinite(explicitSeatIdx)
+        ? explicitSeatIdx
+        : playerIndex === 0 && typeof humanCutIndex === 'number'
+          ? humanCutIndex
+          : Math.floor(rng() * pile.length);
     const card = pickCutCardFromPile(pile, chosenIdx, excluded);
     return {
       playerIndex,

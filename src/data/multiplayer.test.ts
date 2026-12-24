@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyMultiplayerCut22Submission,
+  applyMultiplayerFirstPlayerCutSubmission,
+  applyMultiplayerShuffleDeck,
+  applyMultiplayerStartRoundAfterCut,
   buildMultiplayerRoundState,
   claimSeatInRoom,
   createInitialRoomSeats,
@@ -215,3 +219,90 @@ test('multiplayer matches accumulate stats across sessions in multiplayer league
   assert.equal(t1Team.matchesPlayed, 2);
   assert.equal(t1Team.matchesWon, 2);
 });
+
+test('multiplayer Cut-22 waits for all human seats and honors each human exact cut count', () => {
+  const initial = createInitialRoomSeats('host_1', 'Gilles', 'male', '', 'en');
+  const joined = claimSeatInRoom(initial, 'host_1', 'u_2', 'Johanne', 'female', '')!;
+  let state = buildMultiplayerRoundState(
+    { seats: joined.seats, team1Name: 'Team A', team2Name: 'Team B' },
+    'en',
+    1
+  );
+
+  // Shuffling seat 2 only mutates seat 2 deck without touching seat 0 deck
+  const seat0Before = state.players[0].personalDeck.map((c) => c.id);
+  state = applyMultiplayerShuffleDeck(state, 2);
+  assert.deepEqual(
+    state.players[0].personalDeck.map((c) => c.id),
+    seat0Before
+  );
+
+  // Host (seat 0) submits 22 -> still waiting for seat 2 (Johanne)
+  state = applyMultiplayerCut22Submission(state, 0, 22);
+  assert.equal(state.cutResults, undefined);
+  assert.equal(state.mpCut22Submissions?.['0'], 22);
+
+  // Guest (seat 2) submits 22 -> resolves atomically for all 4 seats + initializes Round 1 First Player Cut
+  state = applyMultiplayerCut22Submission(state, 2, 22);
+  assert.equal(state.cutResults?.length, 4);
+  assert.equal(state.cutResults?.[0].cutCount, 22);
+  assert.equal(state.cutResults?.[0].bonusEarned, true);
+  assert.equal(state.cutResults?.[2].cutCount, 22);
+  assert.equal(state.cutResults?.[2].bonusEarned, true);
+  assert.ok(state.mpFirstPlayerCut);
+  assert.equal(state.mpFirstPlayerCut?.stage, 'AWAITING_CUTS');
+  assert.deepEqual(state.mpFirstPlayerCut?.activeContenders, [0, 1, 2, 3]);
+});
+
+test('multiplayer Cut-for-First-Player lets every human cut independently and resolves ties cleanly', () => {
+  const initial = createInitialRoomSeats('host_1', 'Gilles', 'male', '', 'en');
+  const joined = claimSeatInRoom(initial, 'host_1', 'u_2', 'Johanne', 'female', '')!;
+  let state = buildMultiplayerRoundState(
+    { seats: joined.seats, team1Name: 'Team A', team2Name: 'Team B' },
+    'en',
+    1
+  );
+  state = applyMultiplayerCut22Submission(state, 0, 21);
+  state = applyMultiplayerCut22Submission(state, 2, 22);
+
+  // Force deterministic top cards to test an exact tie between seat 0 (host) and seat 2 (guest),
+  // followed by seat 2 winning the tie-breaker!
+  state.players[0].personalDeck[0] = { id: 'tie_a0', suit: 'spades', rank: 'A' };
+  state.players[0].personalDeck[1] = { id: 'tb_k0', suit: 'hearts', rank: 'K' };
+  state.players[1].personalDeck[0] = { id: 'low_5', suit: 'clubs', rank: '5' };
+  state.players[2].personalDeck[0] = { id: 'tie_a2', suit: 'hearts', rank: 'A' };
+  state.players[2].personalDeck[1] = { id: 'tb_joker2', suit: 'joker', rank: 'JOKER' };
+  state.players[3].personalDeck[0] = { id: 'low_4', suit: 'diamonds', rank: '4' };
+
+  // Seat 2 cuts first -> still waiting on seat 0
+  state = applyMultiplayerFirstPlayerCutSubmission(state, 2, 0, () => 0);
+  assert.equal(state.mpFirstPlayerCut?.stage, 'AWAITING_CUTS');
+  assert.equal(state.mpFirstPlayerCut?.submissions['2'], 0);
+  assert.equal(state.mpFirstPlayerCut?.latestAttempt, null);
+
+  // Seat 0 cuts -> both Aces tie -> TIE_BREAK with ONLY [0, 2]
+  state = applyMultiplayerFirstPlayerCutSubmission(state, 0, 0, () => 0);
+  assert.equal(state.mpFirstPlayerCut?.stage, 'TIE_BREAK');
+  assert.equal(state.mpFirstPlayerCut?.attemptNumber, 2);
+  assert.deepEqual(state.mpFirstPlayerCut?.activeContenders, [0, 2]);
+  assert.equal(state.mpFirstPlayerCut?.latestAttempt?.status, 'tie');
+
+  // Tie-breaker: seat 0 picks K (index 1), seat 2 picks JOKER (index 1) -> seat 2 wins!
+  state = applyMultiplayerFirstPlayerCutSubmission(state, 0, 1, () => 0);
+  assert.equal(state.mpFirstPlayerCut?.stage, 'TIE_BREAK');
+  state = applyMultiplayerFirstPlayerCutSubmission(state, 2, 1, () => 0);
+  assert.equal(state.mpFirstPlayerCut?.stage, 'RESOLVED');
+  assert.equal(state.mpFirstPlayerCut?.latestAttempt?.winnerIndex, 2);
+
+  // Starting the round transitions cleanly to PLAYING with seat 2 starting
+  const playing = applyMultiplayerStartRoundAfterCut(state);
+  assert.equal(playing.status, 'PLAYING');
+  assert.equal(playing.currentPlayerIndex, 2);
+  assert.equal(playing.firstRoundStarterIndex, 2);
+
+  // Calling start again is idempotent
+  const playingAgain = applyMultiplayerStartRoundAfterCut(playing);
+  assert.equal(playingAgain.status, 'PLAYING');
+  assert.equal(playingAgain.currentPlayerIndex, 2);
+});
+

@@ -942,14 +942,25 @@ export function generateBotCutCount(): number {
  * - Left pile of 11 goes to player on left ((i + 1) % 4) as Hand; Right pile of 11 becomes player's Foot.
  * - Each player keeps the rest of their personal deck as their own draw pile during the round.
  */
-export function resolveCutPhase(state: GameState, humanCutCount: number): GameState {
+export function resolveCutPhase(
+  state: GameState,
+  humanCutCountOrMap: number | Readonly<Record<number, number>>
+): GameState {
   if (!state.players || state.players.length !== 4 || state.players.some((p) => p.personalDeck.length < 22)) {
     return state;
   }
 
   const next = structuredClone(state) as GameState;
-  const clampedHuman = Math.max(10, Math.min(34, Math.round(humanCutCount)));
-  const cutCounts = [clampedHuman, generateBotCutCount(), generateBotCutCount(), generateBotCutCount()];
+  const clampCut = (val: number) => Math.max(10, Math.min(34, Math.round(val)));
+  const cutCounts: number[] =
+    typeof humanCutCountOrMap === 'number'
+      ? [clampCut(humanCutCountOrMap), generateBotCutCount(), generateBotCutCount(), generateBotCutCount()]
+      : [0, 1, 2, 3].map((seatIdx) => {
+          const submitted = humanCutCountOrMap[seatIdx];
+          return typeof submitted === 'number' && Number.isFinite(submitted)
+            ? clampCut(submitted)
+            : generateBotCutCount();
+        });
 
   const leftPiles: Card[][] = [];
   const rightPiles: Card[][] = [];

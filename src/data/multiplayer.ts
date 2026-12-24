@@ -10,13 +10,20 @@ import {
 } from 'firebase/firestore';
 import {
   BotSkillLevel,
+  Card,
   GameState,
   Language,
+  MultiplayerFirstPlayerCutState,
   PlayerGender,
   SavedCustomPlayer,
   TeamId,
 } from '../types/canasta';
-import { createInitialRoundState } from '../engine/canastaRules';
+import {
+  createInitialRoundState,
+  resolveCutPhase,
+  shufflePersonalDeck,
+} from '../engine/canastaRules';
+import { resolveFirstPlayerCutAttempt } from '../engine/firstPlayerCut';
 import {
   LeagueStats,
   recordMultiplayerMatchOnLeagueStats,
@@ -844,6 +851,272 @@ export async function pushRoomGameState(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+/* ============================================================================
+ * Synced Multi-Human Cut-22 & Cut-for-First-Player Reducers + Transactions
+ * ========================================================================== */
+
+export function createInitialMpFirstPlayerCutState(): MultiplayerFirstPlayerCutState {
+  return {
+    stage: 'AWAITING_CUTS',
+    attemptNumber: 1,
+    activeContenders: [0, 1, 2, 3],
+    submissions: {},
+    usedCardIdsByPlayer: {},
+    lastRevealedByPlayer: {},
+    latestAttempt: null,
+  };
+}
+
+export function applyMultiplayerShuffleDeck(
+  state: GameState,
+  seatIndex: 0 | 1 | 2 | 3
+): GameState {
+  if (state.status !== 'CUT_DECK' || (state.cutResults && state.cutResults.length === 4)) {
+    return state;
+  }
+  const next = structuredClone(state) as GameState;
+  const player = next.players[seatIndex];
+  if (!player) return state;
+  player.personalDeck = shufflePersonalDeck(player.personalDeck);
+  return stripUndefinedDeep(next);
+}
+
+export function applyMultiplayerCut22Submission(
+  state: GameState,
+  seatIndex: 0 | 1 | 2 | 3,
+  cutCount: number
+): GameState {
+  if (state.status !== 'CUT_DECK' || (state.cutResults && state.cutResults.length === 4)) {
+    return state;
+  }
+  const next = structuredClone(state) as GameState;
+  const submissions: Record<string, number> = { ...(next.mpCut22Submissions ?? {}) };
+  const clamped = Math.max(10, Math.min(34, Math.round(cutCount)));
+  submissions[String(seatIndex)] = clamped;
+  next.mpCut22Submissions = submissions;
+
+  const humanSeatIndices = next.players
+    .map((p, idx) => (p.isHuman ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  const allHumansSubmitted =
+    humanSeatIndices.length > 0 &&
+    humanSeatIndices.every((idx) => typeof submissions[String(idx)] === 'number');
+
+  if (!allHumansSubmitted) {
+    return stripUndefinedDeep(next);
+  }
+
+  const numericMap: Record<number, number> = {};
+  for (const [k, v] of Object.entries(submissions)) {
+    const idx = Number(k);
+    if (Number.isInteger(idx) && idx >= 0 && idx <= 3 && typeof v === 'number') {
+      numericMap[idx] = v;
+    }
+  }
+
+  const resolved = resolveCutPhase(next, numericMap);
+  resolved.mpCut22Submissions = submissions;
+  if (resolved.roundNumber === 1) {
+    resolved.mpFirstPlayerCut = createInitialMpFirstPlayerCutState();
+  } else {
+    resolved.mpFirstPlayerCut = null;
+  }
+  return stripUndefinedDeep(resolved);
+}
+
+export function applyMultiplayerFirstPlayerCutSubmission(
+  state: GameState,
+  seatIndex: 0 | 1 | 2 | 3,
+  cutIndex: number,
+  rng?: () => number
+): GameState {
+  if (
+    state.status !== 'CUT_DECK' ||
+    state.roundNumber !== 1 ||
+    !state.cutResults ||
+    state.cutResults.length !== 4
+  ) {
+    return state;
+  }
+
+  const next = structuredClone(state) as GameState;
+  const fp: MultiplayerFirstPlayerCutState = next.mpFirstPlayerCut
+    ? structuredClone(next.mpFirstPlayerCut)
+    : createInitialMpFirstPlayerCutState();
+
+  if (fp.stage === 'RESOLVED') {
+    return state;
+  }
+
+  const submissions: Record<string, number> = { ...(fp.submissions ?? {}) };
+  if (fp.activeContenders.includes(seatIndex) && next.players[seatIndex]?.isHuman) {
+    const deckLen = Math.max(1, next.players[seatIndex].personalDeck.length);
+    const clampedIdx = Math.max(0, Math.min(deckLen - 1, Math.trunc(cutIndex)));
+    submissions[String(seatIndex)] = clampedIdx;
+  }
+  fp.submissions = submissions;
+
+  const humanContenders = fp.activeContenders.filter((idx) => next.players[idx]?.isHuman);
+  const allHumanContendersReady = humanContenders.every(
+    (idx) => typeof submissions[String(idx)] === 'number'
+  );
+
+  if (!allHumanContendersReady) {
+    next.mpFirstPlayerCut = fp;
+    return stripUndefinedDeep(next);
+  }
+
+  const cutIndicesByPlayer: Record<number, number> = {};
+  for (const idx of humanContenders) {
+    const submitted = submissions[String(idx)];
+    if (typeof submitted === 'number') {
+      cutIndicesByPlayer[idx] = submitted;
+    }
+  }
+
+  const usedByNum: Record<number, string[]> = {};
+  for (const [k, ids] of Object.entries(fp.usedCardIdsByPlayer ?? {})) {
+    const num = Number(k);
+    if (Number.isInteger(num)) {
+      usedByNum[num] = [...ids];
+    }
+  }
+
+  const result = resolveFirstPlayerCutAttempt({
+    personalDecks: next.players.map((p) => p.personalDeck),
+    activeIndices: fp.activeContenders,
+    cutIndicesByPlayer,
+    attemptNumber: fp.attemptNumber,
+    usedCardIdsByPlayer: usedByNum,
+    rng,
+  });
+
+  const nextUsed: Record<string, string[]> = { ...(fp.usedCardIdsByPlayer ?? {}) };
+  const nextRevealed: Record<string, Card> = { ...(fp.lastRevealedByPlayer ?? {}) };
+  for (const d of result.draws) {
+    const key = String(d.playerIndex);
+    nextUsed[key] = [...(nextUsed[key] ?? []), d.card.id];
+    nextRevealed[key] = d.card;
+  }
+
+  fp.usedCardIdsByPlayer = nextUsed;
+  fp.lastRevealedByPlayer = nextRevealed;
+  fp.latestAttempt = result;
+  fp.submissions = {};
+
+  if (result.status === 'tie') {
+    fp.stage = 'TIE_BREAK';
+    fp.attemptNumber = fp.attemptNumber + 1;
+    fp.activeContenders = result.tiedIndices;
+  } else {
+    fp.stage = 'RESOLVED';
+    fp.activeContenders = [];
+  }
+
+  next.mpFirstPlayerCut = fp;
+  return stripUndefinedDeep(next);
+}
+
+export function applyMultiplayerStartRoundAfterCut(
+  state: GameState,
+  winnerPlayerIndex?: number
+): GameState {
+  if (state.status !== 'CUT_DECK' || !state.cutResults || state.cutResults.length !== 4) {
+    return state;
+  }
+  const next = structuredClone(state) as GameState;
+  if (next.roundNumber === 1) {
+    const resolvedWinner =
+      next.mpFirstPlayerCut?.latestAttempt?.status === 'winner' &&
+      typeof next.mpFirstPlayerCut.latestAttempt.winnerIndex === 'number'
+        ? next.mpFirstPlayerCut.latestAttempt.winnerIndex
+        : typeof winnerPlayerIndex === 'number'
+          ? winnerPlayerIndex
+          : 0;
+    const safeWinner = ((Math.trunc(resolvedWinner) % 4) + 4) % 4;
+    const starterName = next.players[safeWinner]?.name ?? next.players[0]?.name ?? 'Player';
+    next.status = 'PLAYING';
+    next.currentPlayerIndex = safeWinner;
+    next.dealerOffset = safeWinner;
+    next.firstRoundStarterIndex = safeWinner;
+    next.lastActionText = `Round 1 started! ${starterName} won the high-card cut and plays first.`;
+    next.lastActionTextFr = `Manche 1 commencée ! ${starterName} a gagné la coupe et commence la partie.`;
+    return stripUndefinedDeep(next);
+  }
+  next.status = 'PLAYING';
+  return stripUndefinedDeep(next);
+}
+
+async function mutateRoomGameStateAtomic(
+  roomCode: string,
+  mutator: (currentState: GameState) => GameState
+): Promise<GameState | null> {
+  const code = normalizeRoomCode(roomCode);
+  const path = `rooms/${code}`;
+  const ref = doc(db, 'rooms', code);
+  let resultingState: GameState | null = null;
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const data = snap.data() as MultiplayerRoomDoc;
+      if (data.status !== 'PLAYING' || !data.state) return;
+      const updated = mutator(data.state);
+      resultingState = updated;
+      const cleanState = stripUndefinedDeep(updated);
+      const nextStatus: RoomStatus = updated.status === 'GAME_OVER' ? 'FINISHED' : 'PLAYING';
+      tx.update(ref, {
+        status: nextStatus,
+        gameVersion: (typeof data.gameVersion === 'number' ? data.gameVersion : 0) + 1,
+        state: cleanState,
+        updatedAt: serverTimestamp(),
+      });
+    });
+    return resultingState;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function shuffleMultiplayerPersonalDeck(
+  roomCode: string,
+  seatIndex: 0 | 1 | 2 | 3
+): Promise<GameState | null> {
+  return mutateRoomGameStateAtomic(roomCode, (current) =>
+    applyMultiplayerShuffleDeck(current, seatIndex)
+  );
+}
+
+export async function submitMultiplayerCut22(
+  roomCode: string,
+  seatIndex: 0 | 1 | 2 | 3,
+  cutCount: number
+): Promise<GameState | null> {
+  return mutateRoomGameStateAtomic(roomCode, (current) =>
+    applyMultiplayerCut22Submission(current, seatIndex, cutCount)
+  );
+}
+
+export async function submitMultiplayerFirstPlayerCut(
+  roomCode: string,
+  seatIndex: 0 | 1 | 2 | 3,
+  cutIndex: number
+): Promise<GameState | null> {
+  return mutateRoomGameStateAtomic(roomCode, (current) =>
+    applyMultiplayerFirstPlayerCutSubmission(current, seatIndex, cutIndex)
+  );
+}
+
+export async function startMultiplayerRoundAfterCut(
+  roomCode: string,
+  winnerPlayerIndex?: number
+): Promise<GameState | null> {
+  return mutateRoomGameStateAtomic(roomCode, (current) =>
+    applyMultiplayerStartRoundAfterCut(current, winnerPlayerIndex)
+  );
 }
 
 export function subscribeToRoom(

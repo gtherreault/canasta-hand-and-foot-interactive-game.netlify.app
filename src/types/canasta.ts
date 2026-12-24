@@ -166,6 +166,32 @@ export interface PendingGoOutRequest {
   teamId: TeamId;
 }
 
+export interface FirstPlayerCutDrawEntry {
+  playerIndex: number;
+  card: Card;
+  rankValue: number;
+}
+
+export interface MultiplayerFirstPlayerCutAttempt {
+  status: 'winner' | 'tie';
+  attemptNumber: number;
+  draws: FirstPlayerCutDrawEntry[];
+  highestRank: Rank;
+  highestValue: number;
+  winnerIndex: number | null;
+  tiedIndices: number[];
+}
+
+export interface MultiplayerFirstPlayerCutState {
+  stage: 'AWAITING_CUTS' | 'TIE_BREAK' | 'RESOLVED';
+  attemptNumber: number;
+  activeContenders: number[];
+  submissions: Record<string, number>;
+  usedCardIdsByPlayer: Record<string, string[]>;
+  lastRevealedByPlayer: Record<string, Card>;
+  latestAttempt: MultiplayerFirstPlayerCutAttempt | null;
+}
+
 export interface GameState {
   status: GameStatus;
   roundNumber: number; // 1..4
@@ -187,6 +213,8 @@ export interface GameState {
   dealerOffset?: number;
   firstRoundStarterIndex?: number;
   cutResults?: PlayerCutInfo[];
+  mpCut22Submissions?: Record<string, number>;
+  mpFirstPlayerCut?: MultiplayerFirstPlayerCutState | null;
   actionLog?: TableActionEvent[];
   pendingGoOutRequest?: PendingGoOutRequest | null;
   humanGoOutReply?: {

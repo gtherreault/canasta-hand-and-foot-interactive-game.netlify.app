@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Scissors,
   Sparkles,
@@ -7,8 +7,15 @@ import {
   Shuffle,
   Crown,
   RotateCw,
+  Clock,
 } from 'lucide-react';
-import { Card, Language, Player, PlayerCutInfo } from '../types/canasta';
+import {
+  Card,
+  Language,
+  MultiplayerFirstPlayerCutState,
+  Player,
+  PlayerCutInfo,
+} from '../types/canasta';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayingCard } from './PlayingCard';
 import { getPlayerNameColorClass, resolvePlayerGender } from '../data/players';
@@ -31,6 +38,11 @@ interface CutDeckModalProps {
   onStartRound: (winnerPlayerIndex?: number) => void;
   onFirstPlayerCutSound?: (kind: 'cut' | 'tie' | 'win') => void;
   lang: Language;
+  localSeatIndex?: 0 | 1 | 2 | 3;
+  isMultiplayer?: boolean;
+  mpCut22Submissions?: Record<string, number>;
+  mpFirstPlayerCut?: MultiplayerFirstPlayerCutState | null;
+  onSubmitMpFirstPlayerCut?: (cutIndex: number) => void;
 }
 
 const SUIT_SYMBOL: Record<Card['suit'], string> = {
@@ -59,13 +71,19 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
   onStartRound,
   onFirstPlayerCutSound,
   lang,
+  localSeatIndex = 0,
+  isMultiplayer = false,
+  mpCut22Submissions,
+  mpFirstPlayerCut,
+  onSubmitMpFirstPlayerCut,
 }) => {
   const fr = lang === 'fr';
+  const mySeat = localSeatIndex;
   const [cutGuess, setCutGuess] = useState<number>(() => 15 + Math.floor(Math.random() * 14));
   const [shuffleCount, setShuffleCount] = useState(0);
   const [isReady, setIsReady] = useState(false);
 
-  // Round 1 Cut-for-First-Player state (shown right after Cut 22 for the Foot)
+  // Round 1 Cut-for-First-Player local state (used directly in solo; only `inFirstPlayerCut` + slider used in multiplayer)
   const [inFirstPlayerCut, setInFirstPlayerCut] = useState(false);
   const [activeContenders, setActiveContenders] = useState<number[]>([0, 1, 2, 3]);
   const [humanPileCutPos, setHumanPileCutPos] = useState<number>(20);
@@ -74,6 +92,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
   );
   const [usedCardIdsByPlayer, setUsedCardIdsByPlayer] = useState<Record<number, string[]>>({});
   const [lastRevealedByPlayer, setLastRevealedByPlayer] = useState<Record<number, Card>>({});
+  const lastSoundAttemptRef = useRef<number>(0);
 
   useEffect(() => {
     setShuffleCount(0);
@@ -84,9 +103,10 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
     setLatestCutAttempt(null);
     setUsedCardIdsByPlayer({});
     setLastRevealedByPlayer({});
+    lastSoundAttemptRef.current = 0;
   }, [roundNumber]);
 
-  const humanDeckLen = Math.max(1, players?.[0]?.personalDeck?.length ?? personalDeckCount);
+  const humanDeckLen = Math.max(1, players?.[mySeat]?.personalDeck?.length ?? personalDeckCount);
 
   useEffect(() => {
     if (inFirstPlayerCut) {
@@ -94,9 +114,68 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
     }
   }, [inFirstPlayerCut, humanDeckLen]);
 
+  // Play win/tie audio on all phones in multiplayer when a synced first-player cut attempt resolves
+  useEffect(() => {
+    if (!isMultiplayer || !mpFirstPlayerCut?.latestAttempt) return;
+    const attemptNum = mpFirstPlayerCut.latestAttempt.attemptNumber;
+    if (attemptNum <= lastSoundAttemptRef.current) return;
+    lastSoundAttemptRef.current = attemptNum;
+    if (mpFirstPlayerCut.latestAttempt.status === 'tie') {
+      if (mpFirstPlayerCut.activeContenders.includes(mySeat)) {
+        setHumanPileCutPos((prev) => ((prev + 7) % humanDeckLen) + 1);
+      }
+      onFirstPlayerCutSound?.('tie');
+    } else if (mpFirstPlayerCut.latestAttempt.status === 'winner') {
+      onFirstPlayerCutSound?.('win');
+    }
+  }, [isMultiplayer, mpFirstPlayerCut, mySeat, humanDeckLen, onFirstPlayerCutSound]);
+
   const deckRatioPercent = Math.round((cutGuess / Math.max(1, personalDeckCount)) * 100);
   const hasCut = Boolean(cutResults && cutResults.length === 4);
   const isRound1 = roundNumber === 1;
+
+  // Multiplayer Cut-22 tracking
+  const myCut22Submitted = isMultiplayer && typeof mpCut22Submissions?.[String(mySeat)] === 'number';
+  const waitingCut22Players = isMultiplayer
+    ? (players ?? []).filter(
+        (p, idx) => p.isHuman && typeof mpCut22Submissions?.[String(idx)] !== 'number'
+      )
+    : [];
+
+  // Unified First-Player Cut view state (synced in multiplayer, local in solo)
+  const effectiveActiveContenders = isMultiplayer
+    ? (mpFirstPlayerCut?.activeContenders ?? [0, 1, 2, 3])
+    : activeContenders;
+  const effectiveLatestAttempt: FirstPlayerCutAttemptResult | null = isMultiplayer
+    ? (mpFirstPlayerCut?.latestAttempt ?? null)
+    : latestCutAttempt;
+  const effectiveSubmissions: Record<string, number> = isMultiplayer
+    ? (mpFirstPlayerCut?.submissions ?? {})
+    : {};
+  const effectiveLastRevealed: Record<number, Card> = isMultiplayer
+    ? Object.fromEntries(
+        Object.entries(mpFirstPlayerCut?.lastRevealedByPlayer ?? {}).map(([k, v]) => [Number(k), v])
+      )
+    : lastRevealedByPlayer;
+
+  const myFirstCutSubmitted =
+    isMultiplayer && typeof effectiveSubmissions[String(mySeat)] === 'number';
+  const waitingFirstCutPlayers = isMultiplayer
+    ? effectiveActiveContenders
+        .map((idx) => ({ idx, player: players?.[idx] }))
+        .filter(
+          (entry): entry is { idx: number; player: Player } =>
+            Boolean(entry.player && entry.player.isHuman) &&
+            typeof effectiveSubmissions[String(entry.idx)] !== 'number'
+        )
+    : [];
+  const otherFriendsStartedFirstCut =
+    isMultiplayer &&
+    Boolean(
+      mpFirstPlayerCut &&
+        (Object.keys(mpFirstPlayerCut.submissions ?? {}).length > 0 ||
+          mpFirstPlayerCut.latestAttempt !== null)
+    );
 
   const handleShuffleClick = () => {
     onShuffleDeck();
@@ -105,18 +184,27 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
 
   const handleEnterFirstPlayerCut = () => {
     setInFirstPlayerCut(true);
-    setActiveContenders([0, 1, 2, 3]);
-    setLatestCutAttempt(null);
-    setUsedCardIdsByPlayer({});
-    setLastRevealedByPlayer({});
+    if (!isMultiplayer) {
+      setActiveContenders([0, 1, 2, 3]);
+      setLatestCutAttempt(null);
+      setUsedCardIdsByPlayer({});
+      setLastRevealedByPlayer({});
+    }
     onFirstPlayerCutSound?.('cut');
   };
 
   const handlePerformFirstPlayerCut = () => {
     if (!players || players.length !== 4) return;
+    const cutIdx = Math.max(0, Math.min(humanDeckLen - 1, humanPileCutPos - 1));
+
+    if (isMultiplayer && onSubmitMpFirstPlayerCut) {
+      onFirstPlayerCutSound?.('cut');
+      onSubmitMpFirstPlayerCut(cutIdx);
+      return;
+    }
+
     const decks = players.map((p) => p.personalDeck);
     const attemptNumber = (latestCutAttempt?.attemptNumber ?? 0) + 1;
-    const cutIdx = Math.max(0, Math.min(humanDeckLen - 1, humanPileCutPos - 1));
 
     const result = resolveFirstPlayerCutAttempt({
       personalDecks: decks,
@@ -140,7 +228,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
     if (result.status === 'tie') {
       setActiveContenders(result.tiedIndices);
       // Shift human cut slider slightly so a repeat tap feels like a fresh spot in the pile
-      if (result.tiedIndices.includes(0)) {
+      if (result.tiedIndices.includes(mySeat)) {
         setHumanPileCutPos((prev) => ((prev + 7) % humanDeckLen) + 1);
       }
       onFirstPlayerCutSound?.('tie');
@@ -151,21 +239,27 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
   };
 
   const seatLabel = (idx: number): string => {
-    if (idx === 0) return fr ? 'Vous' : 'You';
-    if (idx === 1) return fr ? 'À gauche' : 'Left';
-    if (idx === 2) return fr ? 'Partenaire' : 'Partner';
+    const rel = (idx - mySeat + 4) % 4;
+    if (rel === 0) return fr ? 'Vous' : 'You';
+    if (rel === 1) return fr ? 'À gauche' : 'Left';
+    if (rel === 2) return fr ? 'Partenaire' : 'Partner';
     return fr ? 'À droite' : 'Right';
   };
 
-  const hasWinner = latestCutAttempt?.status === 'winner' && latestCutAttempt.winnerIndex !== null;
-  const isTie = latestCutAttempt?.status === 'tie';
-  const humanInContention = activeContenders.includes(0);
+  const hasWinner =
+    effectiveLatestAttempt?.status === 'winner' && effectiveLatestAttempt.winnerIndex !== null;
+  const isTie = effectiveLatestAttempt?.status === 'tie';
+  const humanInContention = effectiveActiveContenders.includes(mySeat);
+  const noHumanInContention =
+    isMultiplayer &&
+    effectiveActiveContenders.length > 0 &&
+    effectiveActiveContenders.every((idx) => !players?.[idx]?.isHuman);
 
-  const winnerIndex = hasWinner ? latestCutAttempt!.winnerIndex! : null;
+  const winnerIndex = hasWinner ? effectiveLatestAttempt!.winnerIndex! : null;
   const winnerPlayer = winnerIndex !== null && players ? players[winnerIndex] : null;
   const winnerDraw =
     winnerIndex !== null
-      ? latestCutAttempt?.draws.find((d) => d.playerIndex === winnerIndex) ?? null
+      ? effectiveLatestAttempt?.draws.find((d) => d.playerIndex === winnerIndex) ?? null
       : null;
 
   const starterOrder =
@@ -173,6 +267,22 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
 
   const roundStarterPlayer = players?.[roundStarterIndex];
   const prevRoundStarterPlayer = players?.[(roundStarterIndex + 3) % 4];
+
+  // Rotate display seats starting from local player so "You" is always first
+  const orderedSeatIndices = [
+    mySeat,
+    (mySeat + 1) % 4,
+    (mySeat + 2) % 4,
+    (mySeat + 3) % 4,
+  ];
+  const orderedCutResults = cutResults
+    ? orderedSeatIndices
+        .map((seatIdx) => {
+          const seatPlayer = players?.[seatIdx];
+          return seatPlayer ? cutResults.find((r) => r.playerId === seatPlayer.id) : cutResults[seatIdx];
+        })
+        .filter((r): r is PlayerCutInfo => Boolean(r))
+    : [];
 
   return (
     <div
@@ -196,8 +306,8 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
               {inFirstPlayerCut
                 ? isTie
                   ? fr
-                    ? `Manche ${roundNumber} / ${maxRounds} · Bris d’égalité #${(latestCutAttempt?.attemptNumber ?? 1) + 1}`
-                    : `Round ${roundNumber} / ${maxRounds} · Tie-Breaker #${(latestCutAttempt?.attemptNumber ?? 1) + 1}`
+                    ? `Manche ${roundNumber} / ${maxRounds} · Bris d’égalité #${(effectiveLatestAttempt?.attemptNumber ?? 1) + 1}`
+                    : `Round ${roundNumber} / ${maxRounds} · Tie-Breaker #${(effectiveLatestAttempt?.attemptNumber ?? 1) + 1}`
                   : fr
                     ? `Manche ${roundNumber} / ${maxRounds} · Premier joueur`
                     : `Round ${roundNumber} / ${maxRounds} · First Player`
@@ -214,7 +324,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                 ? fr
                   ? 'Couper pour commencer'
                   : 'Cut for First Player'
-                : !hasCut && !isReady
+                : !hasCut && !isReady && !myCut22Submitted
                   ? fr
                     ? 'Brasser votre paquet'
                     : 'Shuffle Your Deck'
@@ -226,7 +336,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
           <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
             {inFirstPlayerCut ? (
               <Crown className="w-5 h-5" />
-            ) : !hasCut && !isReady ? (
+            ) : !hasCut && !isReady && !myCut22Submitted ? (
               <Shuffle className="w-5 h-5" />
             ) : (
               <Scissors className="w-5 h-5" />
@@ -239,7 +349,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
             ? fr
               ? 'Chaque joueur coupe une carte dans son paquet : la plus haute commence la partie. Les manches suivantes tournent vers le joueur à gauche. En cas d’égalité exacte, seuls les joueurs à égalité recoupent.'
               : 'Each player cuts a card from their own pile — highest card starts the game. Next rounds rotate to the player on the left. If players tie on the exact same card, only those tied players cut again.'
-            : !hasCut && !isReady
+            : !hasCut && !isReady && !myCut22Submitted
               ? fr
                 ? 'Les 5 paquets sont séparés en 4 paquets personnels équilibrés (sans cartes identiques collées). Brassez votre propre paquet autant de fois que vous le voulez avant de confirmer.'
                 : 'All 5 decks are split into 4 balanced personal decks (spaced so draws avoid identical cards back-to-back). Shuffle your personal deck as many times as you like, then confirm when ready.'
@@ -248,7 +358,65 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                 : 'Cut exactly 22 cards for +100 bonus: left 11 goes left (Hand), right 11 becomes your Foot, and you keep the rest as your draw pile.'}
         </p>
 
-        {!hasCut && !isReady ? (
+        {!hasCut && myCut22Submitted ? (
+          /* Multiplayer waiting view after this player submitted their Cut-22 */
+          <div className="space-y-4">
+            <div className="rounded-2xl bg-emerald-950/60 border border-emerald-400/45 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-200">
+                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                <span>
+                  {fr
+                    ? 'Votre coupe de 22 cartes est enregistrée !'
+                    : 'Your 22-card cut is locked in!'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-300">
+                {waitingCut22Players.length > 0
+                  ? fr
+                    ? `En attente de la coupe de : ${waitingCut22Players.map((p) => p.name).join(', ')}...`
+                    : `Waiting for ${waitingCut22Players.map((p) => p.name).join(', ')} to cut their deck...`
+                  : fr
+                    ? 'Finalisation de la distribution...'
+                    : 'Finalizing the deal...'}
+              </p>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                {orderedSeatIndices.map((seatIdx) => {
+                  const pl = players?.[seatIdx];
+                  if (!pl) return null;
+                  const done = !pl.isHuman || typeof mpCut22Submissions?.[String(seatIdx)] === 'number';
+                  return (
+                    <div
+                      key={pl.id}
+                      className={`rounded-xl px-2.5 py-2 border flex items-center justify-between gap-2 text-xs ${
+                        done
+                          ? 'bg-emerald-950/50 border-emerald-500/40'
+                          : 'bg-slate-900/90 border-amber-400/35'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <PlayerAvatar player={pl} name={pl.name} teamId={pl.teamId} size="xs" />
+                        <span
+                          className={`truncate font-bold ${getPlayerNameColorClass(
+                            resolvePlayerGender(pl),
+                            seatIdx === mySeat
+                          )}`}
+                        >
+                          {pl.name}
+                        </span>
+                      </div>
+                      {done ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Clock className="w-4 h-4 text-amber-300 animate-pulse shrink-0" />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        ) : !hasCut && !isReady ? (
           <div className="space-y-4">
             <div className="rounded-2xl bg-slate-950/75 border border-white/10 p-4 space-y-3">
               <div className="flex items-center justify-between text-xs font-bold text-slate-300">
@@ -264,25 +432,34 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
               </div>
 
               <div className="grid grid-cols-3 gap-2 text-[11px]">
-                {botNames.map((botName) => {
-                  const botPlayer = players?.find((p) => p.name === botName);
+                {botNames.map((otherName) => {
+                  const otherIdx = players?.findIndex((p) => p.name === otherName) ?? -1;
+                  const otherPlayer = otherIdx >= 0 ? players?.[otherIdx] : undefined;
+                  const otherDone =
+                    !isMultiplayer ||
+                    !otherPlayer?.isHuman ||
+                    typeof mpCut22Submissions?.[String(otherIdx)] === 'number';
                   return (
                     <div
-                      key={botName}
+                      key={otherName}
                       className="rounded-xl bg-slate-900/90 border border-white/10 px-2 py-1.5 flex items-center justify-between gap-1.5"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <PlayerAvatar player={botPlayer} name={botName} size="xs" />
+                        <PlayerAvatar player={otherPlayer} name={otherName} size="xs" />
                         <span
                           className={`truncate font-bold ${getPlayerNameColorClass(
-                            resolvePlayerGender(botPlayer ?? botName),
+                            resolvePlayerGender(otherPlayer ?? otherName),
                             false
                           )}`}
                         >
-                          {botName}
+                          {otherName}
                         </span>
                       </div>
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      {otherDone ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      )}
                     </div>
                   );
                 })}
@@ -376,12 +553,14 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
         ) : !inFirstPlayerCut ? (
           <div className="space-y-4">
             <div className="space-y-2">
-              {cutResults!.map((res) => {
+              {orderedCutResults.map((res) => {
                 const diff = res.cutCount - 22;
-                const matchedPlayer = players?.find((p) => p.id === res.playerId);
+                const matchedIdx = players?.findIndex((p) => p.id === res.playerId) ?? -1;
+                const matchedPlayer = matchedIdx >= 0 ? players?.[matchedIdx] : undefined;
+                const isSelf = matchedIdx === mySeat;
                 const nameColor = getPlayerNameColorClass(
                   resolvePlayerGender(matchedPlayer ?? res.playerName),
-                  res.playerId === 'p_you'
+                  isSelf
                 );
                 return (
                   <div
@@ -470,7 +649,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                   <span
                     className={`font-extrabold ${getPlayerNameColorClass(
                       resolvePlayerGender(roundStarterPlayer),
-                      roundStarterPlayer.id === 'p_you'
+                      roundStarterIndex === mySeat
                     )}`}
                   >
                     {roundStarterPlayer.name}
@@ -480,15 +659,24 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
             )}
 
             {isRound1 ? (
-              <button
-                type="button"
-                onClick={handleEnterFirstPlayerCut}
-                className="w-full min-h-[50px] rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
-              >
-                <Crown className="w-5 h-5" />
-                {fr ? 'Couper pour le premier joueur' : 'Cut for First Player'}
-                <ArrowRight className="w-5 h-5" />
-              </button>
+              <div className="space-y-2">
+                {otherFriendsStartedFirstCut && (
+                  <p className="text-center text-xs font-semibold text-amber-300">
+                    {fr
+                      ? 'Vos amis coupent déjà pour le premier joueur — rejoignez-les !'
+                      : 'Friends are already cutting for first player — jump in!'}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={handleEnterFirstPlayerCut}
+                  className="w-full min-h-[50px] rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
+                >
+                  <Crown className="w-5 h-5" />
+                  {fr ? 'Couper pour le premier joueur' : 'Cut for First Player'}
+                  <ArrowRight className="w-5 h-5" />
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -513,18 +701,33 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
 
             {/* 2x2 Player Table Cut Cards */}
             <div className="grid grid-cols-2 gap-2.5" data-testid="first-player-cut-grid">
-              {(players ?? []).map((pl, idx) => {
-                const currentDraw = latestCutAttempt?.draws.find((d) => d.playerIndex === idx);
-                const fallbackCard = lastRevealedByPlayer[idx];
+              {orderedSeatIndices.map((idx) => {
+                const pl = players?.[idx];
+                if (!pl) return null;
+                const currentDraw = effectiveLatestAttempt?.draws.find((d) => d.playerIndex === idx);
+                const fallbackCard = effectiveLastRevealed[idx];
                 const shownCard = currentDraw?.card ?? fallbackCard ?? null;
                 const isWinnerTile = winnerIndex === idx;
-                const isTiedTile = isTie && activeContenders.includes(idx);
+                const isTiedTile = isTie && effectiveActiveContenders.includes(idx);
                 const isEliminated =
-                  Boolean(latestCutAttempt) && !isWinnerTile && !activeContenders.includes(idx);
+                  Boolean(effectiveLatestAttempt) &&
+                  !isWinnerTile &&
+                  !effectiveActiveContenders.includes(idx);
+                const seatSubmittedNow =
+                  isMultiplayer &&
+                  !hasWinner &&
+                  effectiveActiveContenders.includes(idx) &&
+                  (!pl.isHuman || typeof effectiveSubmissions[String(idx)] === 'number');
+                const seatWaitingNow =
+                  isMultiplayer &&
+                  !hasWinner &&
+                  effectiveActiveContenders.includes(idx) &&
+                  pl.isHuman &&
+                  typeof effectiveSubmissions[String(idx)] !== 'number';
 
                 const nameColor = getPlayerNameColorClass(
                   resolvePlayerGender(pl),
-                  pl.id === 'p_you'
+                  idx === mySeat
                 );
 
                 return (
@@ -538,7 +741,9 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                           ? 'bg-amber-950/50 border-amber-400/80'
                           : isEliminated
                             ? 'bg-slate-950/60 border-white/5 opacity-55'
-                            : 'bg-slate-800/75 border-white/10'
+                            : seatSubmittedNow
+                              ? 'bg-emerald-950/35 border-emerald-500/45'
+                              : 'bg-slate-800/75 border-white/10'
                     }`}
                   >
                     <div className="min-w-0 space-y-1">
@@ -563,6 +768,20 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                         {isWinnerTile ? (
                           <span className="text-emerald-300">
                             {fr ? 'Commence !' : 'Starts First!'}
+                          </span>
+                        ) : seatSubmittedNow ? (
+                          <span className="text-emerald-300">
+                            {fr ? 'Coupe prête ✓' : 'Cut ready ✓'}
+                          </span>
+                        ) : seatWaitingNow ? (
+                          <span className="text-amber-300">
+                            {isTiedTile
+                              ? fr
+                                ? 'Égalité · Recoupe...'
+                                : 'Tied · Cutting...'
+                              : fr
+                                ? 'À couper...'
+                                : 'Waiting to cut...'}
                           </span>
                         ) : isTiedTile ? (
                           <span className="text-amber-300">
@@ -608,14 +827,14 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
             </div>
 
             {/* Tie-Breaker Explanation Banner */}
-            {isTie && latestCutAttempt && players && (
+            {isTie && effectiveLatestAttempt && players && (
               <div className="rounded-xl bg-amber-500/15 border border-amber-400/50 px-3.5 py-2.5 text-xs text-amber-100 leading-relaxed">
                 <span className="font-extrabold text-amber-300">
                   {fr
-                    ? `Égalité sur ${latestCutAttempt.highestRank} ! `
-                    : `Tie on ${latestCutAttempt.highestRank}! `}
+                    ? `Égalité sur ${effectiveLatestAttempt.highestRank} ! `
+                    : `Tie on ${effectiveLatestAttempt.highestRank}! `}
                 </span>
-                {activeContenders.map((i) => players[i]?.name).join(' & ')}{' '}
+                {effectiveActiveContenders.map((i) => players[i]?.name).join(' & ')}{' '}
                 {fr
                   ? 'ont coupé la même carte — ils recoupent pour départager.'
                   : 'cut the exact same card — only they cut again.'}
@@ -652,6 +871,38 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                   {fr ? 'Commencer la manche 1' : 'Start Round 1'}
                   <ArrowRight className="w-5 h-5" />
                 </button>
+              </div>
+            ) : isMultiplayer && myFirstCutSubmitted ? (
+              /* Waiting for other human contender(s) to cut their high card */
+              <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/45 px-4 py-3.5 text-center space-y-1.5">
+                <div className="inline-flex items-center gap-2 text-sm font-extrabold text-emerald-200">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  <span>
+                    {fr ? 'Votre carte est choisie !' : 'Your cut is locked in!'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300">
+                  {waitingFirstCutPlayers.length > 0
+                    ? fr
+                      ? `En attente de ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')}...`
+                      : `Waiting for ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')} to cut...`
+                    : fr
+                      ? 'Révélation des cartes...'
+                      : 'Revealing cards...'}
+                </p>
+              </div>
+            ) : isMultiplayer && !humanInContention && !noHumanInContention ? (
+              /* Eliminated human watching remaining tied humans finish their tie-breaker */
+              <div className="rounded-xl bg-slate-800/80 border border-amber-400/40 px-4 py-3.5 text-center space-y-1.5">
+                <div className="inline-flex items-center gap-2 text-sm font-extrabold text-amber-200">
+                  <Clock className="w-4 h-4 text-amber-300 animate-pulse" />
+                  <span>{fr ? 'Bris d’égalité en cours' : 'Tie-Breaker in Progress'}</span>
+                </div>
+                <p className="text-xs text-slate-300">
+                  {fr
+                    ? `En attente de ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')} pour recouper...`
+                    : `Waiting for ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')} to cut again...`}
+                </p>
               </div>
             ) : (
               /* Interactive Cut Control */
