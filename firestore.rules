@@ -1,0 +1,258 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened global primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Master Gate: verify parent /users/{userId} exists and is owned by caller
+    function hasParentUserDoc(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // Validation Blueprints (synchronized with firebase-blueprint.json)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHumanPlayer(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'gender',
+          'skillLevel',
+          'defaultAvatarId',
+          'isHumanProfile',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'gender',
+          'skillLevel',
+          'defaultAvatarId',
+          'isHumanProfile',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 18
+        && data.gender is string
+        && (data.gender == 'male' || data.gender == 'female')
+        && data.skillLevel is string
+        && (
+          data.skillLevel == 'beginner'
+          || data.skillLevel == 'intermediate'
+          || data.skillLevel == 'expert'
+          || data.skillLevel == 'guru'
+        )
+        && data.defaultAvatarId is string
+        && data.defaultAvatarId.size() >= 1
+        && data.defaultAvatarId.size() <= 200
+        && data.isHumanProfile is bool
+        && data.isHumanProfile == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedTeamName(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'category', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 24
+        && data.category is string
+        && (data.category == 'human' || data.category == 'bot')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBotNameOverride(data, userId, botId) {
+      return data.keys().hasAll(['ownerId', 'botId', 'customName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'botId', 'customName', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.botId is string
+        && data.botId.size() >= 5
+        && data.botId.size() <= 6
+        && data.botId.matches('^bot_([0-9]|1[0-5])$')
+        && data.botId == botId
+        && data.customName is string
+        && data.customName.size() >= 1
+        && data.customName.size() <= 18
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Root user ownership document
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // Saved Human Players subcollection
+      match /humanPlayers/{playerId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(playerId)
+          && hasParentUserDoc(userId);
+        allow list: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerId == request.auth.uid
+          && hasParentUserDoc(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(playerId)
+          && isValidHumanPlayer(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUserDoc(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(playerId)
+          && isValidHumanPlayer(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().isHumanProfile == existing().isHumanProfile
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'gender',
+            'skillLevel',
+            'defaultAvatarId',
+            'updatedAt'
+          ])
+          && hasParentUserDoc(userId);
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(playerId)
+          && hasParentUserDoc(userId);
+      }
+
+      // Saved Human & Bot Team Names subcollection
+      match /savedTeams/{teamId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(teamId)
+          && hasParentUserDoc(userId);
+        allow list: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerId == request.auth.uid
+          && hasParentUserDoc(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(teamId)
+          && isValidSavedTeamName(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUserDoc(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(teamId)
+          && isValidSavedTeamName(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().category == existing().category
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+          && hasParentUserDoc(userId);
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(teamId)
+          && hasParentUserDoc(userId);
+      }
+
+      // Custom AI Bot Name Overrides subcollection
+      match /botOverrides/{botId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(botId)
+          && hasParentUserDoc(userId);
+        allow list: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerId == request.auth.uid
+          && hasParentUserDoc(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(botId)
+          && isValidBotNameOverride(incoming(), userId, botId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUserDoc(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(botId)
+          && isValidBotNameOverride(incoming(), userId, botId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().botId == existing().botId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['customName', 'updatedAt'])
+          && hasParentUserDoc(userId);
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(botId)
+          && hasParentUserDoc(userId);
+      }
+    }
+  }
+}

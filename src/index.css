@@ -1,0 +1,122 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: "Fraunces", Georgia, serif;
+    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle baize felt texture */
+.felt-table {
+  background-color: #0b3622;
+  background-image:
+    radial-gradient(ellipse at 50% 35%, rgba(22, 101, 62, 0.55) 0%, rgba(10, 46, 29, 0.85) 65%, rgba(6, 29, 18, 0.98) 100%);
+}
+
+/* Hide scrollbars cleanly for horizontal card fans on iOS */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media print {
+  body {
+    background: white !important;
+    color: black !important;
+  }
+  .fixed, div[class*="bg-slate-950/85"] {
+    position: static !important;
+    background: white !important;
+    backdrop-filter: none !important;
+  }
+  button, input, select {
+    display: none !important;
+  }
+}
+
+@keyframes introBrickDrop {
+  0% {
+    transform: translateY(-110vh) scale(0.92);
+    opacity: 0;
+  }
+  62% {
+    transform: translateY(6vh) scale(1.02);
+    opacity: 1;
+  }
+  78% {
+    transform: translateY(-2vh) scale(0.99);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes introSlideReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes introProgressScale {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.animate-intro-brick-drop {
+  animation: introBrickDrop 0.75s cubic-bezier(0.25, 1, 0.5, 1) forwards;
+}
+
+.animate-intro-slide-reveal {
+  animation: introSlideReveal 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-intro-logo-bar {
+  transform-origin: left center;
+  animation: introProgressScale 2.6s linear forwards;
+}
+
+.animate-intro-slide-bar {
+  transform-origin: left center;
+  animation: introProgressScale 3.2s linear forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

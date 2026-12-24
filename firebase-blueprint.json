@@ -1,0 +1,181 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Root account document for a signed-in Canasta player owning persistent human players, saved team names, and bot renames (stores zero PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["ownerId", "createdAt", "updatedAt"]
+    },
+    "HumanPlayer": {
+      "title": "HumanPlayer",
+      "description": "A user-created Human player profile persisted across app updates and devices until deleted.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "description": "Display name of the created human player."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["male", "female"],
+          "description": "Player gender."
+        },
+        "skillLevel": {
+          "type": "string",
+          "enum": ["beginner", "intermediate", "expert", "guru"],
+          "description": "Selected avatar skill tier."
+        },
+        "defaultAvatarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Avatar asset path for the player."
+        },
+        "isHumanProfile": {
+          "type": "boolean",
+          "description": "Always true for created human player profiles."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last modified."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "gender",
+        "skillLevel",
+        "defaultAvatarId",
+        "isHumanProfile",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedTeamName": {
+      "title": "SavedTeamName",
+      "description": "A user-created Human or AI Bot team name saved for reuse across matches and app updates.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Custom team name."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["human", "bot"],
+          "description": "Whether this saved team name is for a Human team or an AI Bot team."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last modified."
+        }
+      },
+      "required": ["ownerId", "name", "category", "createdAt", "updatedAt"]
+    },
+    "BotNameOverride": {
+      "title": "BotNameOverride",
+      "description": "A custom name override for one of the 16 built-in AI bots.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "botId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 6,
+          "pattern": "^bot_([0-9]|1[0-5])$",
+          "description": "Canonical bot slot ID (bot_0 through bot_15)."
+        },
+        "customName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "description": "Custom display name assigned to this AI bot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last modified."
+        }
+      },
+      "required": ["ownerId", "botId", "customName", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Root user ownership document for persistent Canasta player and team libraries."
+    },
+    "/users/{userId}/humanPlayers/{playerId}": {
+      "schema": { "$ref": "#/entities/HumanPlayer" },
+      "description": "Saved custom Human players owned by the user."
+    },
+    "/users/{userId}/savedTeams/{teamId}": {
+      "schema": { "$ref": "#/entities/SavedTeamName" },
+      "description": "Saved custom Human and AI Bot team names owned by the user."
+    },
+    "/users/{userId}/botOverrides/{botId}": {
+      "schema": { "$ref": "#/entities/BotNameOverride" },
+      "description": "Custom rename overrides for the 16 AI bots owned by the user."
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Canasta Hand \u0026 Foot Game v1.05 (Remix)",
+  "description": "Version 1.05 remixed from stable v1.04\nFire base integration to save user app data\nPlayable iPhone-first Canasta Hand and Foot card game built around the Rimouski scoring rules: 4 rounds, 10,000-point target, dynamic opening thresholds, Pure/Impure Canastas, Classique bonus, and per-player Foot bonuses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

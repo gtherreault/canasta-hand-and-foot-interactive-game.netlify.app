@@ -1,0 +1,2780 @@
+import {
+  BotSkillLevel,
+  Card,
+  GameState,
+  HandSortOrder,
+  HumanPlayerSetup,
+  Meld,
+  Player,
+  PlayerCutInfo,
+  PlayerHint,
+  PlayerLeftoverInfo,
+  Rank,
+  RoundRecord,
+  SavedCustomPlayer,
+  Suit,
+  TableActionEvent,
+  TeamId,
+  TeamRoundBreakdown,
+} from '../types/canasta';
+import {
+  DEFAULT_PLAYER_PROFILES,
+  getDefaultAvatarIdForPlayer,
+  getDefaultProfileByName,
+  getPronouns,
+  getSavedPhotoForName,
+  resolvePlayerGender,
+  resolvePlayerSkill,
+} from '../data/players';
+
+export const RANK_ORDER: Record<Rank, number> = {
+  '3': 1,
+  '4': 2,
+  '5': 3,
+  '6': 4,
+  '7': 5,
+  '8': 6,
+  '9': 7,
+  '10': 8,
+  'J': 9,
+  'Q': 10,
+  'K': 11,
+  'A': 12,
+  '2': 13,
+  'JOKER': 14,
+};
+
+export const SUIT_ORDER: Record<Suit, number> = {
+  spades: 1,
+  hearts: 2,
+  clubs: 3,
+  diamonds: 4,
+  joker: 5,
+};
+
+export function isWildCard(card: Card): boolean {
+  return card.rank === '2' || card.rank === 'JOKER';
+}
+
+export function isThreeCard(card: Card): boolean {
+  return card.rank === '3';
+}
+
+/**
+ * Exact point values matching the Rimouski Scoring App:
+ * - 3's: -100 pts (penalty when left in hand/foot at round end)
+ * - Jokers: +50 pts
+ * - 2's & Aces: +20 pts
+ * - 8, 9, 10, J, Q, K ("Valeur 10"): +10 pts
+ * - 4, 5, 6, 7 ("Valeur 5"): +5 pts
+ */
+export function getCardPoints(card: Card): number {
+  switch (card.rank) {
+    case '3':
+      return -100;
+    case 'JOKER':
+      return 50;
+    case '2':
+    case 'A':
+      return 20;
+    case '8':
+    case '9':
+    case '10':
+    case 'J':
+    case 'Q':
+    case 'K':
+      return 10;
+    default:
+      return 5;
+  }
+}
+
+export function getUnmeldedCardPenalty(card: Card): number {
+  if (card.rank === '3') return 100;
+  return getCardPoints(card);
+}
+
+/**
+ * Exact Opening Thresholds ("Seuils de descente") from the Scoring App:
+ * 0 - 1,999     -> 50 pts
+ * 2,000 - 3,999 -> 90 pts
+ * 4,000 - 5,999 -> 120 pts
+ * 6,000 - 7,999 -> 150 pts
+ * 8,000+        -> 190 pts
+ */
+export function getOpeningThreshold(cumulativeScore: number): number {
+  if (cumulativeScore >= 8000) return 190;
+  if (cumulativeScore >= 6000) return 150;
+  if (cumulativeScore >= 4000) return 120;
+  if (cumulativeScore >= 2000) return 90;
+  return 50;
+}
+
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export function buildShuffledDeck(): Card[] {
+  const suits: Suit[] = ['spades', 'hearts', 'diamonds', 'clubs'];
+  const ranks: Rank[] = ['3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A', '2'];
+  const deck: Card[] = [];
+  let seq = 0;
+
+  // 5 standard decks + 10 Jokers = 270 cards (classic 4-player Hand & Foot)
+  for (let d = 0; d < 5; d += 1) {
+    for (const suit of suits) {
+      for (const rank of ranks) {
+        deck.push({ id: `c_${seq++}_${d}_${suit}_${rank}`, suit, rank });
+      }
+    }
+    deck.push({ id: `c_${seq++}_${d}_joker_a`, suit: 'joker', rank: 'JOKER' });
+    deck.push({ id: `c_${seq++}_${d}_joker_b`, suit: 'joker', rank: 'JOKER' });
+  }
+
+  return shuffleArray(deck);
+}
+
+const CARD_SUIT_SYMBOL: Record<Suit, string> = {
+  spades: '♠',
+  hearts: '♥',
+  diamonds: '♦',
+  clubs: '♣',
+  joker: '🃏',
+};
+
+export function formatCardShort(card: Card): string {
+  return card.rank === 'JOKER' ? '🃏' : `${card.rank}${CARD_SUIT_SYMBOL[card.suit]}`;
+}
+
+/**
+ * Shuffles a personal deck thoroughly:
+ * 1. Multi-pass Fisher-Yates shuffle on naturals, wilds, and 3s separately.
+ * 2. Evenly spaces wild cards (2s & Jokers) across buckets (~1 every 8-9 cards) so players never
+ *    end up with 20+ cards in hand without drawing a wild card.
+ * 3. Evenly spaces 3s across the deck so no 11-card Hand or Foot gets clogged with 3s.
+ * 4. Spaces out same-rank natural neighbors while keeping wilds and 3s evenly distributed.
+ */
+export function shufflePersonalDeck(cards: Card[]): Card[] {
+  if (cards.length < 4) return shuffleArray(cards);
+
+  const threes = shuffleArray(cards.filter(isThreeCard));
+  const wilds = shuffleArray(cards.filter(isWildCard));
+  const naturals = shuffleArray(shuffleArray(cards.filter((c) => !isThreeCard(c) && !isWildCard(c))));
+
+  const arr: Card[] = [...naturals];
+
+  // Evenly distribute wild cards (2s & Jokers) into spaced buckets across the entire personal stack
+  if (wilds.length > 0) {
+    const targetLen = naturals.length + wilds.length;
+    const bucketSize = Math.max(4, Math.floor(targetLen / wilds.length));
+    for (let w = 0; w < wilds.length; w += 1) {
+      const minIdx = Math.min(arr.length, w * bucketSize + 1);
+      const maxIdx = Math.min(arr.length, (w + 1) * bucketSize - 1);
+      const insertAt =
+        maxIdx > minIdx
+          ? minIdx + Math.floor(Math.random() * (maxIdx - minIdx + 1))
+          : Math.min(arr.length, minIdx);
+      arr.splice(insertAt, 0, wilds[w]);
+    }
+  }
+
+  // Evenly distribute 3s into spaced buckets so no 11-card Hand or Foot gets clogged with 3s
+  if (threes.length > 0) {
+    const totalLen = cards.length;
+    const bucketSize = Math.max(4, Math.floor(totalLen / threes.length));
+    for (let t = 0; t < threes.length; t += 1) {
+      const minIdx = Math.min(arr.length, t * bucketSize + 1);
+      const maxIdx = Math.min(arr.length, (t + 1) * bucketSize - 1);
+      const insertAt =
+        maxIdx > minIdx
+          ? minIdx + Math.floor(Math.random() * (maxIdx - minIdx + 1))
+          : Math.min(arr.length, minIdx);
+      arr.splice(insertAt, 0, threes[t]);
+    }
+  }
+
+  // Space out same-rank natural neighbors while keeping wilds and 3s in their balanced buckets
+  for (let pass = 0; pass < 4; pass += 1) {
+    for (let i = 0; i < arr.length - 1; i += 1) {
+      if (arr[i].rank === arr[i + 1].rank) {
+        const movingCard = arr[i + 1];
+        if (isThreeCard(movingCard) || isWildCard(movingCard)) continue;
+        const candidates: number[] = [];
+        for (let j = 0; j < arr.length; j += 1) {
+          if (j === i || j === i + 1) continue;
+          if (isThreeCard(arr[j]) || isWildCard(arr[j])) continue;
+          const prevJ = j > 0 ? arr[j - 1] : null;
+          const nextJ = j < arr.length - 1 ? arr[j + 1] : null;
+          const prevI = i > 0 ? arr[i] : null;
+          const nextI = i + 2 < arr.length ? arr[i + 2] : null;
+
+          const okAtJ =
+            (!prevJ || prevJ.rank !== movingCard.rank) &&
+            (!nextJ || nextJ.rank !== movingCard.rank);
+          const okAtI =
+            (!prevI || prevI.rank !== arr[j].rank) &&
+            (!nextI || nextI.rank !== arr[j].rank);
+
+          if (okAtJ && okAtI) candidates.push(j);
+        }
+
+        if (candidates.length > 0) {
+          const pick = candidates[Math.floor(Math.random() * candidates.length)];
+          [arr[i + 1], arr[pick]] = [arr[pick], arr[i + 1]];
+        }
+      }
+    }
+  }
+
+  return arr;
+}
+
+/**
+ * Separates all 5 decks (270 cards) into 4 balanced personal decks:
+ * - 5 copies of every rank (all 4 suits + 1 extra suit evenly distributed) = 65 cards each
+ * - 2 Jokers guaranteed per deck (67 cards each)
+ * - The 2 extra Jokers are randomly placed into 2 different personal decks (68 cards)
+ */
+export function buildBalancedFourPiles(): Card[][] {
+  const suits: Suit[] = ['spades', 'hearts', 'diamonds', 'clubs'];
+  const ranks: Rank[] = ['3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A', '2'];
+  const piles: Card[][] = [[], [], [], []];
+  const jokers: Card[] = [];
+  let seq = 0;
+
+  for (const rank of ranks) {
+    // 4 full sets of the 4 suits -> 1 of each suit per pile (shuffled assignment of deck copies)
+    for (const suit of suits) {
+      const pileIndices = shuffleArray([0, 1, 2, 3]);
+      for (let d = 0; d < 4; d += 1) {
+        piles[pileIndices[d]].push({
+          id: `c_${seq++}_${d}_${suit}_${rank}`,
+          suit,
+          rank,
+        });
+      }
+    }
+
+    // 5th deck's 4 suits for this rank -> 1 extra card per pile, shuffled across the 4 suits
+    const fifthSuits = shuffleArray(suits);
+    for (let p = 0; p < 4; p += 1) {
+      piles[p].push({
+        id: `c_${seq++}_4_${fifthSuits[p]}_${rank}`,
+        suit: fifthSuits[p],
+        rank,
+      });
+    }
+  }
+
+  for (let d = 0; d < 5; d += 1) {
+    jokers.push({ id: `c_${seq++}_${d}_joker_a`, suit: 'joker', rank: 'JOKER' });
+    jokers.push({ id: `c_${seq++}_${d}_joker_b`, suit: 'joker', rank: 'JOKER' });
+  }
+
+  const shuffledJokers = shuffleArray(jokers);
+  for (let p = 0; p < 4; p += 1) {
+    piles[p].push(shuffledJokers[p * 2], shuffledJokers[p * 2 + 1]);
+  }
+
+  // Randomly place the 2 extra Jokers into 2 distinct personal decks (no center stock)
+  const extraDeckTargets = shuffleArray([0, 1, 2, 3]);
+  piles[extraDeckTargets[0]].push(shuffledJokers[8]);
+  piles[extraDeckTargets[1]].push(shuffledJokers[9]);
+
+  return piles.map((pile) => shufflePersonalDeck(pile));
+}
+
+export function sortCards(cards: Card[], mode: HandSortOrder = 'asc'): Card[] {
+  return [...cards].sort((a, b) => {
+    const rDiff =
+      mode === 'desc'
+        ? RANK_ORDER[b.rank] - RANK_ORDER[a.rank]
+        : RANK_ORDER[a.rank] - RANK_ORDER[b.rank];
+    if (rDiff !== 0) return rDiff;
+    return SUIT_ORDER[a.suit] - SUIT_ORDER[b.suit];
+  });
+}
+
+export function sortMeldsAscending(melds: Meld[]): Meld[] {
+  return [...melds].sort((a, b) => {
+    const rDiff = RANK_ORDER[a.rank] - RANK_ORDER[b.rank];
+    if (rDiff !== 0) return rDiff;
+    const aImpure = a.cards.some(isWildCard) ? 1 : 0;
+    const bImpure = b.cards.some(isWildCard) ? 1 : 0;
+    if (aImpure !== bImpure) return aImpure - bImpure;
+    const aComplete = a.cards.length >= 7 ? 0 : 1;
+    const bComplete = b.cards.length >= 7 ? 0 : 1;
+    return aComplete - bComplete;
+  });
+}
+
+export function getActivePile(player: Player): Card[] {
+  return player.inFoot ? player.foot : player.hand;
+}
+
+export function isCanasta(meld: Meld): boolean {
+  return meld.cards.length >= 7;
+}
+
+export function isPureCanasta(meld: Meld): boolean {
+  return meld.cards.length >= 7 && meld.cards.every((c) => !isWildCard(c));
+}
+
+export function isImpureCanasta(meld: Meld): boolean {
+  return meld.cards.length >= 7 && meld.cards.some((c) => isWildCard(c));
+}
+
+export function getTeamCanastaCounts(melds: Meld[]): { pure: number; impure: number } {
+  let pure = 0;
+  let impure = 0;
+  for (const m of melds) {
+    if (isPureCanasta(m)) pure += 1;
+    else if (isImpureCanasta(m)) impure += 1;
+  }
+  return { pure, impure };
+}
+
+export function canTeamGoOut(melds: Meld[]): boolean {
+  const { pure, impure } = getTeamCanastaCounts(melds);
+  return pure >= 3 && impure >= 3;
+}
+
+/**
+ * Every player must open individually each round (meeting the team's round score threshold
+ * with at least 1 Pure and 1 Impure meld), even if their teammate has already opened.
+ * Falls back to `state.teamOpened[player.teamId]` for older saved matches without `player.hasOpened`.
+ */
+export function hasPlayerOpened(state: GameState, player: Player): boolean {
+  if (typeof player.hasOpened === 'boolean') return player.hasOpened;
+  return Boolean(state.teamOpened?.[player.teamId]);
+}
+
+/**
+ * Places a player's newly opened melds onto their team's shared table area.
+ * If their teammate already opened an incomplete meld of the same rank and same type
+ * (Pure with Pure, or Impure with Impure while respecting wilds < naturals & max 3 wilds),
+ * merges them cleanly; otherwise adds as a separate meld.
+ */
+export function placeOpeningMeldsOnTeamTable(
+  teamMelds: Meld[],
+  newMelds: { rank: Rank; cards: Card[] }[]
+): void {
+  for (const nm of newMelds) {
+    const nmHasWild = nm.cards.some(isWildCard);
+    const compatibleExisting = teamMelds.find((m) => {
+      if (m.rank !== nm.rank || m.cards.length >= 7) return false;
+      const mHasWild = m.cards.some(isWildCard);
+      if (mHasWild !== nmHasWild) return false;
+      return canAddCardsToMeld(nm.cards, m);
+    });
+    if (compatibleExisting) {
+      compatibleExisting.cards.push(...nm.cards);
+    } else {
+      teamMelds.push({
+        id: `meld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        rank: nm.rank,
+        cards: [...nm.cards],
+      });
+    }
+  }
+}
+
+export function validateSingleMeld(cards: Card[]): { valid: boolean; rank: Rank | null; points: number } {
+  if (cards.length < 3) return { valid: false, rank: null, points: 0 };
+  if (cards.some(isThreeCard)) return { valid: false, rank: null, points: 0 };
+
+  const naturals = cards.filter((c) => !isWildCard(c));
+  const wilds = cards.filter(isWildCard);
+
+  if (naturals.length < 2) return { valid: false, rank: null, points: 0 };
+  const targetRank = naturals[0].rank;
+  if (!naturals.every((c) => c.rank === targetRank)) {
+    return { valid: false, rank: null, points: 0 };
+  }
+  if (wilds.length > 3 || wilds.length >= naturals.length) {
+    return { valid: false, rank: null, points: 0 };
+  }
+
+  const points = cards.reduce((sum, c) => sum + getCardPoints(c), 0);
+  return { valid: true, rank: targetRank, points };
+}
+
+export type ExtendMeldBlockReason =
+  | 'empty'
+  | 'threes'
+  | 'pure_no_wild'
+  | 'impure_complete_no_wild'
+  | 'wrong_rank'
+  | 'max_wilds'
+  | 'need_more_naturals';
+
+export function getExtendMeldBlockReason(cards: Card[], meld: Meld): ExtendMeldBlockReason | null {
+  if (cards.length === 0) return 'empty';
+  if (cards.some(isThreeCard)) return 'threes';
+
+  // Revision 1: A wild card can NEVER be added to a Pure meld (must stay 100% natural)
+  const meldIsPure = meld.cards.every((c) => !isWildCard(c));
+  if (meldIsPure && cards.some(isWildCard)) {
+    return 'pure_no_wild';
+  }
+
+  // Once an impure Canasta of 7+ cards is complete, spare regular cards may be added, never wilds
+  if (isImpureCanasta(meld) && cards.some(isWildCard)) {
+    return 'impure_complete_no_wild';
+  }
+
+  const combined = [...meld.cards, ...cards];
+  const naturals = combined.filter((c) => !isWildCard(c));
+  const wilds = combined.filter(isWildCard);
+
+  if (!naturals.every((c) => c.rank === meld.rank)) return 'wrong_rank';
+  if (wilds.length > 3) return 'max_wilds';
+  // Wilds can never equal or outnumber natural cards (e.g. 2A+1W -> 3A+1W -> 3A+2W -> 4A+2W -> 4A+3W)
+  if (wilds.length >= naturals.length) return 'need_more_naturals';
+  return null;
+}
+
+export function canAddCardsToMeld(cards: Card[], meld: Meld): boolean {
+  return getExtendMeldBlockReason(cards, meld) === null;
+}
+
+/**
+ * Checks whether a single remaining card in a player's Foot can legally be placed
+ * on an existing table meld to finish the round (requiring 3+ Pure & 3+ Impure Canastas
+ * after placing that final card).
+ */
+export function canLastFootCardLegallyFinish(lastCard: Card, teamMelds: Meld[]): boolean {
+  if (isThreeCard(lastCard)) return false;
+  for (let i = 0; i < teamMelds.length; i += 1) {
+    const meld = teamMelds[i];
+    if (!canAddCardsToMeld([lastCard], meld)) continue;
+    const simulatedMelds = teamMelds.map((m, idx) =>
+      idx === i ? { ...m, cards: [...m.cards, lastCard] } : m
+    );
+    if (canTeamGoOut(simulatedMelds)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Allows selecting 1 or multiple meld groups at once (essential for meeting opening threshold on iPhone).
+ * Groups naturals by rank and attaches wilds to compatible natural groups (or incomplete impure melds if already opened).
+ */
+export function groupSelectionIntoMelds(
+  selectedCards: Card[],
+  existingTeamMelds: Meld[],
+  isOpened: boolean,
+  completedRankMode: 'ask' | 'new' | 'extend' = 'extend',
+  wildAssignments?: Record<string, Rank>
+): {
+  valid: boolean;
+  newMelds: { rank: Rank; cards: Card[] }[];
+  extensions: { meldId: string; cards: Card[] }[];
+  totalPoints: number;
+  ambiguousRanks?: Rank[];
+  errorKey?:
+    | 'threes'
+    | 'need_cards'
+    | 'invalid_combo'
+    | 'too_many_wilds'
+    | 'pure_no_wild'
+    | 'impure_complete_no_wild'
+    | 'need_pure_and_impure_open'
+    | 'choose_completed_rank_mode'
+    | 'not_opened';
+} {
+  if (selectedCards.length === 0) {
+    return { valid: false, newMelds: [], extensions: [], totalPoints: 0, errorKey: 'need_cards' };
+  }
+  if (selectedCards.some(isThreeCard)) {
+    return { valid: false, newMelds: [], extensions: [], totalPoints: 0, errorKey: 'threes' };
+  }
+
+  const naturalsByRank = new Map<Rank, Card[]>();
+  const wilds: Card[] = [];
+
+  for (const c of selectedCards) {
+    if (isWildCard(c)) wilds.push(c);
+    else {
+      const list = naturalsByRank.get(c.rank) || [];
+      list.push(c);
+      naturalsByRank.set(c.rank, list);
+    }
+  }
+
+  // If opened and user only selected wilds or mixed cards matching existing melds, let them extend directly via meld tap
+  if (naturalsByRank.size === 0) {
+    return { valid: false, newMelds: [], extensions: [], totalPoints: 0, errorKey: 'invalid_combo' };
+  }
+
+  // Honor explicit wild-to-rank assignments dragged by the player
+  const assignedWildsByRank = new Map<Rank, Card[]>();
+  const remainingWilds: Card[] = [];
+  for (const w of wilds) {
+    const targetRank = wildAssignments?.[w.id];
+    if (targetRank && naturalsByRank.has(targetRank)) {
+      const list = assignedWildsByRank.get(targetRank) || [];
+      list.push(w);
+      assignedWildsByRank.set(targetRank, list);
+    } else {
+      remainingWilds.push(w);
+    }
+  }
+
+  const newMelds: { rank: Rank; cards: Card[] }[] = [];
+  const extensions: { meldId: string; cards: Card[] }[] = [];
+  const ambiguousRanks: Rank[] = [];
+
+  const rankEntries = Array.from(naturalsByRank.entries()).sort((a, b) => b[1].length - a[1].length);
+
+  for (const [rank, rankNaturals] of rankEntries) {
+    const explicitWilds = assignedWildsByRank.get(rank) ?? [];
+
+    const hasWildForThisRank = explicitWilds.length > 0 || remainingWilds.length > 0;
+
+    // Prefer an incomplete Impure meld if wilds are present; otherwise any incomplete meld (< 7 cards)
+    const incompleteImpure = isOpened
+      ? existingTeamMelds.find(
+          (m) => m.rank === rank && m.cards.length < 7 && m.cards.some(isWildCard)
+        )
+      : undefined;
+    const incompletePure = isOpened
+      ? existingTeamMelds.find(
+          (m) => m.rank === rank && m.cards.length < 7 && m.cards.every((c) => !isWildCard(c))
+        )
+      : undefined;
+    const incompleteExisting =
+      hasWildForThisRank && rankNaturals.length >= 2
+        ? incompleteImpure
+        : incompletePure ?? incompleteImpure;
+    const completedExisting =
+      isOpened && !incompleteExisting
+        ? existingTeamMelds.find((m) => m.rank === rank && m.cards.length >= 7)
+        : undefined;
+
+    let targetToExtend: Meld | undefined = incompleteExisting;
+
+    // If player selected 2+ natural cards + wild(s) for a rank that only has a Pure meld on table,
+    // let them create a brand-new Impure meld (2+ naturals + wild) rather than blocking it on Pure!
+    if (!targetToExtend && !hasWildForThisRank && incompletePure) {
+      targetToExtend = incompletePure;
+    }
+
+    if (!targetToExtend && completedExisting) {
+      const canFormNewMeld =
+        rankNaturals.length >= 3 || (rankNaturals.length >= 2 && hasWildForThisRank);
+
+      if (canFormNewMeld) {
+        if (completedRankMode === 'ask' && !hasWildForThisRank && rankNaturals.length >= 3) {
+          ambiguousRanks.push(rank);
+        } else if (completedRankMode === 'new' || hasWildForThisRank) {
+          // Start a brand-new meld of this rank rather than forcing onto the completed Canasta
+          targetToExtend = undefined;
+        } else {
+          targetToExtend = completedExisting;
+        }
+      } else {
+        targetToExtend = completedExisting;
+      }
+    }
+
+    if (targetToExtend) {
+      const targetIsPure = targetToExtend.cards.every((c) => !isWildCard(c));
+      // Pure melds and completed 7+ Impure Canastas never receive wild cards
+      if (targetIsPure) {
+        if (explicitWilds.length > 0) {
+          return { valid: false, newMelds: [], extensions: [], totalPoints: 0, errorKey: 'pure_no_wild' };
+        }
+        extensions.push({ meldId: targetToExtend.id, cards: [...rankNaturals] });
+      } else if (isImpureCanasta(targetToExtend)) {
+        if (explicitWilds.length > 0) {
+          return {
+            valid: false,
+            newMelds: [],
+            extensions: [],
+            totalPoints: 0,
+            errorKey: 'impure_complete_no_wild',
+          };
+        }
+        extensions.push({ meldId: targetToExtend.id, cards: [...rankNaturals] });
+      } else {
+        const currentNaturals = targetToExtend.cards.filter((c) => !isWildCard(c)).length + rankNaturals.length;
+        const currentWilds = targetToExtend.cards.filter(isWildCard).length;
+        const maxAddWilds = Math.max(0, Math.min(3 - currentWilds, currentNaturals - 1 - currentWilds));
+        if (explicitWilds.length > maxAddWilds) {
+          return { valid: false, newMelds: [], extensions: [], totalPoints: 0, errorKey: 'too_many_wilds' };
+        }
+        const extraFromRemaining = remainingWilds.splice(0, Math.max(0, maxAddWilds - explicitWilds.length));
+        extensions.push({
+          meldId: targetToExtend.id,
+          cards: [...rankNaturals, ...explicitWilds, ...extraFromRemaining],
+        });
+      }
+    } else {
+      const maxWildsForNew = Math.max(0, Math.min(3, rankNaturals.length - 1));
+      if (rankNaturals.length < 2) {
+        return { valid: false, newMelds: [], extensions: [], totalPoints: 0, errorKey: 'invalid_combo' };
+      }
+      if (explicitWilds.length > maxWildsForNew) {
+        return { valid: false, newMelds: [], extensions: [], totalPoints: 0, errorKey: 'too_many_wilds' };
+      }
+      const neededMore = Math.max(0, 3 - rankNaturals.length - explicitWilds.length);
+      if (explicitWilds.length + neededMore > maxWildsForNew || remainingWilds.length < neededMore) {
+        return { valid: false, newMelds: [], extensions: [], totalPoints: 0, errorKey: 'invalid_combo' };
+      }
+      const extraWilds = remainingWilds.splice(0, neededMore);
+      newMelds.push({ rank, cards: [...rankNaturals, ...explicitWilds, ...extraWilds] });
+    }
+  }
+
+  if (ambiguousRanks.length > 0) {
+    return {
+      valid: false,
+      newMelds: [],
+      extensions: [],
+      totalPoints: 0,
+      ambiguousRanks,
+      errorKey: 'choose_completed_rank_mode',
+    };
+  }
+
+  // Distribute any leftover wilds into newMelds or incomplete impure extensions while respecting wild < natural, max 3 wilds, and pure/completed-impure rules
+  while (remainingWilds.length > 0) {
+    let placed = false;
+
+    // When opening, prefer stacking extra wilds onto an already-impure meld first so at least 1 Pure meld stays intact
+    if (!isOpened && newMelds.length >= 2) {
+      for (const nm of newMelds) {
+        const nCount = nm.cards.filter((c) => !isWildCard(c)).length;
+        const wCount = nm.cards.filter(isWildCard).length;
+        if (wCount > 0 && wCount < 3 && wCount + 1 < nCount) {
+          nm.cards.push(remainingWilds.shift()!);
+          placed = true;
+          break;
+        }
+      }
+    }
+
+    if (!placed) {
+      const pureCount = newMelds.filter((nm) => nm.cards.every((c) => !isWildCard(c))).length;
+      for (const nm of newMelds) {
+        const nCount = nm.cards.filter((c) => !isWildCard(c)).length;
+        const wCount = nm.cards.filter(isWildCard).length;
+        if (!isOpened && wCount === 0 && pureCount <= 1) continue;
+        if (wCount < 3 && wCount + 1 < nCount) {
+          nm.cards.push(remainingWilds.shift()!);
+          placed = true;
+          break;
+        }
+      }
+    }
+
+    if (!placed) {
+      for (const ext of extensions) {
+        const base = existingTeamMelds.find((m) => m.id === ext.meldId);
+        if (!base) continue;
+        const baseIsPure = base.cards.every((c) => !isWildCard(c));
+        if (baseIsPure || isImpureCanasta(base)) continue;
+        const combined = [...base.cards, ...ext.cards];
+        const nCount = combined.filter((c) => !isWildCard(c)).length;
+        const wCount = combined.filter(isWildCard).length;
+        if (wCount < 3 && wCount + 1 < nCount) {
+          ext.cards.push(remainingWilds.shift()!);
+          placed = true;
+          break;
+        }
+      }
+    }
+
+    if (!placed) {
+      const blockedByPure =
+        newMelds.length === 0 &&
+        extensions.length > 0 &&
+        extensions.every((ext) => {
+          const base = existingTeamMelds.find((m) => m.id === ext.meldId);
+          return Boolean(base && base.cards.every((c) => !isWildCard(c)));
+        });
+      const blockedByCompleteImpure =
+        newMelds.length === 0 &&
+        extensions.length > 0 &&
+        extensions.every((ext) => {
+          const base = existingTeamMelds.find((m) => m.id === ext.meldId);
+          return Boolean(base && isImpureCanasta(base));
+        });
+      return {
+        valid: false,
+        newMelds: [],
+        extensions: [],
+        totalPoints: 0,
+        errorKey: blockedByPure
+          ? 'pure_no_wild'
+          : blockedByCompleteImpure
+            ? 'impure_complete_no_wild'
+            : 'too_many_wilds',
+      };
+    }
+  }
+
+  // Final validation
+  for (const nm of newMelds) {
+    if (!validateSingleMeld(nm.cards).valid) {
+      return { valid: false, newMelds: [], extensions: [], totalPoints: 0, errorKey: 'invalid_combo' };
+    }
+  }
+
+  // Personalized opening rule: opening requires at least 1 Pure meld AND 1 Impure meld
+  if (!isOpened) {
+    const hasPure = newMelds.some((nm) => nm.cards.every((c) => !isWildCard(c)));
+    const hasImpure = newMelds.some((nm) => nm.cards.some((c) => isWildCard(c)));
+    if (!hasPure || !hasImpure) {
+      return {
+        valid: false,
+        newMelds: [],
+        extensions: [],
+        totalPoints: 0,
+        errorKey: 'need_pure_and_impure_open',
+      };
+    }
+  }
+
+  const totalPoints = selectedCards.reduce((sum, c) => sum + getCardPoints(c), 0);
+  return { valid: true, newMelds, extensions, totalPoints };
+}
+
+export function canPickUpDiscardPile(state: GameState, player: Player): {
+  allowed: boolean;
+  reason?: string;
+  matchingNaturals: Card[];
+  openingMelds?: { rank: Rank; cards: Card[] }[];
+} {
+  if (state.turnPhase !== 'DRAW') {
+    return { allowed: false, matchingNaturals: [] };
+  }
+  // Batch 3 Rule: Discard pile is never played unless all player personal decks are depleted
+  if (totalPersonalDeckCount(state) > 0) {
+    return { allowed: false, reason: 'personal_decks_remaining', matchingNaturals: [] };
+  }
+  if (state.discardPile.length === 0 || state.pileBlocked) {
+    return { allowed: false, reason: 'blocked', matchingNaturals: [] };
+  }
+
+  const topCard = state.discardPile[state.discardPile.length - 1];
+  if (isThreeCard(topCard) || isWildCard(topCard)) {
+    return { allowed: false, reason: 'wild_or_three', matchingNaturals: [] };
+  }
+
+  const activeCards = getActivePile(player);
+  const matchingNaturals = activeCards.filter((c) => !isWildCard(c) && c.rank === topCard.rank);
+
+  if (matchingNaturals.length < 2) {
+    return { allowed: false, reason: 'need_pair', matchingNaturals: [] };
+  }
+
+  // Check if picking up would illegally empty Foot when team cannot go out
+  if (player.inFoot && activeCards.length === 2 && !canTeamGoOut(state.teamMelds[player.teamId])) {
+    if (state.discardPile.length === 1) {
+      return { allowed: false, reason: 'cannot_go_out', matchingNaturals: [] };
+    }
+  }
+
+  // If THIS player has not yet opened, check if the mandatory Pure meld + remaining melds in hand meet threshold AND include an Impure meld
+  if (!hasPlayerOpened(state, player)) {
+    const threshold = getOpeningThreshold(state.teamScores[player.teamId]);
+    const mandatoryMeldPts = getCardPoints(topCard) + getCardPoints(matchingNaturals[0]) + getCardPoints(matchingNaturals[1]);
+
+    const usedIds = new Set([matchingNaturals[0].id, matchingNaturals[1].id]);
+    const rest = activeCards.filter((c) => !usedIds.has(c.id));
+    const neededAdditional = Math.max(0, threshold - mandatoryMeldPts);
+    const additionalPlan = findBestBotOpeningMelds(rest, neededAdditional, 1);
+
+    if (additionalPlan.length === 0) {
+      return { allowed: false, reason: 'threshold', matchingNaturals };
+    }
+
+    const extraUsedCount = additionalPlan.reduce((s, m) => s + m.cards.length, 0);
+    if (
+      player.inFoot &&
+      state.discardPile.length === 1 &&
+      rest.length - extraUsedCount === 0 &&
+      !canTeamGoOut(state.teamMelds[player.teamId])
+    ) {
+      return { allowed: false, reason: 'cannot_go_out', matchingNaturals };
+    }
+
+    return {
+      allowed: true,
+      matchingNaturals: matchingNaturals.slice(0, 2),
+      openingMelds: additionalPlan,
+    };
+  }
+
+  return { allowed: true, matchingNaturals: matchingNaturals.slice(0, 2) };
+}
+
+export const DEFAULT_PLAYER_NAMES = DEFAULT_PLAYER_PROFILES.map((p) => p.name);
+
+export function createInitialRoundState(
+  roundNumber: number,
+  teamScores: Record<TeamId, number>,
+  roundHistory: RoundRecord[],
+  dealerOffset = 0,
+  existingBotNames?: [string, string, string],
+  humanSetup?: HumanPlayerSetup,
+  savedPhotos: Record<string, string> = {},
+  customPlayers: readonly SavedCustomPlayer[] = [],
+  teamNames?: Record<TeamId, string>
+): GameState {
+  const personalDecks = buildBalancedFourPiles();
+  const humanName = humanSetup?.name?.trim() || DEFAULT_PLAYER_PROFILES[0].name;
+  const humanProfile = getDefaultProfileByName(humanName, customPlayers);
+  const humanGender = humanSetup?.gender ?? humanProfile?.gender ?? 'male';
+  const humanSavedPhoto =
+    humanSetup?.avatarId === 'custom'
+      ? humanSetup.customAvatarDataUrl ?? getSavedPhotoForName(savedPhotos, humanName)
+      : getSavedPhotoForName(savedPhotos, humanName);
+  const humanAvatarId = humanSavedPhoto
+    ? 'custom'
+    : humanSetup?.avatarId ??
+      humanProfile?.defaultAvatarId ??
+      getDefaultAvatarIdForPlayer(humanName, humanGender, customPlayers);
+
+  // Pick 3 unique bot names from the default cast, excluding the human player's chosen name
+  const availableBotNames = DEFAULT_PLAYER_PROFILES.map((p) => p.name).filter(
+    (n) => n.toLowerCase() !== humanName.toLowerCase()
+  );
+  const pickedBots =
+    existingBotNames ??
+    (shuffleArray(availableBotNames).slice(0, 3) as [string, string, string]);
+
+  const botMeta = (name: string) => {
+    const prof = getDefaultProfileByName(name, customPlayers);
+    const savedPhoto = getSavedPhotoForName(savedPhotos, name);
+    const gender = prof?.gender ?? 'male';
+    const skillLevel = prof?.skillLevel ?? 'intermediate';
+    return {
+      name,
+      gender,
+      skillLevel,
+      avatarId: savedPhoto
+        ? 'custom'
+        : prof?.defaultAvatarId ?? getDefaultAvatarIdForPlayer(name, gender, customPlayers, skillLevel),
+      customAvatarDataUrl: savedPhoto,
+    };
+  };
+
+  const names = [
+    {
+      id: 'p_you',
+      name: humanName,
+      gender: humanGender,
+      avatarId: humanAvatarId,
+      customAvatarDataUrl: humanSavedPhoto,
+      teamId: 'team1' as TeamId,
+      isHuman: true,
+    },
+    { id: 'p_west', ...botMeta(pickedBots[0]), teamId: 'team2' as TeamId, isHuman: false },
+    { id: 'p_partner', ...botMeta(pickedBots[1]), teamId: 'team1' as TeamId, isHuman: false },
+    { id: 'p_east', ...botMeta(pickedBots[2]), teamId: 'team2' as TeamId, isHuman: false },
+  ];
+
+  const players: Player[] = names.map((meta, idx) => ({
+    ...meta,
+    hand: [],
+    foot: [],
+    personalDeck: personalDecks[idx],
+    inFoot: false,
+    hasOpened: false,
+    bonusEarned: false,
+  }));
+
+  const starterIdx = dealerOffset % 4;
+
+  return {
+    status: 'CUT_DECK',
+    roundNumber,
+    maxRounds: roundNumber > 4 ? 5 : 4,
+    targetScore: 10000,
+    players,
+    currentPlayerIndex: starterIdx,
+    turnPhase: 'DRAW',
+    discardPile: [],
+    lastDiscardedBy: null,
+    pileBlocked: false,
+    teamOpened: { team1: false, team2: false },
+    teamMelds: { team1: [], team2: [] },
+    teamScores: { ...teamScores },
+    teamNames: teamNames ? { ...teamNames } : undefined,
+    roundHistory: [...roundHistory],
+    lastActionText: `Round ${roundNumber} — Cut 22 cards from your personal deck.`,
+    lastActionTextFr: `Manche ${roundNumber} — Coupez 22 cartes de votre paquet personnel.`,
+    dealerOffset,
+    cutResults: undefined,
+  };
+}
+
+export function generateBotCutCount(): number {
+  // ~22% chance to nail exact 22; otherwise realistic human spread around 18..26
+  const roll = Math.random();
+  if (roll < 0.22) return 22;
+  const offsets = [-4, -3, -2, -1, 1, 2, 3, 4];
+  const weights = [1, 2, 3, 4, 4, 3, 2, 1];
+  const totalW = weights.reduce((a, b) => a + b, 0);
+  let r = Math.random() * totalW;
+  for (let i = 0; i < offsets.length; i += 1) {
+    r -= weights[i];
+    if (r <= 0) return 22 + offsets[i];
+  }
+  return 21;
+}
+
+/**
+ * Resolves the Cut-22 phase for all 4 players (no center stock):
+ * - Each player cuts from their personal deck aiming for 22 cards (2 piles of 11).
+ * - Exact 22 earns +100 bonus for the round.
+ * - <22 pulls missing cards from personal deck; >22 puts extra cards randomly back into personal deck.
+ * - Left pile of 11 goes to player on left ((i + 1) % 4) as Hand; Right pile of 11 becomes player's Foot.
+ * - Each player keeps the rest of their personal deck as their own draw pile during the round.
+ */
+export function resolveCutPhase(state: GameState, humanCutCount: number): GameState {
+  if (!state.players || state.players.length !== 4 || state.players.some((p) => p.personalDeck.length < 22)) {
+    return state;
+  }
+
+  const next = structuredClone(state) as GameState;
+  const clampedHuman = Math.max(10, Math.min(34, Math.round(humanCutCount)));
+  const cutCounts = [clampedHuman, generateBotCutCount(), generateBotCutCount(), generateBotCutCount()];
+
+  const leftPiles: Card[][] = [];
+  const rightPiles: Card[][] = [];
+  const cutResults: PlayerCutInfo[] = [];
+
+  for (let i = 0; i < 4; i += 1) {
+    const deck = next.players[i].personalDeck;
+    const cutCount = cutCounts[i];
+    const cutPile = deck.splice(0, cutCount);
+
+    if (cutPile.length < 22) {
+      const missing = 22 - cutPile.length;
+      const pulled = deck.splice(0, missing);
+      cutPile.push(...pulled);
+    } else if (cutPile.length > 22) {
+      const extra = cutPile.splice(22);
+      for (const card of extra) {
+        const insertIdx = Math.floor(Math.random() * (deck.length + 1));
+        deck.splice(insertIdx, 0, card);
+      }
+    }
+
+    // Split into 2 equal piles of 11: Left goes to player on left, Right becomes own Foot
+    const left11 = cutPile.slice(0, 11);
+    const right11 = cutPile.slice(11, 22);
+
+    // Ensure neither 11-card pile is unrealistically clogged with 3s (cap at max 2 threes per pile)
+    const rebalancePileThrees = (pile: Card[]) => {
+      const threeIndices = pile.map((c, idx) => (isThreeCard(c) ? idx : -1)).filter((idx) => idx >= 0);
+      while (threeIndices.length > 2) {
+        const swapOutIdx = threeIndices.pop()!;
+        const replacementIdx = deck.findIndex((c) => !isThreeCard(c));
+        if (replacementIdx === -1) break;
+        const [replacement] = deck.splice(replacementIdx, 1);
+        const removedThree = pile[swapOutIdx];
+        pile[swapOutIdx] = replacement;
+        const insertAt = Math.floor(Math.random() * (deck.length + 1));
+        deck.splice(insertAt, 0, removedThree);
+      }
+    };
+    rebalancePileThrees(left11);
+    rebalancePileThrees(right11);
+
+    // Ensure every starting 11-card Hand (left11) has at least 1 wild card if available,
+    // and ensure remaining personal deck keeps wilds well-spaced (no 20-card wild drought!)
+    if (!left11.some(isWildCard)) {
+      const deckWildIdx = deck.findIndex(isWildCard);
+      const nonWildIdx = left11.findIndex((c) => !isWildCard(c) && !isThreeCard(c));
+      if (deckWildIdx !== -1 && nonWildIdx !== -1) {
+        const [pulledWild] = deck.splice(deckWildIdx, 1);
+        const swappedNatural = left11[nonWildIdx];
+        left11[nonWildIdx] = pulledWild;
+        deck.push(swappedNatural);
+      }
+    }
+
+    // Re-balance remaining personal deck so wilds & 3s stay evenly spaced throughout the draw stack
+    next.players[i].personalDeck = shufflePersonalDeck(deck);
+
+    leftPiles[i] = left11;
+    rightPiles[i] = right11;
+
+    const exactBonus = cutCount === 22;
+    next.players[i].bonusEarned = exactBonus;
+    cutResults.push({
+      playerId: next.players[i].id,
+      playerName: next.players[i].name,
+      teamId: next.players[i].teamId,
+      cutCount,
+      bonusEarned: exactBonus,
+    });
+  }
+
+  for (let i = 0; i < 4; i += 1) {
+    const leftNeighborIdx = (i + 1) % 4;
+    next.players[leftNeighborIdx].hand = sortCards(leftPiles[i], 'asc');
+    next.players[i].foot = sortCards(rightPiles[i], 'asc');
+    next.players[i].inFoot = false;
+    next.players[i].hasOpened = false;
+  }
+
+  // Flip 1 initial non-3/non-wild card to start the discard pile, preferring a 46-card deck so counts stay even
+  const starterIdx = (next.dealerOffset ?? 0) % 4;
+  let discardSourceIdx = next.players.findIndex((p) => p.personalDeck.length >= 46);
+  if (discardSourceIdx === -1) discardSourceIdx = (starterIdx + 3) % 4;
+  const sourceDeck = next.players[discardSourceIdx].personalDeck;
+  let firstDiscardIdx = sourceDeck.findIndex((c) => !isThreeCard(c) && !isWildCard(c));
+  if (firstDiscardIdx === -1) firstDiscardIdx = 0;
+  const [firstDiscard] = sourceDeck.splice(firstDiscardIdx, 1);
+
+  const starterName = next.players[starterIdx].name;
+
+  next.discardPile = [firstDiscard];
+  next.lastDiscardedBy = null;
+  next.pileBlocked = isThreeCard(firstDiscard);
+  next.currentPlayerIndex = starterIdx;
+  next.turnPhase = 'DRAW';
+  next.cutResults = cutResults;
+  next.lastActionText = `Round ${next.roundNumber} started! ${starterName}'s turn to draw.`;
+  next.lastActionTextFr = `Manche ${next.roundNumber} commencée ! Au tour de ${starterName} de piger.`;
+
+  return next;
+}
+
+export function totalPersonalDeckCount(state: GameState): number {
+  return state.players.reduce((sum, p) => sum + p.personalDeck.length, 0);
+}
+
+/**
+ * Draws `count` cards starting from the active player's personal deck.
+ * If their personal deck runs empty, pulls remaining needed cards clockwise from other personal decks.
+ * Never reshuffles the discard pile back into personal decks (prevents endless late-round loops).
+ */
+export function drawCardsForPlayer(state: GameState, playerIdx: number, count = 2): Card[] {
+  const drawn: Card[] = [];
+
+  for (let offset = 0; offset < 4 && drawn.length < count; offset += 1) {
+    const idx = (playerIdx + offset) % 4;
+    const deck = state.players[idx].personalDeck;
+    if (deck.length > 0) {
+      const take = Math.min(count - drawn.length, deck.length);
+      drawn.push(...deck.splice(0, take));
+    }
+  }
+
+  return drawn;
+}
+
+export function computeTeamRoundBreakdown(
+  teamId: TeamId,
+  players: Player[],
+  melds: Meld[],
+  wentOut: boolean,
+  priorCumulative: number
+): TeamRoundBreakdown {
+  const teamPlayers = players.filter((p) => p.teamId === teamId);
+  const { pure: pureCount, impure: impureCount } = getTeamCanastaCounts(melds);
+  const purePoints = pureCount * 500;
+  const impurePoints = impureCount * 300;
+  const bonusCount = teamPlayers.filter((p) => p.bonusEarned).length;
+  const bonusPoints = bonusCount * 100;
+  const sortiePoints = wentOut ? 100 : 0;
+  const isClassique = wentOut && pureCount >= 3 && impureCount >= 3;
+
+  let meldedCardsPoints = 0;
+  for (const m of melds) {
+    for (const c of m.cards) {
+      meldedCardsPoints += getCardPoints(c);
+    }
+  }
+
+  let unmeldedPenaltyPoints = 0;
+  for (const p of teamPlayers) {
+    for (const c of p.hand) unmeldedPenaltyPoints += getUnmeldedCardPenalty(c);
+    for (const c of p.foot) unmeldedPenaltyPoints += getUnmeldedCardPenalty(c);
+  }
+
+  const cartesPoints = meldedCardsPoints - unmeldedPenaltyPoints;
+  const roundTotal = purePoints + impurePoints + bonusPoints + sortiePoints + cartesPoints;
+
+  return {
+    teamId,
+    pureCount,
+    purePoints,
+    impureCount,
+    impurePoints,
+    bonusCount,
+    bonusPoints,
+    meldedCardsPoints,
+    unmeldedPenaltyPoints,
+    cartesPoints,
+    sortiePoints,
+    isClassique,
+    roundTotal,
+    cumulativeTotal: priorCumulative + roundTotal,
+  };
+}
+
+/* ---------------- Smart Bot AI ---------------- */
+
+export function appendTableAction(
+  state: GameState,
+  event: Omit<TableActionEvent, 'id'>
+): void {
+  const list = state.actionLog ? [...state.actionLog] : [];
+  list.unshift({
+    ...event,
+    id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+  });
+  state.actionLog = list.slice(0, 30);
+}
+
+interface CompleteFootPlan {
+  extensions: { meldId: string; rank: Rank; cards: Card[] }[];
+  newMelds: { rank: Rank; cards: Card[] }[];
+}
+
+function runPlanCompleteFootEmpty(
+  cards: Card[],
+  existingMelds: Meld[],
+  preferNewMeldsForWilds: boolean
+): CompleteFootPlan | null {
+  if (cards.some(isThreeCard)) return null;
+  if (cards.length === 0) {
+    return canTeamGoOut(existingMelds) ? { extensions: [], newMelds: [] } : null;
+  }
+
+  const simMelds: Meld[] = existingMelds.map((m) => ({ ...m, cards: [...m.cards] }));
+  const extensions: { meldId: string; rank: Rank; cards: Card[] }[] = [];
+  const newMelds: { rank: Rank; cards: Card[] }[] = [];
+
+  const wilds = cards.filter(isWildCard);
+  const byRank = new Map<Rank, Card[]>();
+  for (const c of cards) {
+    if (isWildCard(c)) continue;
+    const arr = byRank.get(c.rank) || [];
+    arr.push(c);
+    byRank.set(c.rank, arr);
+  }
+
+  const addExtension = (meld: Meld, added: Card[]) => {
+    if (added.length === 0) return;
+    meld.cards.push(...added);
+    const existing = extensions.find((e) => e.meldId === meld.id);
+    if (existing) existing.cards.push(...added);
+    else extensions.push({ meldId: meld.id, rank: meld.rank, cards: [...added] });
+  };
+
+  // Step 1: Place natural groups onto existing melds or form new melds
+  const leftoverPairs: { rank: Rank; cards: Card[] }[] = [];
+  const remainingWilds = [...wilds];
+
+  for (const [rank, group] of byRank.entries()) {
+    const incompletePure = simMelds.find(
+      (m) => m.rank === rank && m.cards.length < 7 && m.cards.every((c) => !isWildCard(c))
+    );
+    const incompleteImpure = simMelds.find(
+      (m) => m.rank === rank && m.cards.length < 7 && m.cards.some(isWildCard)
+    );
+    const completed = simMelds.find((m) => m.rank === rank && m.cards.length >= 7);
+
+    // When we hold stray wilds that cannot fit on existing incomplete Impure melds,
+    // allow pairs (2) or triples (3+) on completed/Pure ranks to form a fresh Impure meld to absorb wilds!
+    if (preferNewMeldsForWilds && remainingWilds.length > 0 && group.length >= 3 && !incompleteImpure) {
+      const nm = { rank, cards: [...group] };
+      newMelds.push(nm);
+      simMelds.push({ id: `sim_new_${rank}_${newMelds.length}`, rank, cards: nm.cards });
+      continue;
+    }
+    if (preferNewMeldsForWilds && remainingWilds.length > 0 && group.length === 2 && !incompleteImpure) {
+      leftoverPairs.push({ rank, cards: [...group] });
+      continue;
+    }
+
+    // Prefer completing an incomplete meld first
+    if (incompletePure) {
+      addExtension(incompletePure, group);
+    } else if (incompleteImpure) {
+      addExtension(incompleteImpure, group);
+    } else if (group.length >= 3) {
+      // Can form a brand-new meld (which can also legally hold wilds if needed!)
+      const nm = { rank, cards: [...group] };
+      newMelds.push(nm);
+      simMelds.push({ id: `sim_new_${rank}_${newMelds.length}`, rank, cards: nm.cards });
+    } else if (completed) {
+      // 1 or 2 naturals extend the already completed Canasta cleanly
+      addExtension(completed, group);
+    } else if (group.length === 2) {
+      leftoverPairs.push({ rank, cards: [...group] });
+    } else {
+      // 1 natural card with NO existing meld of that rank on the table -> cannot empty!
+      return null;
+    }
+  }
+
+  // Step 2: Every leftover natural pair MUST be paired with 1 wild to form a valid 3-card Impure meld
+  for (const pair of leftoverPairs) {
+    if (remainingWilds.length === 0) {
+      // If we reserved a pair in wild-absorption mode but didn't need it, attach it back to an existing meld if one exists
+      const fallback = simMelds.find((m) => m.rank === pair.rank);
+      if (fallback) {
+        addExtension(fallback, pair.cards);
+        continue;
+      }
+      return null;
+    }
+    const w = remainingWilds.shift()!;
+    const nm = { rank: pair.rank, cards: [...pair.cards, w] };
+    newMelds.push(nm);
+    simMelds.push({ id: `sim_imp_${pair.rank}_${newMelds.length}`, rank: pair.rank, cards: nm.cards });
+  }
+
+  // Step 3: Place any remaining wilds ONLY onto:
+  // (a) existing incomplete Impure melds (wCount > 0 && length < 7 && wCount < 3 && wCount + 1 < nCount)
+  // (b) newly created melds (respecting wCount < 3 && wCount + 1 < nCount) — NEVER on Pure existing melds or completed Canastas!
+  while (remainingWilds.length > 0) {
+    let placed = false;
+
+    // (a) Incomplete existing Impure melds first
+    for (const m of simMelds) {
+      if (m.id.startsWith('sim_')) continue;
+      const wCount = m.cards.filter(isWildCard).length;
+      const nCount = m.cards.filter((c) => !isWildCard(c)).length;
+      if (wCount > 0 && m.cards.length < 7 && wCount < 3 && wCount + 1 < nCount) {
+        const w = remainingWilds.shift()!;
+        addExtension(m, [w]);
+        placed = true;
+        break;
+      }
+    }
+
+    // (b) Newly created melds that are already Impure
+    if (!placed) {
+      for (const nm of newMelds) {
+        const wCount = nm.cards.filter(isWildCard).length;
+        const nCount = nm.cards.filter((c) => !isWildCard(c)).length;
+        if (wCount > 0 && wCount < 3 && wCount + 1 < nCount) {
+          nm.cards.push(remainingWilds.shift()!);
+          placed = true;
+          break;
+        }
+      }
+    }
+
+    // (c) Newly created 3+ natural melds (converting a new meld to Impure to absorb the stray wild)
+    if (!placed) {
+      for (const nm of newMelds) {
+        const wCount = nm.cards.filter(isWildCard).length;
+        const nCount = nm.cards.filter((c) => !isWildCard(c)).length;
+        if (wCount < 3 && wCount + 1 < nCount) {
+          nm.cards.push(remainingWilds.shift()!);
+          placed = true;
+          break;
+        }
+      }
+    }
+
+    if (!placed) return null;
+  }
+
+  if (!canTeamGoOut(simMelds)) return null;
+  return { extensions, newMelds };
+}
+
+/**
+ * Checks whether ALL cards in `cards` can be legally melded onto `existingMelds` or into new melds
+ * so the player empties their Foot to 0 cards AND ends with >= 3 Pure + >= 3 Impure Canastas.
+ * Respects every rule: NO 3s, NO wild on Pure melds, NO wild on completed 7+ Canastas, wilds < naturals (max 3).
+ */
+export function planCompleteFootEmpty(
+  cards: Card[],
+  existingMelds: Meld[]
+): CompleteFootPlan | null {
+  return (
+    runPlanCompleteFootEmpty(cards, existingMelds, false) ??
+    runPlanCompleteFootEmpty(cards, existingMelds, true)
+  );
+}
+
+export interface PartnerGoOutAssessment {
+  approved: boolean;
+  threesInHand: number;
+  threesPenalty: number;
+  oppTotalCanastas: number;
+  oppUnpickedFeet: number;
+  exceptionKind: 'none' | 'opp_unpicked_foot' | 'few_opp_canastas' | 'decks_nearly_empty';
+  reasonEn: string;
+  reasonFr: string;
+}
+
+/**
+ * Evaluates whether `partnerIdx` should approve their teammate ending the round right now:
+ * - Holding a 3 in hand costs -100 pts at round end and must normally be discarded ASAP before finishing.
+ * - Exceptions where approving is strategically better despite holding a 3:
+ *   1. Opposing player(s) have NOT picked up their Foot yet (massive negative points for them).
+ *   2. Opposing team has very few Canastas so our team's Canasta lead easily compensates for the -100/3 penalty.
+ *   3. Personal decks are nearly exhausted (<= 4 cards left) so waiting risks losing the +100 sortie bonus.
+ */
+export function assessPartnerGoOutWithThrees(
+  state: GameState,
+  partnerIdx: number
+): PartnerGoOutAssessment {
+  const partner = state.players[partnerIdx];
+  if (!partner) {
+    return {
+      approved: true,
+      threesInHand: 0,
+      threesPenalty: 0,
+      oppTotalCanastas: 0,
+      oppUnpickedFeet: 0,
+      exceptionKind: 'none',
+      reasonEn: 'Yes — go ahead and finish the round!',
+      reasonFr: 'Oui — allez-y, terminez la manche !',
+    };
+  }
+
+  const ownTeamId = partner.teamId;
+  const oppTeamId: TeamId = ownTeamId === 'team1' ? 'team2' : 'team1';
+  const ownCanastas = getTeamCanastaCounts(state.teamMelds[ownTeamId]);
+  const oppCanastas = getTeamCanastaCounts(state.teamMelds[oppTeamId]);
+  const oppTotalCanastas = oppCanastas.pure + oppCanastas.impure;
+  const ownCanastaPts = ownCanastas.pure * 500 + ownCanastas.impure * 300;
+  const oppCanastaPts = oppCanastas.pure * 500 + oppCanastas.impure * 300;
+  const oppUnpickedFeet = state.players.filter(
+    (pl) => pl.teamId === oppTeamId && !pl.inFoot
+  ).length;
+
+  const activeCards = getActivePile(partner);
+  const threesInHand = activeCards.filter(isThreeCard).length;
+  const threesPenalty = threesInHand * 100;
+
+  if (threesInHand === 0) {
+    return {
+      approved: true,
+      threesInHand: 0,
+      threesPenalty: 0,
+      oppTotalCanastas,
+      oppUnpickedFeet,
+      exceptionKind: 'none',
+      reasonEn: `${partner.name}: "Yes! We have ${ownCanastas.pure} Pure & ${ownCanastas.impure} Impure — finish the round right away!"`,
+      reasonFr: `${partner.name} : « Oui ! Nous avons ${ownCanastas.pure} Pure et ${ownCanastas.impure} Impure — terminez la manche tout de suite ! »`,
+    };
+  }
+
+  const threeLabelEn =
+    threesInHand === 1 ? 'a 3 (-100)' : `${threesInHand} threes (-${threesPenalty})`;
+  const threeLabelFr =
+    threesInHand === 1 ? 'un 3 (-100)' : `${threesInHand} trois (-${threesPenalty})`;
+
+  // Exception 1: One or both opponents haven't picked up their Foot yet -> massive negative points for them
+  const trappedOppFootException =
+    threesInHand === 1
+      ? oppUnpickedFeet >= 1
+      : oppUnpickedFeet === 2 || (oppUnpickedFeet >= 1 && oppTotalCanastas <= 2);
+
+  if (trappedOppFootException) {
+    return {
+      approved: true,
+      threesInHand,
+      threesPenalty,
+      oppTotalCanastas,
+      oppUnpickedFeet,
+      exceptionKind: 'opp_unpicked_foot',
+      reasonEn: `${partner.name}: "Yes! I'm holding ${threeLabelEn}, but ${
+        oppUnpickedFeet === 2
+          ? "neither opponent has picked up their Foot yet"
+          : "an opponent still hasn't picked up their Foot"
+      } — end it now to hit them with huge negative points!"`,
+      reasonFr: `${partner.name} : « Oui ! J'ai ${threeLabelFr}, mais ${
+        oppUnpickedFeet === 2
+          ? "les deux adversaires n'ont pas encore pris leur Pied"
+          : "un adversaire n'a pas encore pris son Pied"
+      } — terminez maintenant pour leur infliger une énorme pénalité ! »`,
+    };
+  }
+
+  // Exception 2: Opponents have very few Canastas so our Canasta/point lead compensates for the -100/3 penalty
+  const fewOppCanastasException =
+    threesInHand === 1
+      ? oppTotalCanastas <= 2 && ownCanastaPts - oppCanastaPts >= 1200 + threesPenalty
+      : oppTotalCanastas <= 1 && ownCanastaPts - oppCanastaPts >= 1500 + threesPenalty;
+
+  if (fewOppCanastasException) {
+    return {
+      approved: true,
+      threesInHand,
+      threesPenalty,
+      oppTotalCanastas,
+      oppUnpickedFeet,
+      exceptionKind: 'few_opp_canastas',
+      reasonEn: `${partner.name}: "Yes! I have ${threeLabelEn}, but the other team only has ${oppTotalCanastas} Canasta${
+        oppTotalCanastas === 1 ? '' : 's'
+      } — their lack of points easily compensates, so finish now!"`,
+      reasonFr: `${partner.name} : « Oui ! J'ai ${threeLabelFr}, mais l'autre équipe n'a que ${oppTotalCanastas} Canasta${
+        oppTotalCanastas === 1 ? '' : 's'
+      } — notre avance compense largement, terminez maintenant ! »`,
+    };
+  }
+
+  // Safety exception: Decks almost empty (<= 4 cards left) — finish to secure +100 sortie
+  if (totalPersonalDeckCount(state) <= 4) {
+    return {
+      approved: true,
+      threesInHand,
+      threesPenalty,
+      oppTotalCanastas,
+      oppUnpickedFeet,
+      exceptionKind: 'decks_nearly_empty',
+      reasonEn: `${partner.name}: "Yes — I still have ${threeLabelEn}, but the decks are almost empty, so lock in the +100 finish now!"`,
+      reasonFr: `${partner.name} : « Oui — j'ai encore ${threeLabelFr}, mais les paquets sont presque vides, terminez pour le +100 ! »`,
+    };
+  }
+
+  // Default rule: Do NOT approve ending the round while holding a 3 (-100 penalty) — discard it ASAP first!
+  return {
+    approved: false,
+    threesInHand,
+    threesPenalty,
+    oppTotalCanastas,
+    oppUnpickedFeet,
+    exceptionKind: 'none',
+    reasonEn: `${partner.name}: "No, wait a turn! I still have ${threeLabelEn} in hand — give me a chance to discard it ASAP before ending the round!"`,
+    reasonFr: `${partner.name} : « Non, attends un tour ! J'ai encore ${threeLabelFr} en main — laisse-moi m'en débarrasser au plus vite avant de terminer ! »`,
+  };
+}
+
+export function evaluateBotPartnerGoOutAnswer(
+  state: GameState,
+  partnerIdx: number
+): { approved: boolean; reasonEn: string; reasonFr: string } {
+  const assessment = assessPartnerGoOutWithThrees(state, partnerIdx);
+  return {
+    approved: assessment.approved,
+    reasonEn: assessment.reasonEn,
+    reasonFr: assessment.reasonFr,
+  };
+}
+
+export function executeBotTurn(
+  state: GameState,
+  partnerGoOutDecision?: boolean
+): GameState {
+  const playerIdx = state.currentPlayerIndex;
+  const player = state.players[playerIdx];
+  if (!player || player.isHuman) return state;
+
+  // If this bot is the human's partner (team1) and hasn't asked the human yet, check if they CAN legally finish this turn
+  if (player.teamId === 'team1' && partnerGoOutDecision === undefined) {
+    const simulatedFinish = runBotTurnInternal(state, true);
+    if (simulatedFinish.status === 'ROUND_SUMMARY' || simulatedFinish.status === 'GAME_OVER') {
+      const pr = getPronouns(resolvePlayerGender(player));
+      return {
+        ...state,
+        pendingGoOutRequest: {
+          requesterIndex: playerIdx,
+          requesterName: player.name,
+          requesterGender: resolvePlayerGender(player),
+          teamId: 'team1',
+        },
+        lastActionText: `${player.name} can play ${pr.pos} last cards to finish the round and is asking you: Yes or No?`,
+        lastActionTextFr: `${player.name} peut jouer ses dernières cartes pour terminer la manche et vous demande : Oui ou Non ?`,
+      };
+    }
+  }
+
+  // Human's partner respects human's Yes/No answer; opponent bots consult their bot partner (respecting 3-in-hand rule & exceptions).
+  const partnerIdx = (playerIdx + 2) % 4;
+  const allowGoOut =
+    player.teamId === 'team1'
+      ? partnerGoOutDecision === true
+      : evaluateBotPartnerGoOutAnswer(state, partnerIdx).approved;
+
+  const result = runBotTurnInternal(state, allowGoOut);
+  result.pendingGoOutRequest = null;
+  return result;
+}
+
+function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
+  const playerIdx = state.currentPlayerIndex;
+  const player = state.players[playerIdx];
+  if (!player || player.isHuman) return state;
+
+  const next = structuredClone(state) as GameState;
+  next.pendingGoOutRequest = null;
+  const p = next.players[playerIdx];
+  const botSkill = resolvePlayerSkill(p);
+  const teamId = p.teamId;
+  const oppTeamId: TeamId = teamId === 'team1' ? 'team2' : 'team1';
+  let actionSummaryEn = '';
+  let actionSummaryFr = '';
+  const meldDetailsEn: string[] = [];
+  const meldDetailsFr: string[] = [];
+
+  const beforePure = getTeamCanastaCounts(next.teamMelds[teamId]).pure;
+  const beforeImpure = getTeamCanastaCounts(next.teamMelds[teamId]).impure;
+  const wasPlayerOpenedBefore = hasPlayerOpened(next, p);
+  const wasInFootBefore = p.inFoot;
+
+  // 1. DRAW PHASE (discard pile is never played while personal decks still have cards)
+  const pickupCheck = canPickUpDiscardPile(next, p);
+  const readyToGoOutBeforeDraw = p.inFoot && allowGoOut && canTeamGoOut(next.teamMelds[teamId]);
+  // Do not sabotage an imminent Foot go-out by picking up a large discard pile full of dead cards
+  const shouldTakePile =
+    pickupCheck.allowed &&
+    !(readyToGoOutBeforeDraw && next.discardPile.length > 4) &&
+    (next.discardPile.length >= 3 || hasPlayerOpened(next, p) || pickupCheck.matchingNaturals.length >= 2);
+
+  if (shouldTakePile && next.discardPile.length > 0) {
+    const pileCards = [...next.discardPile];
+    const topCard = pileCards[pileCards.length - 1];
+    next.discardPile = [];
+    next.pileBlocked = false;
+
+    const playerWasOpen = hasPlayerOpened(next, p);
+    const matchingIds = new Set(pickupCheck.matchingNaturals.map((c) => c.id));
+    const extraOpeningMelds = !playerWasOpen ? (pickupCheck.openingMelds ?? []) : [];
+    const extraOpeningIds = new Set(extraOpeningMelds.flatMap((m) => m.cards.map((c) => c.id)));
+    const activePile = p.inFoot ? p.foot : p.hand;
+    const removedMatching = activePile.filter((c) => matchingIds.has(c.id));
+    const remainingActive = activePile.filter((c) => !matchingIds.has(c.id) && !extraOpeningIds.has(c.id));
+
+    const meldCards = [...removedMatching, topCard];
+    placeOpeningMeldsOnTeamTable(next.teamMelds[teamId], [
+      { rank: topCard.rank, cards: meldCards },
+      ...extraOpeningMelds,
+    ]);
+
+    const restPile = pileCards.slice(0, -1);
+    const updatedActive = sortCards([...remainingActive, ...restPile], 'asc');
+    if (p.inFoot) p.foot = updatedActive;
+    else p.hand = updatedActive;
+
+    if (!playerWasOpen) {
+      p.hasOpened = true;
+      next.teamOpened[teamId] = true;
+    }
+    if (!p.inFoot && p.hand.length === 0) {
+      p.inFoot = true;
+    }
+
+    appendTableAction(next, {
+      type: 'pile',
+      playerName: p.name,
+      teamId,
+      textEn: `${p.name} picked up the discard pile (${pileCards.length} cards) with ${topCard.rank}s`,
+      textFr: `${p.name} a ramassé la défausse (${pileCards.length} cartes) avec des ${topCard.rank}`,
+    });
+
+    actionSummaryEn = `${p.name} took pile (${pileCards.length})`;
+    actionSummaryFr = `${p.name} a pris la pile (${pileCards.length})`;
+  } else {
+    const drawn = drawCardsForPlayer(next, playerIdx, 2);
+    if (drawn.length === 0) {
+      // All 4 personal decks are exhausted and bot cannot take the discard pile -> end & score round cleanly (no endless loop!)
+      return finalizeRound(
+        next,
+        null,
+        `Round ${next.roundNumber} ended because all 4 personal decks ran out with no discard pickup (${p.name}'s turn).`,
+        `Manche ${next.roundNumber} terminée : les 4 paquets personnels sont épuisés sans ramassage (tour de ${p.name}).`
+      );
+    }
+    if (p.inFoot) p.foot = sortCards([...p.foot, ...drawn], 'asc');
+    else p.hand = sortCards([...p.hand, ...drawn], 'asc');
+    const pPronouns = getPronouns(resolvePlayerGender(p));
+    actionSummaryEn = `${p.name} drew ${drawn.length} from ${pPronouns.pos} deck`;
+    actionSummaryFr = `${p.name} a pigé ${drawn.length}`;
+  }
+
+  // 2. MELD PHASE
+  const activeCards = () => (p.inFoot ? p.foot : p.hand);
+  const setActiveCards = (cards: Card[]) => {
+    if (p.inFoot) p.foot = sortCards(cards, 'asc');
+    else p.hand = sortCards(cards, 'asc');
+  };
+
+  // Every player must open individually with 1 Pure + 1 Impure meeting the team's round threshold,
+  // even if their teammate has already opened.
+  if (!hasPlayerOpened(next, p)) {
+    const threshold = getOpeningThreshold(next.teamScores[teamId]);
+    const planned = findBestBotOpeningMelds(activeCards(), threshold);
+    if (planned.length > 0) {
+      const usedIds = new Set(planned.flatMap((m) => m.cards.map((c) => c.id)));
+      const remainingCount = activeCards().length - usedIds.size;
+      const canFinishOpening = allowGoOut && canTeamGoOut(next.teamMelds[teamId]);
+      if (!(p.inFoot && remainingCount <= 1 && !canFinishOpening)) {
+        setActiveCards(activeCards().filter((c) => !usedIds.has(c.id)));
+        const openRanks = planned.map((nm) => `${nm.cards.length}×${nm.rank}`);
+        placeOpeningMeldsOnTeamTable(next.teamMelds[teamId], planned);
+        p.hasOpened = true;
+        next.teamOpened[teamId] = true;
+        meldDetailsEn.push(`opened (${openRanks.join(', ')})`);
+        meldDetailsFr.push(`ouvert (${openRanks.join(', ')})`);
+      }
+    }
+  }
+
+  // Helper to apply a full-foot empty plan when bot can legally go out right now to 0 cards!
+  const tryExecuteFullGoOutPlan = (): boolean => {
+    if (!p.inFoot || !allowGoOut) return false;
+    const plan = planCompleteFootEmpty(activeCards(), next.teamMelds[teamId]);
+    if (!plan) return false;
+
+    for (const ext of plan.extensions) {
+      const target = next.teamMelds[teamId].find((m) => m.id === ext.meldId);
+      if (target) {
+        target.cards.push(...ext.cards);
+        meldDetailsEn.push(`+${ext.cards.length} ${ext.rank}s`);
+        meldDetailsFr.push(`+${ext.cards.length} ${ext.rank}`);
+      }
+    }
+    for (const nm of plan.newMelds) {
+      next.teamMelds[teamId].push({
+        id: `meld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        rank: nm.rank,
+        cards: nm.cards,
+      });
+      meldDetailsEn.push(`${nm.cards.length}×${nm.rank}`);
+      meldDetailsFr.push(`${nm.cards.length}×${nm.rank}`);
+    }
+    p.foot = [];
+    return true;
+  };
+
+  // Only extend existing melds and lay down new melds once THIS player has opened
+  if (hasPlayerOpened(next, p)) {
+    let pickedUpFootMidTurn = false;
+
+    const checkFootTransition = () => {
+      if (!p.inFoot && p.hand.length === 0) {
+        p.inFoot = true;
+        pickedUpFootMidTurn = true;
+      }
+    };
+    checkFootTransition();
+
+    // First check if bot is already in Foot and can empty ALL cards to 0 right now!
+    let finishedByPlan = tryExecuteFullGoOutPlan();
+
+    const runBotMeldPass = () => {
+      // CRITICAL DEADLOCK & FAST-FINISH LOGIC:
+      // 1. If in Foot and not emptying to 0 this turn, keep >= 2 cards before Discard so we always discard a dead card.
+      // 2. When already at 3 Pure + 3 Impure in Foot and holding dead cards (3s, unmelded ranks, stranded wilds),
+      //    keep at least 1 MELDABLE card in hand so after discarding the dead card, we end the turn holding a clean
+      //    meldable card and can finish on the very next turn!
+      const footReserve = () => (p.inFoot ? 2 : 0);
+      const countDeadCardsInFoot = (cards: Card[]) => {
+        const tableRanks = new Set(next.teamMelds[teamId].map((m) => m.rank));
+        const hasOpenImpure = next.teamMelds[teamId].some((m) => {
+          const w = m.cards.filter(isWildCard).length;
+          const n = m.cards.filter((c) => !isWildCard(c)).length;
+          return w > 0 && m.cards.length < 7 && w < 3 && w + 1 < n;
+        });
+        const naturalPairs = cards.some(
+          (c) => !isThreeCard(c) && !isWildCard(c) && cards.filter((x) => x.rank === c.rank).length >= 2
+        );
+        return cards.filter((c) => {
+          if (isThreeCard(c)) return true;
+          if (isWildCard(c)) return !hasOpenImpure && !naturalPairs;
+          if (tableRanks.has(c.rank)) return false;
+          const sameRank = cards.filter((x) => !isWildCard(x) && x.rank === c.rank).length;
+          if (sameRank >= 3) return false;
+          if (sameRank === 2 && cards.some(isWildCard)) return false;
+          return true;
+        }).length;
+      };
+      const shouldKeepMeldableCardForNextTurn = (afterRemoveCards: Card[]) => {
+        if (!p.inFoot || !allowGoOut || !canTeamGoOut(next.teamMelds[teamId])) return false;
+        const deadCount = countDeadCardsInFoot(afterRemoveCards);
+        const meldableCount = afterRemoveCards.length - deadCount;
+        // Never meld away our very last meldable card if we still have dead cards to discard!
+        return deadCount >= 1 && meldableCount === 0;
+      };
+
+      // 1. Extend existing melds with matching naturals
+      //    Expert & Intermediate prioritize incomplete melds closest to 7 and protect 3+ naturals to start new Pure +500s.
+      //    Beginner simply extends melds in order without Pure/Impure goal prioritization.
+      const teamCounts = getTeamCanastaCounts(next.teamMelds[teamId]);
+      const needPure = teamCounts.pure < 3;
+      const needImpure = teamCounts.impure < 3;
+      const sortedMeldsForExt =
+        botSkill === 'beginner'
+          ? [...next.teamMelds[teamId]]
+          : [...next.teamMelds[teamId]].sort((a, b) => {
+              const aInc = a.cards.length < 7 ? 0 : 1;
+              const bInc = b.cards.length < 7 ? 0 : 1;
+              if (aInc !== bInc) return aInc - bInc;
+              if (aInc === 0) {
+                const aIsImpure = a.cards.some(isWildCard);
+                const bIsImpure = b.cards.some(isWildCard);
+                // Expert strictly prioritizes incomplete Pure melds first whenever Pure < 3
+                if (needPure && aIsImpure !== bIsImpure) {
+                  if (botSkill === 'expert' || !needImpure) {
+                    return aIsImpure ? 1 : -1;
+                  }
+                }
+                const aWanted = (aIsImpure && needImpure) || (!aIsImpure && needPure) ? 0 : 1;
+                const bWanted = (bIsImpure && needImpure) || (!bIsImpure && needPure) ? 0 : 1;
+                if (aWanted !== bWanted) return aWanted - bWanted;
+              }
+              return b.cards.length - a.cards.length;
+            });
+
+      for (const meld of sortedMeldsForExt) {
+        const matching = activeCards().filter((c) => !isWildCard(c) && c.rank === meld.rank);
+        // Expert saves 3+ naturals from already-completed Canastas (7+ cards) to launch a brand-new
+        // +500 Pure Canasta instead of adding mere card points to a finished Canasta.
+        // Intermediate saves them from completed Canastas while Pure < 3.
+        // Beginner dumps them onto completed Canastas without saving for Pure.
+        const preserveForNewPure =
+          botSkill === 'expert'
+            ? meld.cards.length >= 7 && teamCounts.pure < 5
+            : botSkill === 'intermediate'
+              ? meld.cards.length >= 7 && teamCounts.pure < 3
+              : false;
+        if (matching.length >= 3 && preserveForNewPure) continue;
+        let addedForMeld = 0;
+        for (const card of matching) {
+          const cur = activeCards();
+          if (p.inFoot && cur.length - 1 < footReserve()) break;
+          if (!p.inFoot && cur.length === 0) break;
+          const remainingAfter = cur.filter((c) => c.id !== card.id);
+          if (shouldKeepMeldableCardForNextTurn(remainingAfter)) break;
+          meld.cards.push(card);
+          setActiveCards(remainingAfter);
+          addedForMeld += 1;
+          checkFootTransition();
+        }
+        if (addedForMeld > 0) {
+          meldDetailsEn.push(`+${addedForMeld} ${meld.rank}s`);
+          meldDetailsFr.push(`+${addedForMeld} ${meld.rank}`);
+        }
+      }
+
+      // 2. Create new natural melds (3+ of same rank)
+      const byRank = new Map<Rank, Card[]>();
+      for (const c of activeCards()) {
+        if (isThreeCard(c) || isWildCard(c)) continue;
+        const arr = byRank.get(c.rank) || [];
+        arr.push(c);
+        byRank.set(c.rank, arr);
+      }
+
+      for (const [rank, cards] of byRank.entries()) {
+        if (cards.length >= 3) {
+          const minLeft = footReserve();
+          const maxCanPlay = activeCards().length - minLeft;
+          const toPlay = cards.slice(0, Math.min(cards.length, maxCanPlay));
+          if (toPlay.length >= 3) {
+            const usedIds = new Set(toPlay.map((c) => c.id));
+            const remainingAfter = activeCards().filter((c) => !usedIds.has(c.id));
+            if (shouldKeepMeldableCardForNextTurn(remainingAfter)) continue;
+            next.teamMelds[teamId].push({
+              id: `meld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              rank,
+              cards: toPlay,
+            });
+            setActiveCards(remainingAfter);
+            meldDetailsEn.push(`${toPlay.length}×${rank}`);
+            meldDetailsFr.push(`${toPlay.length}×${rank}`);
+            checkFootTransition();
+          }
+        }
+      }
+
+      // Helper: Add wilds to incomplete melds that ALREADY started Impure (wCount > 0 && length < 7)
+      // When onlyFinishingCanasta is true, only spends a wild if it completes a 6->7 card Canasta immediately (+300)!
+      const extendExistingImpureWithWilds = (onlyFinishingCanasta = false) => {
+        const impureTargets =
+          botSkill === 'expert'
+            ? [...next.teamMelds[teamId]].sort((a, b) => b.cards.length - a.cards.length)
+            : next.teamMelds[teamId];
+
+        for (const meld of impureTargets) {
+          if (onlyFinishingCanasta && meld.cards.length !== 6) continue;
+          // Beginners are cautious with extra wilds on existing melds unless holding 2+ wilds
+          if (botSkill === 'beginner' && activeCards().filter(isWildCard).length < 2) continue;
+          const wCount = meld.cards.filter(isWildCard).length;
+          const nCount = meld.cards.filter((c) => !isWildCard(c)).length;
+          if (wCount > 0 && meld.cards.length < 7 && wCount < 3 && wCount + 1 < nCount) {
+            const wild = activeCards().find(isWildCard);
+            if (wild) {
+              const currentLen = activeCards().length;
+              if (currentLen - 1 >= footReserve()) {
+                const remainingAfter = activeCards().filter((c) => c.id !== wild.id);
+                if (shouldKeepMeldableCardForNextTurn(remainingAfter)) continue;
+                meld.cards.push(wild);
+                setActiveCards(remainingAfter);
+                const wTag = wild.rank === 'JOKER' ? 'J' : '2';
+                meldDetailsEn.push(`+${wTag} on ${meld.rank}s`);
+                meldDetailsFr.push(`+${wTag} sur ${meld.rank}`);
+                checkFootTransition();
+              }
+            }
+          }
+        }
+      };
+
+      // Expert snipes immediate 6->7 Impure Canasta completions (+300) first without over-spending wilds on young melds
+      if (botSkill === 'expert') {
+        extendExistingImpureWithWilds(true);
+      }
+
+      // 3. Start an impure meld (2 naturals + 1 wild)
+      //    Expert: unlocks maximum table ranks (highest-value pairs first) so both teammates dump naturals fast,
+      //            reach Foot early, and score both Pure (+500) and Impure (+300) Canastas; only pauses extra
+      //            Impure melds in Foot if already at 5+ Impure while still needing Pure.
+      //    Intermediate: builds Impure melds up to 4 (or in Hand to reach Foot).
+      //    Beginner: builds at most 1 new Impure meld per turn when <3 Impure or holding 2+ wilds.
+      const countsAfterNaturals = getTeamCanastaCounts(next.teamMelds[teamId]);
+      const wildsInHandCount = activeCards().filter(isWildCard).length;
+      const shouldCreateImpure =
+        botSkill === 'expert'
+          ? !p.inFoot || countsAfterNaturals.impure < 5 || countsAfterNaturals.pure >= 3 || wildsInHandCount >= 2
+          : botSkill === 'intermediate'
+            ? countsAfterNaturals.impure < 4 || !p.inFoot
+            : countsAfterNaturals.impure < 3 || wildsInHandCount >= 2;
+
+      if (shouldCreateImpure) {
+        const currentByRank = new Map<Rank, Card[]>();
+        for (const c of activeCards()) {
+          if (isThreeCard(c) || isWildCard(c)) continue;
+          const arr = currentByRank.get(c.rank) || [];
+          arr.push(c);
+          currentByRank.set(c.rank, arr);
+        }
+        // Expert chooses highest-point pairs first (Aces/Kings/Queens -> more points!)
+        const pairEntries = Array.from(currentByRank.entries());
+        if (botSkill === 'expert') {
+          pairEntries.sort((a, b) => getCardPoints(b[1][0]) - getCardPoints(a[1][0]));
+        }
+        let createdImpureThisTurn = 0;
+        for (const [rank, cards] of pairEntries) {
+          if (botSkill === 'beginner' && createdImpureThisTurn >= 1) break;
+          if (cards.length === 2 && !next.teamMelds[teamId].some((m) => m.rank === rank && m.cards.length < 7)) {
+            const wild = activeCards().find(isWildCard);
+            if (wild) {
+              const currentLen = activeCards().length;
+              if (currentLen - 3 >= footReserve()) {
+                const usedIds = new Set([cards[0].id, cards[1].id, wild.id]);
+                const remainingAfter = activeCards().filter((c) => !usedIds.has(c.id));
+                if (shouldKeepMeldableCardForNextTurn(remainingAfter)) continue;
+                next.teamMelds[teamId].push({
+                  id: `meld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  rank,
+                  cards: [cards[0], cards[1], wild],
+                });
+                setActiveCards(remainingAfter);
+                meldDetailsEn.push(`2×${rank}+${wild.rank === 'JOKER' ? 'J' : '2'}`);
+                meldDetailsFr.push(`2×${rank}+${wild.rank === 'JOKER' ? 'J' : '2'}`);
+                createdImpureThisTurn += 1;
+                checkFootTransition();
+              }
+            }
+          }
+        }
+      }
+
+      // 4. Add remaining wilds to incomplete Impure melds closest to completion
+      extendExistingImpureWithWilds(false);
+    };
+
+    if (!finishedByPlan) {
+      runBotMeldPass();
+
+      // Re-check if bot can now finish to 0 cards (e.g., just completed 3rd Pure/Impure or just picked up Foot!)
+      if (p.inFoot && p.foot.length > 0) {
+        finishedByPlan = tryExecuteFullGoOutPlan();
+      }
+
+      if (!finishedByPlan && pickedUpFootMidTurn && p.inFoot && p.foot.length > 0) {
+        runBotMeldPass();
+        finishedByPlan = tryExecuteFullGoOutPlan();
+        const pr = getPronouns(resolvePlayerGender(p));
+        meldDetailsEn.push(`picked up ${pr.pos} Foot & kept playing`);
+        meldDetailsFr.push('a pris son Pied et continué');
+      }
+    }
+
+    if (meldDetailsEn.length > 0) {
+      actionSummaryEn += ` · ${meldDetailsEn.join(', ')}`;
+      actionSummaryFr += ` · ${meldDetailsFr.join(', ')}`;
+    }
+  }
+
+  // Record opening, Pure/Impure Canastas, and notable melds in actionLog
+  if (!wasPlayerOpenedBefore && hasPlayerOpened(next, p)) {
+    appendTableAction(next, {
+      type: 'open',
+      playerName: p.name,
+      teamId,
+      textEn: `${p.name} opened (${meldDetailsEn[0] ?? 'melds'})!`,
+      textFr: `${p.name} a ouvert (${meldDetailsFr[0] ?? 'jeux'}) !`,
+    });
+  }
+  const afterCounts = getTeamCanastaCounts(next.teamMelds[teamId]);
+  if (afterCounts.pure > beforePure) {
+    const diff = afterCounts.pure - beforePure;
+    appendTableAction(next, {
+      type: 'pure',
+      playerName: p.name,
+      teamId,
+      textEn: `${p.name} completed ${diff > 1 ? `${diff} Pure Canastas` : 'a Pure Canasta (+500)'}!`,
+      textFr: `${p.name} a complété ${diff > 1 ? `${diff} Canastas Pures` : 'une Canasta Pure (+500)'} !`,
+    });
+  }
+  if (afterCounts.impure > beforeImpure) {
+    const diff = afterCounts.impure - beforeImpure;
+    appendTableAction(next, {
+      type: 'impure',
+      playerName: p.name,
+      teamId,
+      textEn: `${p.name} completed ${diff > 1 ? `${diff} Impure Canastas` : 'an Impure Canasta (+300)'}!`,
+      textFr: `${p.name} a complété ${diff > 1 ? `${diff} Canastas Impures` : 'une Canasta Impure (+300)'} !`,
+    });
+  }
+
+  // Check if bot legally emptied Foot to 0 cards by melding (and teammate approved)
+  if (p.inFoot && p.foot.length === 0 && allowGoOut && canTeamGoOut(next.teamMelds[teamId])) {
+    return finalizeRound(
+      next,
+      p,
+      `${p.name} finished Round ${next.roundNumber} by melding all remaining Foot cards (${actionSummaryEn}) — 0 cards left!`,
+      `${p.name} a terminé la manche ${next.roundNumber} en étalant ses dernières cartes du Pied (${actionSummaryFr}) — 0 carte !`
+    );
+  }
+
+  // 3. SMART DISCARD PHASE
+  // Batch 3 Rule: A player can NEVER discard their last card in Foot to end the round, nor end with a card in hand!
+  const cardsToChoose = activeCards();
+  if (cardsToChoose.length > 0 && !(p.inFoot && cardsToChoose.length === 1)) {
+    const teamRanksOnTable = new Set(next.teamMelds[teamId].map((m) => m.rank));
+    const oppIncompleteMelds = next.teamMelds[oppTeamId].filter((m) => m.cards.length < 7);
+    const oppNearCompleteRanks = new Set(
+      oppIncompleteMelds.filter((m) => m.cards.length >= 4).map((m) => m.rank)
+    );
+    const oppIncompleteRanks = new Set(oppIncompleteMelds.map((m) => m.rank));
+    const readyToEnd = p.inFoot && canTeamGoOut(next.teamMelds[teamId]);
+    const hasOpenImpureSlot = next.teamMelds[teamId].some((m) => {
+      const w = m.cards.filter(isWildCard).length;
+      const n = m.cards.filter((c) => !isWildCard(c)).length;
+      return w > 0 && m.cards.length < 7 && w < 3 && w + 1 < n;
+    });
+    const hasNaturalPair = cardsToChoose.some(
+      (c) =>
+        !isThreeCard(c) &&
+        !isWildCard(c) &&
+        cardsToChoose.filter((x) => x.rank === c.rank).length >= 2
+    );
+
+    const sortedDiscardCandidates = [...cardsToChoose].sort((a, b) => {
+      const scoreDiscard = (c: Card) => {
+        // 3s are ALWAYS dead weight (-100 penalty) -> discard immediately!
+        if (c.rank === '3') return -1000;
+
+        if (isWildCard(c)) {
+          // If in Foot trying to finish and wild has NO open impure meld AND NO natural pair -> shed it so we can finish!
+          if (readyToEnd && !hasOpenImpureSlot && !hasNaturalPair) {
+            return -220 + getCardPoints(c);
+          }
+          return 250 + getCardPoints(c);
+        }
+
+        const countSame = cardsToChoose.filter((x) => x.rank === c.rank).length;
+        const onOurTable = teamRanksOnTable.has(c.rank);
+        const botOpened = hasPlayerOpened(next, p);
+        // Defensive awareness scales by bot intelligence tier:
+        // Expert avoids feeding opponents' 4-6 card melds heavily; Intermediate avoids moderately; Beginner ignores opponent table.
+        const helpsOpponent =
+          botSkill === 'expert'
+            ? oppNearCompleteRanks.has(c.rank)
+              ? 65
+              : oppIncompleteRanks.has(c.rank)
+                ? 24
+                : 0
+            : botSkill === 'intermediate'
+              ? oppNearCompleteRanks.has(c.rank)
+                ? 30
+                : 0
+              : 0;
+
+        if (readyToEnd) {
+          // When trying to go out in Foot, KEEP cards that match our existing melds and discard dead singletons first!
+          if (onOurTable) return 140 + getCardPoints(c);
+          if (countSame === 1) return -180 + getCardPoints(c) + helpsOpponent;
+          return -40 + countSame * 25 + getCardPoints(c) + helpsOpponent;
+        }
+
+        // While this player has NOT opened yet, prioritize holding pairs/triples (to build 1 Pure + 1 Impure) over singletons on teammate's melds
+        if (!botOpened) {
+          return countSame * 40 + getCardPoints(c) * 1.4 + (onOurTable ? 8 : 0) + helpsOpponent;
+        }
+
+        if (botSkill === 'beginner') {
+          // Beginner doesn't read opponent melds and values pairs less consistently
+          return (onOurTable ? 18 : 0) + countSame * 10 + getCardPoints(c);
+        }
+
+        // Protect cards matching incomplete Pure melds and natural pairs while still building 3 Pure Canastas
+        const currentCounts = getTeamCanastaCounts(next.teamMelds[teamId]);
+        const stillNeedsPure = currentCounts.pure < 3;
+        const onIncompletePure = next.teamMelds[teamId].some(
+          (m) => m.rank === c.rank && m.cards.length < 7 && !m.cards.some(isWildCard)
+        );
+        const onIncompleteAny = next.teamMelds[teamId].some(
+          (m) => m.rank === c.rank && m.cards.length < 7
+        );
+        const tableKeepBonus = onIncompletePure && stillNeedsPure
+          ? botSkill === 'expert'
+            ? 65
+            : 45
+          : onIncompleteAny
+            ? 38
+            : onOurTable
+              ? 16
+              : 0;
+        const pairWeight = stillNeedsPure
+          ? botSkill === 'expert'
+            ? 36
+            : 26
+          : 22;
+
+        return tableKeepBonus + countSame * pairWeight + getCardPoints(c) + helpsOpponent;
+      };
+      return scoreDiscard(a) - scoreDiscard(b);
+    });
+
+    // Beginner occasionally picks the 2nd-best non-3 discard candidate for more human casual variety
+    const discardCard =
+      botSkill === 'beginner' &&
+      sortedDiscardCandidates.length >= 2 &&
+      sortedDiscardCandidates[0].rank !== '3' &&
+      !isWildCard(sortedDiscardCandidates[1]) &&
+      Math.random() < 0.3
+        ? sortedDiscardCandidates[1]
+        : sortedDiscardCandidates[0];
+    setActiveCards(cardsToChoose.filter((c) => c.id !== discardCard.id));
+    next.discardPile.push(discardCard);
+    next.lastDiscardedBy = p.name;
+    next.pileBlocked = isThreeCard(discardCard);
+
+    const cardLabel = formatCardShort(discardCard);
+    actionSummaryEn += ` · discarded ${cardLabel}`;
+    actionSummaryFr += ` · défaussé ${cardLabel}`;
+
+    // Hand -> Foot transition after discarding last Hand card (picks up Foot, plays next turn)
+    if (!p.inFoot && p.hand.length === 0) {
+      p.inFoot = true;
+      const pr = getPronouns(resolvePlayerGender(p));
+      actionSummaryEn += ` (picked up ${pr.pos} Foot for next turn)`;
+      actionSummaryFr += ` (ramasse son Pied au prochain tour)`;
+    }
+  } else if (p.inFoot && cardsToChoose.length === 1) {
+    const pr = getPronouns(resolvePlayerGender(p));
+    actionSummaryEn += ` · kept ${pr.pos} last card`;
+    actionSummaryFr += ` · garde sa dernière carte`;
+  }
+
+  if (!wasInFootBefore && p.inFoot) {
+    const pr = getPronouns(resolvePlayerGender(p));
+    appendTableAction(next, {
+      type: 'foot',
+      playerName: p.name,
+      teamId,
+      textEn: `${p.name} picked up ${pr.pos} 11-card Foot!`,
+      textFr: `${p.name} a ramassé son Pied de 11 cartes !`,
+    });
+  }
+
+  // Advance turn
+  next.currentPlayerIndex = (next.currentPlayerIndex + 1) % 4;
+  next.turnPhase = 'DRAW';
+  next.lastActionText = actionSummaryEn;
+  next.lastActionTextFr = actionSummaryFr;
+
+  // Safety check: if all personal decks AND discard are exhausted, end round cleanly
+  if (totalPersonalDeckCount(next) === 0 && next.discardPile.length <= 1) {
+    return finalizeRound(
+      next,
+      null,
+      `Round ${next.roundNumber} ended because all personal decks were exhausted (${actionSummaryEn}).`,
+      `Manche ${next.roundNumber} terminée : tous les paquets personnels sont épuisés (${actionSummaryFr}).`
+    );
+  }
+
+  return next;
+}
+
+function findBestBotOpeningMelds(
+  cards: Card[],
+  threshold: number,
+  existingPureCount = 0
+): { rank: Rank; cards: Card[] }[] {
+  const byRank = new Map<Rank, Card[]>();
+  const wilds: Card[] = [];
+  for (const c of cards) {
+    if (isThreeCard(c)) continue;
+    if (isWildCard(c)) wilds.push(c);
+    else {
+      const arr = byRank.get(c.rank) || [];
+      arr.push(c);
+      byRank.set(c.rank, arr);
+    }
+  }
+
+  // Sort wilds descending by points (50-pt Jokers first, then 20-pt 2s) to reach high opening thresholds cleanly
+  const remainingWilds = [...wilds].sort((a, b) => getCardPoints(b) - getCardPoints(a));
+
+  const pureCandidates: { rank: Rank; cards: Card[]; pts: number; isPure: boolean }[] = [];
+  const impureCandidates: { rank: Rank; cards: Card[]; pts: number; isPure: boolean }[] = [];
+  const pairs: [Rank, Card[]][] = [];
+
+  for (const [rank, naturals] of byRank.entries()) {
+    if (naturals.length >= 3) {
+      const pts = naturals.reduce((s, c) => s + getCardPoints(c), 0);
+      pureCandidates.push({ rank, cards: [...naturals], pts, isPure: true });
+    } else if (naturals.length === 2) {
+      pairs.push([rank, naturals]);
+    }
+  }
+
+  // Must have at least 1 Pure meld (either from hand or mandatory pile pickup) AND at least 1 wild for an Impure meld
+  if (pureCandidates.length + existingPureCount < 1 || remainingWilds.length === 0) {
+    return [];
+  }
+
+  // Upgrade natural pairs with 1 wild to form Impure melds (highest rank value first)
+  pairs.sort((a, b) => getCardPoints(b[1][0]) - getCardPoints(a[1][0]));
+  for (const [rank, naturals] of pairs) {
+    if (remainingWilds.length === 0) break;
+    const w = remainingWilds.shift()!;
+    const group = [...naturals, w];
+    impureCandidates.push({
+      rank,
+      cards: group,
+      pts: group.reduce((s, c) => s + getCardPoints(c), 0),
+      isPure: false,
+    });
+  }
+
+  // If no pairs existed, convert a spare 3+ natural group into an Impure meld while keeping at least 1 Pure meld
+  if (impureCandidates.length === 0 && pureCandidates.length + existingPureCount >= 2 && remainingWilds.length > 0) {
+    pureCandidates.sort((a, b) => b.cards.length - a.cards.length || b.pts - a.pts);
+    const target = pureCandidates[0];
+    const w = remainingWilds.shift()!;
+    target.cards.push(w);
+    target.pts += getCardPoints(w);
+    target.isPure = false;
+    impureCandidates.push(pureCandidates.shift()!);
+  }
+
+  if (pureCandidates.length + existingPureCount < 1 || impureCandidates.length < 1) {
+    return [];
+  }
+
+  // Distribute remaining wilds onto Impure melds first (up to max 3 wilds and wilds < naturals)
+  for (const m of impureCandidates) {
+    while (remainingWilds.length > 0) {
+      const nCount = m.cards.filter((c) => !isWildCard(c)).length;
+      const wCount = m.cards.filter(isWildCard).length;
+      if (wCount < 3 && wCount + 1 < nCount) {
+        const w = remainingWilds.shift()!;
+        m.cards.push(w);
+        m.pts += getCardPoints(w);
+      } else {
+        break;
+      }
+    }
+  }
+
+  // If still holding extra wilds and we have spare Pure melds beyond the required 1 Pure, upgrade spare Pure melds
+  while (remainingWilds.length > 0 && pureCandidates.length + existingPureCount > 1) {
+    pureCandidates.sort((a, b) => b.cards.length - a.cards.length);
+    const spare = pureCandidates.shift()!;
+    const w = remainingWilds.shift()!;
+    spare.cards.push(w);
+    spare.pts += getCardPoints(w);
+    spare.isPure = false;
+    while (remainingWilds.length > 0) {
+      const nCount = spare.cards.filter((c) => !isWildCard(c)).length;
+      const wCount = spare.cards.filter(isWildCard).length;
+      if (wCount < 3 && wCount + 1 < nCount) {
+        const extraW = remainingWilds.shift()!;
+        spare.cards.push(extraW);
+        spare.pts += getCardPoints(extraW);
+      } else {
+        break;
+      }
+    }
+    impureCandidates.push(spare);
+  }
+
+  pureCandidates.sort((a, b) => b.pts - a.pts);
+  impureCandidates.sort((a, b) => b.pts - a.pts);
+
+  const chosen: { rank: Rank; cards: Card[] }[] = [];
+  let sum = 0;
+
+  // Always include at least 1 Pure (if not already provided) and 1 Impure meld
+  if (existingPureCount === 0) {
+    const firstPure = pureCandidates.shift()!;
+    chosen.push({ rank: firstPure.rank, cards: firstPure.cards });
+    sum += firstPure.pts;
+  }
+  const firstImpure = impureCandidates.shift()!;
+  chosen.push({ rank: firstImpure.rank, cards: firstImpure.cards });
+  sum += firstImpure.pts;
+
+  const extras = [...pureCandidates, ...impureCandidates].sort((a, b) => b.pts - a.pts);
+  for (const m of extras) {
+    if (sum >= threshold) break;
+    chosen.push({ rank: m.rank, cards: m.cards });
+    sum += m.pts;
+  }
+
+  return sum >= threshold ? chosen : [];
+}
+
+export function finalizeRound(
+  state: GameState,
+  wentOutPlayer: Player | null,
+  actionEn: string,
+  actionFr: string
+): GameState {
+  const next = structuredClone(state) as GameState;
+  const wentOutTeamId = wentOutPlayer?.teamId ?? null;
+
+  const t1Breakdown = computeTeamRoundBreakdown(
+    'team1',
+    next.players,
+    next.teamMelds.team1,
+    wentOutTeamId === 'team1',
+    next.teamScores.team1
+  );
+  const t2Breakdown = computeTeamRoundBreakdown(
+    'team2',
+    next.players,
+    next.teamMelds.team2,
+    wentOutTeamId === 'team2',
+    next.teamScores.team2
+  );
+
+  const winnerTeamId: TeamId =
+    wentOutTeamId ?? (t1Breakdown.roundTotal >= t2Breakdown.roundTotal ? 'team1' : 'team2');
+
+  next.teamScores.team1 = t1Breakdown.cumulativeTotal;
+  next.teamScores.team2 = t2Breakdown.cumulativeTotal;
+
+  const leftoverPlayers: PlayerLeftoverInfo[] = next.players.map((pl) => {
+    const sortedHand = sortCards(pl.hand, 'asc');
+    const sortedFoot = sortCards(pl.foot, 'asc');
+    const penaltyPoints =
+      sortedHand.reduce((s, c) => s + getUnmeldedCardPenalty(c), 0) +
+      sortedFoot.reduce((s, c) => s + getUnmeldedCardPenalty(c), 0);
+    return {
+      playerId: pl.id,
+      playerName: pl.name,
+      gender: resolvePlayerGender(pl),
+      teamId: pl.teamId,
+      hand: sortedHand,
+      foot: sortedFoot,
+      penaltyPoints,
+    };
+  });
+
+  const record: RoundRecord = {
+    roundNumber: next.roundNumber,
+    winnerTeamId,
+    wentOutPlayerName: wentOutPlayer ? wentOutPlayer.name : '—',
+    wentOutTeamId,
+    finishReason: wentOutPlayer ? 'went_out' : 'decks_exhausted',
+    finishSummaryEn: actionEn,
+    finishSummaryFr: actionFr,
+    team1: t1Breakdown,
+    team2: t2Breakdown,
+    leftoverPlayers,
+  };
+  next.roundHistory.push(record);
+  next.lastActionText = actionEn;
+  next.lastActionTextFr = actionFr;
+
+  const reachedTarget =
+    next.teamScores.team1 >= next.targetScore || next.teamScores.team2 >= next.targetScore;
+  // Rare real-world Canasta case: if Round 4 finishes and NEITHER team reached 10,000 pts,
+  // unlock a deciding 5th round so a team can finish the match properly.
+  if (!reachedTarget && next.roundNumber === 4) {
+    next.maxRounds = Math.max(next.maxRounds, 5);
+  }
+  const finishedAllRounds = next.roundNumber >= next.maxRounds;
+
+  if (reachedTarget || finishedAllRounds) {
+    next.status = 'GAME_OVER';
+  } else {
+    next.status = 'ROUND_SUMMARY';
+  }
+  return next;
+}
+
+/**
+ * Computes a deterministic, rule-accurate strategic hint for the active human player.
+ * Considers opening thresholds, Pure (+500) / Impure (+300) Canasta completions,
+ * Hand-to-Foot pickups, teammate/opponent status for finishing the round, and safe discards.
+ */
+export function computeStrategicHint(state: GameState, playerIdx = 0): PlayerHint {
+  const player = state.players[playerIdx];
+  const teamId = player.teamId;
+  const oppTeamId: TeamId = teamId === 'team1' ? 'team2' : 'team1';
+  const active = getActivePile(player);
+  const teamMelds = state.teamMelds[teamId];
+  const oppMelds = state.teamMelds[oppTeamId];
+  const ownCounts = getTeamCanastaCounts(teamMelds);
+  const oppCounts = getTeamCanastaCounts(oppMelds);
+  const oppUnpickedFeet = state.players.filter((pl) => pl.teamId === oppTeamId && !pl.inFoot).length;
+
+  if (state.turnPhase === 'DRAW') {
+    return {
+      category: 'draw',
+      titleEn: 'Draw 2 Cards First',
+      titleFr: 'Pigez 2 cartes d’abord',
+      detailEn: 'Tap "Draw 2 Cards" from your personal deck to start your turn, then check for melds.',
+      detailFr: 'Touchez « Piger 2 cartes » de votre paquet personnel pour commencer votre tour.',
+      cardIds: [],
+    };
+  }
+
+  // Helper to suggest the best single discard
+  const buildBestDiscardHint = (prefixEn?: string, prefixFr?: string): PlayerHint => {
+    const teamRanks = new Set(teamMelds.map((m) => m.rank));
+    const oppIncompleteRanks = new Set(oppMelds.filter((m) => m.cards.length < 7).map((m) => m.rank));
+    const readyToEnd = player.inFoot && canTeamGoOut(teamMelds);
+    const hasOpenImpureSlot = teamMelds.some((m) => {
+      const w = m.cards.filter(isWildCard).length;
+      const n = m.cards.filter((c) => !isWildCard(c)).length;
+      return w > 0 && m.cards.length < 7 && w < 3 && w + 1 < n;
+    });
+    const hasPair = active.some(
+      (c) => !isThreeCard(c) && !isWildCard(c) && active.filter((x) => x.rank === c.rank).length >= 2
+    );
+
+    if (player.inFoot && active.length === 1) {
+      return {
+        category: 'discard',
+        titleEn: 'Keep Last Foot Card & End Turn',
+        titleFr: 'Gardez votre dernière carte et finissez le tour',
+        detailEn: `You cannot discard your last Foot card (${formatCardShort(active[0])}). Keep it until next turn so you can meld out to 0 cards.`,
+        detailFr: `Vous ne pouvez pas défausser votre dernière carte (${formatCardShort(active[0])}). Gardez-la jusqu'au prochain tour.`,
+        cardIds: [],
+      };
+    }
+
+    const sorted = [...active].sort((a, b) => {
+      const score = (c: Card) => {
+        if (c.rank === '3') return -1000;
+        if (isWildCard(c)) {
+          if (readyToEnd && !hasOpenImpureSlot && !hasPair) return -220 + getCardPoints(c);
+          return 250 + getCardPoints(c);
+        }
+        const same = active.filter((x) => x.rank === c.rank).length;
+        const onTable = teamRanks.has(c.rank);
+        const helpsOpp = oppIncompleteRanks.has(c.rank) ? 12 : 0;
+        if (readyToEnd) {
+          if (onTable) return 140 + getCardPoints(c);
+          if (same === 1) return -180 + getCardPoints(c) + helpsOpp;
+          return -40 + same * 25 + getCardPoints(c) + helpsOpp;
+        }
+        return (onTable ? 35 : 0) + same * 22 + getCardPoints(c) + helpsOpp;
+      };
+      return score(a) - score(b);
+    });
+
+    const best = sorted[0];
+    if (!best) {
+      return {
+        category: 'discard',
+        titleEn: 'End Turn',
+        titleFr: 'Fin du tour',
+        detailEn: 'No playable cards left.',
+        detailFr: 'Aucune carte jouable.',
+        cardIds: [],
+      };
+    }
+
+    const label = formatCardShort(best);
+    if (best.rank === '3') {
+      return {
+        category: 'discard',
+        titleEn: `Discard ${label} (-100 penalty card)`,
+        titleFr: `Défaussez ${label} (carte de -100 pts)`,
+        detailEn: `${prefixEn ? `${prefixEn} ` : ''}Always discard 3s early — keeping a 3 costs -100 pts at round end and can never be melded.`,
+        detailFr: `${prefixFr ? `${prefixFr} ` : ''}Défaussez toujours vos 3 rapidement : ils coûtent -100 pts en fin de manche et ne s'étalent jamais.`,
+        cardIds: [best.id],
+      };
+    }
+
+    return {
+      category: 'discard',
+      titleEn: `Best Discard: ${label}`,
+      titleFr: `Meilleure défausse : ${label}`,
+      detailEn: `${prefixEn ? `${prefixEn} ` : ''}Discard ${label} (${getCardPoints(best)} pts) — it keeps your pairs, wilds, and table-matching ranks intact.`,
+      detailFr: `${prefixFr ? `${prefixFr} ` : ''}Défaussez ${label} (${getCardPoints(best)} pts) — cela préserve vos paires, vos wilds et vos rangs utiles.`,
+      cardIds: [best.id],
+    };
+  };
+
+  // 1. THIS PLAYER NOT OPENED YET -> check if individual opening is possible!
+  if (!hasPlayerOpened(state, player)) {
+    const threshold = getOpeningThreshold(state.teamScores[teamId]);
+    const teammateAlreadyOpened = state.teamOpened[teamId];
+    const openPlan = findBestBotOpeningMelds(active, threshold);
+    if (openPlan.length > 0) {
+      const cards = openPlan.flatMap((m) => m.cards);
+      const pts = cards.reduce((s, c) => s + getCardPoints(c), 0);
+      const summary = openPlan.map((m) => `${m.cards.length}×${m.rank}`).join(' + ');
+      return {
+        category: 'open',
+        titleEn: `Open Now for ${pts} pts!`,
+        titleFr: `Descendez maintenant (${pts} pts) !`,
+        detailEn: `You meet the ${threshold}-pt threshold with 1 Pure + 1 Impure: play ${summary} to open${teammateAlreadyOpened ? ' and join your teammate on the table' : ' for your team'}.`,
+        detailFr: `Vous atteignez le seuil de ${threshold} pts (1 Pur + 1 Impur) : étalez ${summary} pour ouvrir${teammateAlreadyOpened ? ' et rejoindre votre partenaire' : ''}.`,
+        cardIds: cards.map((c) => c.id),
+        pointsGain: pts,
+      };
+    }
+
+    // Explain what's missing to open and give best discard
+    const hasWild = active.some(isWildCard);
+    const rankCounts = new Map<Rank, number>();
+    for (const c of active) {
+      if (!isThreeCard(c) && !isWildCard(c)) {
+        rankCounts.set(c.rank, (rankCounts.get(c.rank) || 0) + 1);
+      }
+    }
+    const hasNaturalTriple = Array.from(rankCounts.values()).some((n) => n >= 3);
+    const teammatePrefixEn = teammateAlreadyOpened
+      ? 'You must still open individually even though your teammate opened. '
+      : '';
+    const teammatePrefixFr = teammateAlreadyOpened
+      ? 'Vous devez quand même ouvrir personnellement même si votre partenaire a ouvert. '
+      : '';
+    const missEn = `${teammatePrefixEn}${
+      !hasNaturalTriple
+        ? `Hold sets toward a 3+ natural Pure meld (opening needs ${threshold} pts + 1 Pure + 1 Impure).`
+        : !hasWild
+          ? `Keep a wild (2 or Joker) for your required Impure opening meld (${threshold} pts).`
+          : `Not enough points yet for the ${threshold}-pt opening threshold.`
+    }`;
+    const missFr = `${teammatePrefixFr}${
+      !hasNaturalTriple
+        ? `Gardez vos paires pour un étalement Pur de 3+ naturelles (seuil ${threshold} pts + 1 Pur + 1 Impur).`
+        : !hasWild
+          ? `Attendez un wild (2 ou Joker) pour votre jeu Impur d'ouverture (${threshold} pts).`
+          : `Pas encore assez de points pour le seuil de ${threshold} pts.`
+    }`;
+
+    return buildBestDiscardHint(missEn, missFr);
+  }
+
+  // 2. PLAYER IS OPENED -> Check Priority A: Can finish the round RIGHT NOW (Go Out to 0 cards in Foot)!
+  if (player.inFoot) {
+    const goOutPlan = planCompleteFootEmpty(active, teamMelds);
+    if (goOutPlan) {
+      const oppUnopened = state.players.filter(
+        (pl) => pl.teamId === oppTeamId && !hasPlayerOpened(state, pl)
+      );
+      const oppAdviceEn =
+        oppUnopened.length > 0
+          ? `${oppUnopened.map((pl) => pl.name).join(' & ')} still ${oppUnopened.length > 1 ? "haven't" : "hasn't"} opened — finish ASAP for a massive Hand + Foot penalty!`
+          : oppUnpickedFeet > 0
+            ? `Opponents still have ${oppUnpickedFeet} unpicked Foot — finishing now deals a huge penalty!`
+            : oppCounts.pure < 3 || oppCounts.impure < 3
+              ? `Opponents only have ${oppCounts.pure} Pure & ${oppCounts.impure} Impure — lock in the win now!`
+              : 'Ask your partner Yes/No, then meld all remaining cards to finish with 0 cards left!';
+      const oppAdviceFr =
+        oppUnopened.length > 0
+          ? `${oppUnopened.map((pl) => pl.name).join(' et ')} ${oppUnopened.length > 1 ? "n'ont" : "n'a"} toujours pas ouvert — terminez vite pour une énorme pénalité Main + Pied !`
+          : oppUnpickedFeet > 0
+            ? `Les adversaires ont encore ${oppUnpickedFeet} Pied non ramassé — terminez maintenant pour les pénaliser !`
+            : oppCounts.pure < 3 || oppCounts.impure < 3
+              ? `Les adversaires n'ont que ${oppCounts.pure} Pure et ${oppCounts.impure} Impure — profitez-en !`
+              : 'Demandez Oui/Non à votre partenaire puis étalez vos dernières cartes (0 restante) !';
+
+      if (goOutPlan.extensions.length > 0) {
+        const firstExt = goOutPlan.extensions[0];
+        return {
+          category: 'go_out',
+          titleEn: 'You Can Finish the Round Now!',
+          titleFr: 'Vous pouvez terminer la manche !',
+          detailEn: `${oppAdviceEn} Step 1: add ${firstExt.cards.map(formatCardShort).join(', ')} to your ${firstExt.rank}s meld.`,
+          detailFr: `${oppAdviceFr} Étape 1 : ajoutez ${firstExt.cards.map(formatCardShort).join(', ')} à vos ${firstExt.rank}.`,
+          cardIds: firstExt.cards.map((c) => c.id),
+          targetMeldId: firstExt.meldId,
+        };
+      }
+      if (goOutPlan.newMelds.length > 0) {
+        const allNewCards = goOutPlan.newMelds.flatMap((m) => m.cards);
+        return {
+          category: 'go_out',
+          titleEn: 'You Can Finish the Round Now!',
+          titleFr: 'Vous pouvez terminer la manche !',
+          detailEn: `${oppAdviceEn} Meld ${goOutPlan.newMelds.map((m) => `${m.cards.length}×${m.rank}`).join(' + ')} to empty your Foot!`,
+          detailFr: `${oppAdviceFr} Étalez ${goOutPlan.newMelds.map((m) => `${m.cards.length}×${m.rank}`).join(' + ')} pour vider votre Pied !`,
+          cardIds: allNewCards.map((c) => c.id),
+        };
+      }
+    }
+  }
+
+  // Reserve 2 cards in Foot if we cannot empty to 0 this turn so we don't trap ourselves at 1 unmeldable card
+  const footReserve = player.inFoot ? 2 : 0;
+  const maxRemovable = Math.max(0, active.length - footReserve);
+
+  // 3. Priority B: Complete a Pure (+500) or Impure (+300) Canasta right now!
+  let bestCanastaFinish: {
+    meld: Meld;
+    cards: Card[];
+    isPure: boolean;
+    bonus: number;
+  } | null = null;
+
+  for (const meld of teamMelds) {
+    if (meld.cards.length >= 7) continue;
+    const meldIsPure = meld.cards.every((c) => !isWildCard(c));
+    const matchingNaturals = active.filter((c) => !isWildCard(c) && c.rank === meld.rank);
+
+    if (meldIsPure) {
+      const needed = 7 - meld.cards.length;
+      if (matchingNaturals.length >= needed && matchingNaturals.length <= maxRemovable) {
+        if (!bestCanastaFinish || !bestCanastaFinish.isPure) {
+          bestCanastaFinish = { meld, cards: matchingNaturals, isPure: true, bonus: 500 };
+        }
+      }
+    } else {
+      const currentN = meld.cards.filter((c) => !isWildCard(c)).length;
+      const currentW = meld.cards.filter(isWildCard).length;
+      const wildsInHand = active.filter(isWildCard);
+      const totalN = currentN + matchingNaturals.length;
+      const maxAddWilds = Math.max(0, Math.min(3 - currentW, totalN - 1 - currentW, wildsInHand.length));
+      const candidateCards = [...matchingNaturals, ...wildsInHand.slice(0, maxAddWilds)];
+      if (meld.cards.length + candidateCards.length >= 7 && candidateCards.length <= maxRemovable) {
+        if (!bestCanastaFinish) {
+          bestCanastaFinish = { meld, cards: candidateCards, isPure: false, bonus: 300 };
+        }
+      }
+    }
+  }
+
+  if (bestCanastaFinish) {
+    const { meld, cards, isPure, bonus } = bestCanastaFinish;
+    const pts = cards.reduce((s, c) => s + getCardPoints(c), 0) + bonus;
+    return {
+      category: 'complete_canasta',
+      titleEn: `Complete ${isPure ? 'Pure' : 'Impure'} ${meld.rank}s Canasta (+${bonus})!`,
+      titleFr: `Complétez la Canasta ${isPure ? 'Pure' : 'Impure'} de ${meld.rank} (+${bonus}) !`,
+      detailEn: `Select ${cards.map(formatCardShort).join(', ')} and tap your ${meld.rank}s box to lock in +${bonus} Canasta bonus (+${pts} total).`,
+      detailFr: `Sélectionnez ${cards.map(formatCardShort).join(', ')} puis touchez votre boîte de ${meld.rank} pour gagner +${bonus} pts !`,
+      cardIds: cards.map((c) => c.id),
+      targetMeldId: meld.id,
+      pointsGain: pts,
+    };
+  }
+
+  // Group remaining naturals by rank
+  const byRank = new Map<Rank, Card[]>();
+  const wilds = active.filter(isWildCard);
+  for (const c of active) {
+    if (isThreeCard(c) || isWildCard(c)) continue;
+    const list = byRank.get(c.rank) || [];
+    list.push(c);
+    byRank.set(c.rank, list);
+  }
+
+  // 4. Priority C: Build missing Pure Canastas (new 3+ natural meld or extending closest incomplete Pure)
+  if (ownCounts.pure < 3) {
+    // Prefer extending the closest incomplete Pure meld
+    const incompletePures = teamMelds
+      .filter((m) => m.cards.length < 7 && m.cards.every((c) => !isWildCard(c)))
+      .sort((a, b) => b.cards.length - a.cards.length);
+    for (const m of incompletePures) {
+      const matching = (byRank.get(m.rank) ?? []).slice(0, maxRemovable);
+      if (matching.length > 0) {
+        return {
+          category: 'build_canasta',
+          titleEn: `Build Pure ${m.rank}s (${m.cards.length + matching.length}/7)`,
+          titleFr: `Avancez le Pur de ${m.rank} (${m.cards.length + matching.length}/7)`,
+          detailEn: `You still need ${3 - ownCounts.pure} Pure Canasta(s). Add ${matching.map(formatCardShort).join(', ')} to your ${m.rank}s meld.`,
+          detailFr: `Il vous manque ${3 - ownCounts.pure} Canasta(s) Pure(s). Ajoutez ${matching.map(formatCardShort).join(', ')} à vos ${m.rank}.`,
+          cardIds: matching.map((c) => c.id),
+          targetMeldId: m.id,
+          pointsGain: matching.reduce((s, c) => s + getCardPoints(c), 0),
+        };
+      }
+    }
+
+    // Or start a brand-new 3+ natural Pure meld (highest points first)
+    const pureNew = Array.from(byRank.entries())
+      .filter(([, cards]) => cards.length >= 3 && maxRemovable >= 3)
+      .sort((a, b) => b[1].reduce((s, c) => s + getCardPoints(c), 0) - a[1].reduce((s, c) => s + getCardPoints(c), 0));
+    if (pureNew.length > 0) {
+      const [rank, cards] = pureNew[0];
+      const toPlay = cards.slice(0, maxRemovable);
+      const pts = toPlay.reduce((s, c) => s + getCardPoints(c), 0);
+      return {
+        category: 'build_canasta',
+        titleEn: `Start Pure ${rank}s Meld (${pts} pts)`,
+        titleFr: `Démarrez un jeu Pur de ${rank} (${pts} pts)`,
+        detailEn: `Lay down ${toPlay.map(formatCardShort).join(', ')} toward your 3 required Pure Canastas (currently ${ownCounts.pure}/3).`,
+        detailFr: `Étalez ${toPlay.map(formatCardShort).join(', ')} pour avancer vers vos 3 Canastas Pures (${ownCounts.pure}/3).`,
+        cardIds: toPlay.map((c) => c.id),
+        pointsGain: pts,
+      };
+    }
+  }
+
+  // 5. Priority D: Build missing Impure Canastas (< 3 Impure)
+  if (ownCounts.impure < 3) {
+    const incompleteImpures = teamMelds
+      .filter((m) => m.cards.length < 7 && m.cards.some(isWildCard))
+      .sort((a, b) => b.cards.length - a.cards.length);
+
+    for (const m of incompleteImpures) {
+      const matching = byRank.get(m.rank) ?? [];
+      const currentN = m.cards.filter((c) => !isWildCard(c)).length;
+      const currentW = m.cards.filter(isWildCard).length;
+      const maxWildsAdd = Math.max(0, Math.min(3 - currentW, currentN + matching.length - 1 - currentW, wilds.length));
+      const combined = [...matching, ...wilds.slice(0, maxWildsAdd)].slice(0, maxRemovable);
+      if (combined.length > 0 && canAddCardsToMeld(combined, m)) {
+        return {
+          category: 'build_canasta',
+          titleEn: `Build Impure ${m.rank}s (${m.cards.length + combined.length}/7)`,
+          titleFr: `Avancez l'Impur de ${m.rank} (${m.cards.length + combined.length}/7)`,
+          detailEn: `You still need ${3 - ownCounts.impure} Impure Canasta(s). Add ${combined.map(formatCardShort).join(', ')} to your ${m.rank}s meld.`,
+          detailFr: `Il vous manque ${3 - ownCounts.impure} Canasta(s) Impure(s). Ajoutez ${combined.map(formatCardShort).join(', ')} à vos ${m.rank}.`,
+          cardIds: combined.map((c) => c.id),
+          targetMeldId: m.id,
+          pointsGain: combined.reduce((s, c) => s + getCardPoints(c), 0),
+        };
+      }
+    }
+
+    // Start a new Impure meld (2 naturals + 1 wild)
+    if (wilds.length > 0 && maxRemovable >= 3) {
+      const pairChoices = Array.from(byRank.entries())
+        .filter(([rank, cards]) => cards.length === 2 && !teamMelds.some((m) => m.rank === rank && m.cards.length < 7))
+        .sort((a, b) => getCardPoints(b[1][0]) - getCardPoints(a[1][0]));
+      if (pairChoices.length > 0) {
+        const [rank, pairCards] = pairChoices[0];
+        const chosenWild = wilds[0];
+        const combo = [pairCards[0], pairCards[1], chosenWild];
+        const pts = combo.reduce((s, c) => s + getCardPoints(c), 0);
+        return {
+          category: 'build_canasta',
+          titleEn: `Start Impure ${rank}s Meld (${pts} pts)`,
+          titleFr: `Démarrez un jeu Impur de ${rank} (${pts} pts)`,
+          detailEn: `Combine ${combo.map(formatCardShort).join(' + ')} to progress toward your 3 Impure Canastas (${ownCounts.impure}/3).`,
+          detailFr: `Combinez ${combo.map(formatCardShort).join(' + ')} pour avancer vers vos 3 Canastas Impures (${ownCounts.impure}/3).`,
+          cardIds: combo.map((c) => c.id),
+          pointsGain: pts,
+        };
+      }
+    }
+  }
+
+  // 6. Priority E: Extend any existing meld or lay any 3+ natural set (to empty Hand into Foot or score extra points)
+  for (const m of teamMelds) {
+    const matching = (byRank.get(m.rank) ?? []).slice(0, maxRemovable);
+    if (matching.length > 0 && canAddCardsToMeld(matching, m)) {
+      const pts = matching.reduce((s, c) => s + getCardPoints(c), 0);
+      const footMsgEn = !player.inFoot && active.length - matching.length <= 1
+        ? ' This puts you right at your 11-card Foot!'
+        : '';
+      const footMsgFr = !player.inFoot && active.length - matching.length <= 1
+        ? ' Cela vous amène directement à votre Pied de 11 cartes !'
+        : '';
+      return {
+        category: !player.inFoot && active.length - matching.length <= 1 ? 'foot_pickup' : 'extend',
+        titleEn: `Add ${matching.length}×${m.rank} (+${pts} pts)`,
+        titleFr: `Ajoutez ${matching.length}×${m.rank} (+${pts} pts)`,
+        detailEn: `Tap your ${m.rank}s meld to place ${matching.map(formatCardShort).join(', ')} for +${pts} pts.${footMsgEn}`,
+        detailFr: `Touchez votre boîte de ${m.rank} pour ajouter ${matching.map(formatCardShort).join(', ')} (+${pts} pts).${footMsgFr}`,
+        cardIds: matching.map((c) => c.id),
+        targetMeldId: m.id,
+        pointsGain: pts,
+      };
+    }
+  }
+
+  const anyNaturalSet = Array.from(byRank.entries())
+    .filter(([, cards]) => cards.length >= 3 && maxRemovable >= 3)
+    .sort((a, b) => b[1].reduce((s, c) => s + getCardPoints(c), 0) - a[1].reduce((s, c) => s + getCardPoints(c), 0));
+  if (anyNaturalSet.length > 0) {
+    const [rank, cards] = anyNaturalSet[0];
+    const toPlay = cards.slice(0, maxRemovable);
+    const pts = toPlay.reduce((s, c) => s + getCardPoints(c), 0);
+    return {
+      category: 'extend',
+      titleEn: `Meld ${toPlay.length}×${rank} (+${pts} pts)`,
+      titleFr: `Étalez ${toPlay.length}×${rank} (+${pts} pts)`,
+      detailEn: `Lay down ${toPlay.map(formatCardShort).join(', ')} to score +${pts} pts and reduce your hand.`,
+      detailFr: `Étalez ${toPlay.map(formatCardShort).join(', ')} pour +${pts} pts et alléger votre main.`,
+      cardIds: toPlay.map((c) => c.id),
+      pointsGain: pts,
+    };
+  }
+
+  // 7. Priority F: Best strategic discard
+  return buildBestDiscardHint();
+}
+
+export interface AdaptiveAIWeights {
+  guru: { aggression: number; pureBonus: number; wildHoard: number; goOutSpeed: number };
+  expert: { aggression: number; pureBonus: number; wildHoard: number; goOutSpeed: number };
+  intermediate: { aggression: number; pureBonus: number; wildHoard: number; goOutSpeed: number };
+  beginner: { aggression: number; pureBonus: number; wildHoard: number; goOutSpeed: number };
+}
+
+const STORAGE_AI_WEIGHTS_KEY = 'canasta_iphone_ai_weights_v1';
+
+export function loadAdaptiveAIWeights(): AdaptiveAIWeights {
+  try {
+    const raw = localStorage.getItem(STORAGE_AI_WEIGHTS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed as AdaptiveAIWeights;
+    }
+  } catch {
+    // fallback
+  }
+  return {
+    guru: { aggression: 1.30, pureBonus: 1.40, wildHoard: 1.20, goOutSpeed: 1.35 },
+    expert: { aggression: 1.15, pureBonus: 1.25, wildHoard: 1.10, goOutSpeed: 1.20 },
+    intermediate: { aggression: 1.0, pureBonus: 1.0, wildHoard: 1.0, goOutSpeed: 1.0 },
+    beginner: { aggression: 0.85, pureBonus: 0.80, wildHoard: 0.90, goOutSpeed: 0.85 },
+  };
+}
+
+export function updateAdaptiveAIWeights(winningSkill: BotSkillLevel) {
+  const weights = loadAdaptiveAIWeights();
+  const tier = weights[winningSkill as keyof AdaptiveAIWeights];
+  if (tier) {
+    tier.aggression = Math.min(1.5, tier.aggression + 0.005);
+    tier.pureBonus = Math.min(1.6, tier.pureBonus + 0.006);
+    tier.goOutSpeed = Math.min(1.5, tier.goOutSpeed + 0.005);
+    try {
+      localStorage.setItem(STORAGE_AI_WEIGHTS_KEY, JSON.stringify(weights));
+    } catch {
+      // ignore
+    }
+  }
+}
