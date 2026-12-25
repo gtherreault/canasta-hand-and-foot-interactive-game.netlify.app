@@ -21,7 +21,7 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Canasta • Hand and Foot 1.04',
+          name: 'Canasta • Hand and Foot 1.05',
           short_name: 'Canasta',
           description:
             'Playable iPhone-first Canasta Hand and Foot card game built around the Rimouski scoring rules.',

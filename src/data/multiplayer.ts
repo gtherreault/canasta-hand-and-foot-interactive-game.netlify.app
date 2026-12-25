@@ -1,12 +1,16 @@
 import { signInAnonymously } from 'firebase/auth';
 import {
+  collection,
   doc,
   getDoc,
+  limit,
   onSnapshot,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
   BotSkillLevel,
@@ -38,7 +42,9 @@ export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const STORAGE_ACTIVE_MP_SESSION_KEY = 'canasta_active_mp_session_v1';
 export const STORAGE_RECENT_TOURNAMENTS_KEY = 'canasta_recent_tournaments_v1';
 
-export type RoomStatus = 'LOBBY' | 'PLAYING' | 'FINISHED';
+export type RoomStatus = 'LOBBY' | 'PLAYING' | 'PAUSED' | 'FINISHED' | 'CANCELLED';
+
+export const STALE_HOST_SESSION_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 export interface MultiplayerSeat {
   seatIndex: 0 | 1 | 2 | 3;
@@ -63,6 +69,7 @@ export interface MultiplayerRoomDoc {
   roomCode: string;
   hostUid: string;
   status: RoomStatus;
+  hostActive?: boolean;
   team1Name: string;
   team2Name: string;
   tournamentId: string;
@@ -166,6 +173,65 @@ export function getSeatPerspective(seatIndex: 0 | 1 | 2 | 3): SeatPerspective {
     myTeamId,
     oppTeamId,
   };
+}
+
+export function getRoomTimestampMs(ts: unknown): number {
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (ts && typeof ts === 'object') {
+    const maybe = ts as { toMillis?: () => number; seconds?: number };
+    if (typeof maybe.toMillis === 'function') {
+      return maybe.toMillis();
+    }
+    if (typeof maybe.seconds === 'number' && Number.isFinite(maybe.seconds)) {
+      return maybe.seconds * 1000;
+    }
+  }
+  return 0;
+}
+
+export function isRoomInProgress(room: Pick<MultiplayerRoomDoc, 'status'>): boolean {
+  return room.status === 'LOBBY' || room.status === 'PLAYING' || room.status === 'PAUSED';
+}
+
+export function isRoomReactivatedForGuest(
+  room: Pick<MultiplayerRoomDoc, 'status' | 'hostActive' | 'updatedAt'>,
+  nowMs: number = Date.now()
+): boolean {
+  if (room.status !== 'PLAYING' && room.status !== 'LOBBY') {
+    return false;
+  }
+  if (room.hostActive === false) {
+    return false;
+  }
+  const updatedMs = getRoomTimestampMs(room.updatedAt);
+  if (updatedMs > 0 && nowMs - updatedMs > STALE_HOST_SESSION_MS) {
+    return false;
+  }
+  return true;
+}
+
+export function sortInProgressRooms(
+  rooms: readonly MultiplayerRoomDoc[],
+  viewerUid: string,
+  nowMs: number = Date.now()
+): MultiplayerRoomDoc[] {
+  return rooms
+    .filter((r) => isRoomInProgress(r))
+    .slice()
+    .sort((a, b) => {
+      const aIsHost = a.hostUid === viewerUid;
+      const bIsHost = b.hostUid === viewerUid;
+      const aLive = aIsHost
+        ? a.status === 'PLAYING' && a.hostActive !== false
+        : isRoomReactivatedForGuest(a, nowMs);
+      const bLive = bIsHost
+        ? b.status === 'PLAYING' && b.hostActive !== false
+        : isRoomReactivatedForGuest(b, nowMs);
+      if (aLive !== bLive) return aLive ? -1 : 1;
+      const aMs = getRoomTimestampMs(a.updatedAt) || getRoomTimestampMs(a.createdAt);
+      const bMs = getRoomTimestampMs(b.updatedAt) || getRoomTimestampMs(b.createdAt);
+      return bMs - aMs;
+    });
 }
 
 export function stripUndefinedDeep<T>(value: T): T {
@@ -542,6 +608,7 @@ export async function createMultiplayerRoom(params: {
         roomCode,
         hostUid,
         status: 'LOBBY',
+        hostActive: true,
         team1Name: cleanTeam1,
         team2Name: cleanTeam2,
         tournamentId,
@@ -606,9 +673,47 @@ export async function joinMultiplayerRoom(params: {
       }
       const data = snap.data() as MultiplayerRoomDoc;
 
-      // Instant reconnect if this user is already seated in this room (even while PLAYING)
+      if (data.status === 'CANCELLED') {
+        throw new Error('ROOM_CANCELLED');
+      }
+
+      // Instant reconnect if this user is already seated in this room
       const existingSeat = data.seats.find((s) => !s.isBot && s.uid === uid);
       if (existingSeat) {
+        const isHostUser = uid === data.hostUid;
+        if (!isHostUser && (data.status === 'PAUSED' || !isRoomReactivatedForGuest(data))) {
+          throw new Error('WAITING_FOR_HOST_RESUME');
+        }
+        // If reconnecting while still in LOBBY and player updated their name/avatar, sync it
+        const incomingCleanName = params.playerName.trim().slice(0, 18);
+        const incomingAvatar = normalizeSkillAvatarId(params.avatarId, params.gender, 'intermediate');
+        if (
+          data.status === 'LOBBY' &&
+          incomingCleanName &&
+          (existingSeat.name !== incomingCleanName ||
+            existingSeat.gender !== params.gender ||
+            existingSeat.avatarId !== incomingAvatar)
+        ) {
+          const updatedSeats = data.seats.map((s) =>
+            s.seatIndex === existingSeat.seatIndex
+              ? {
+                  ...s,
+                  name: incomingCleanName,
+                  gender: params.gender,
+                  avatarId: incomingAvatar,
+                }
+              : s
+          );
+          tx.update(ref, {
+            seats: stripUndefinedDeep(updatedSeats),
+            memberUids: computeMemberUids(data.hostUid, updatedSeats),
+            updatedAt: serverTimestamp(),
+          });
+          return {
+            room: { ...data, seats: updatedSeats },
+            seatIndex: existingSeat.seatIndex,
+          };
+        }
         return {
           room: data,
           seatIndex: existingSeat.seatIndex,
@@ -672,7 +777,9 @@ export async function joinMultiplayerRoom(params: {
       error instanceof Error &&
       (error.message === 'ROOM_NOT_FOUND' ||
         error.message === 'ROOM_ALREADY_STARTED' ||
-        error.message === 'ROOM_FULL')
+        error.message === 'ROOM_FULL' ||
+        error.message === 'ROOM_CANCELLED' ||
+        error.message === 'WAITING_FOR_HOST_RESUME')
     ) {
       throw error;
     }
@@ -811,6 +918,7 @@ export async function startMultiplayerMatch(
   try {
     await updateDoc(doc(db, 'rooms', room.roomCode), {
       status: 'PLAYING',
+      hostActive: true,
       gameVersion: 1,
       state: stripUndefinedDeep(initialState),
       pendingGoOutRequest: null,
@@ -820,6 +928,184 @@ export async function startMultiplayerMatch(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+export async function pauseMultiplayerRoom(roomCode: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  const code = normalizeRoomCode(roomCode);
+  if (!uid || !isValidRoomCodeClient(code)) return;
+  const path = `rooms/${code}`;
+  const ref = doc(db, 'rooms', code);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const data = snap.data() as MultiplayerRoomDoc;
+      if (data.hostUid !== uid) return;
+      if (data.status === 'FINISHED' || data.status === 'CANCELLED') return;
+      const nextStatus: RoomStatus = data.state ? 'PAUSED' : 'LOBBY';
+      tx.update(ref, {
+        status: nextStatus,
+        hostActive: false,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function resumeMultiplayerRoom(
+  roomCode: string,
+  otherHostedCodesToPause: readonly string[] = []
+): Promise<{ room: MultiplayerRoomDoc; session: ActiveMultiplayerSession }> {
+  const uid = await ensureMultiplayerAuth();
+  const code = normalizeRoomCode(roomCode);
+  if (!isValidRoomCodeClient(code)) {
+    throw new Error('INVALID_ROOM_CODE');
+  }
+  const path = `rooms/${code}`;
+  const ref = doc(db, 'rooms', code);
+
+  try {
+    const resumedRoom = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) throw new Error('ROOM_NOT_FOUND');
+      const data = snap.data() as MultiplayerRoomDoc;
+      if (data.status === 'CANCELLED') throw new Error('ROOM_CANCELLED');
+      if (data.status === 'FINISHED') throw new Error('ROOM_ALREADY_FINISHED');
+      if (data.hostUid !== uid) throw new Error('NOT_ROOM_HOST');
+
+      const nextStatus: RoomStatus = data.state ? 'PLAYING' : 'LOBBY';
+      tx.update(ref, {
+        status: nextStatus,
+        hostActive: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        ...data,
+        status: nextStatus,
+        hostActive: true,
+      };
+    });
+
+    // Pause any other active rooms hosted by this user so guests only see the reactivated match highlighted
+    const others = otherHostedCodesToPause
+      .map((c) => normalizeRoomCode(c))
+      .filter((c) => c && c !== code);
+    if (others.length > 0) {
+      void Promise.all(
+        others.map((otherCode) =>
+          pauseMultiplayerRoom(otherCode).catch((err) =>
+            console.warn('Could not pause secondary hosted room:', otherCode, err)
+          )
+        )
+      );
+    }
+
+    const hostSeat = resumedRoom.seats.find((s) => !s.isBot && s.uid === uid);
+    const seatIndex: 0 | 1 | 2 | 3 = hostSeat ? hostSeat.seatIndex : 0;
+    const session: ActiveMultiplayerSession = {
+      roomCode: code,
+      uid,
+      seatIndex,
+      playerName: resumedRoom.seats[seatIndex]?.name || 'Host',
+      tournamentId: resumedRoom.tournamentId || '',
+      tournamentName: resumedRoom.tournamentName || '',
+    };
+    saveActiveMultiplayerSession(session);
+    return { room: resumedRoom, session };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === 'ROOM_NOT_FOUND' ||
+        error.message === 'ROOM_CANCELLED' ||
+        error.message === 'ROOM_ALREADY_FINISHED' ||
+        error.message === 'NOT_ROOM_HOST')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function cancelMultiplayerRoom(roomCode: string): Promise<void> {
+  const uid = await ensureMultiplayerAuth();
+  const code = normalizeRoomCode(roomCode);
+  if (!isValidRoomCodeClient(code)) return;
+  const path = `rooms/${code}`;
+  const ref = doc(db, 'rooms', code);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const data = snap.data() as MultiplayerRoomDoc;
+      if (data.hostUid !== uid) throw new Error('NOT_ROOM_HOST');
+      if (data.status === 'FINISHED' || data.status === 'CANCELLED') return;
+      tx.update(ref, {
+        status: 'CANCELLED',
+        hostActive: false,
+        updatedAt: serverTimestamp(),
+      });
+    });
+    const cur = loadActiveMultiplayerSession();
+    if (cur && cur.roomCode === code) {
+      clearActiveMultiplayerSession();
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'NOT_ROOM_HOST') {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeToMyInProgressRooms(
+  onRooms: (rooms: MultiplayerRoomDoc[], viewerUid: string) => void,
+  onError?: (err: Error) => void
+): () => void {
+  let cancelled = false;
+  let unsubSnapshot: (() => void) | null = null;
+
+  void ensureMultiplayerAuth()
+    .then((uid) => {
+      if (cancelled) return;
+      const q = query(
+        collection(db, 'rooms'),
+        where('memberUids', 'array-contains', uid),
+        limit(50)
+      );
+      unsubSnapshot = onSnapshot(
+        q,
+        (snap) => {
+          const all = snap.docs.map((d) => d.data() as MultiplayerRoomDoc);
+          onRooms(sortInProgressRooms(all, uid), uid);
+        },
+        (error) => {
+          console.error('In-progress rooms listener error:', error);
+          if (onError) {
+            onError(error instanceof Error ? error : new Error(String(error)));
+          } else {
+            handleFirestoreError(error, OperationType.LIST, 'rooms');
+          }
+        }
+      );
+    })
+    .catch((err) => {
+      if (cancelled) return;
+      if (onError) {
+        onError(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+
+  return () => {
+    cancelled = true;
+    if (unsubSnapshot) {
+      unsubSnapshot();
+      unsubSnapshot = null;
+    }
+  };
 }
 
 export async function pushRoomGameState(

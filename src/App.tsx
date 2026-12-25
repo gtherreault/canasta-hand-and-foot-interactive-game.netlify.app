@@ -140,11 +140,13 @@ import {
   MultiplayerRoomDoc,
   PendingGoOutRequest as MpPendingGoOutRequest,
   buildMultiplayerRoundState,
+  cancelMultiplayerRoom,
   clearActiveMultiplayerSession,
   getSeatPerspective,
   isValidRoomCodeClient,
   leaveMultiplayerRoom,
   normalizeRoomCode,
+  pauseMultiplayerRoom,
   pushRoomGameState,
   recordMatchToSharedTournament,
   saveActiveMultiplayerSession,
@@ -800,6 +802,31 @@ export default function App() {
           saveActiveMultiplayerSession(updatedSession);
         }
 
+        if (room.status === 'PAUSED') {
+          setMpSession(null);
+          setMpRoom(null);
+          setGame(null);
+          showFeedback(
+            fr
+              ? `Partie ${room.roomCode} mise en pause par l’hôte. Retrouvez-la dans Multijoueur → En cours.`
+              : `Match ${room.roomCode} paused by the host. Reopen it from Multiplayer → In Progress.`
+          );
+          return;
+        }
+
+        if (room.status === 'CANCELLED') {
+          clearActiveMultiplayerSession();
+          setMpSession(null);
+          setMpRoom(null);
+          setGame(null);
+          showFeedback(
+            fr
+              ? `Partie ${room.roomCode} annulée par l’hôte.`
+              : `Match ${room.roomCode} was cancelled by the host.`
+          );
+          return;
+        }
+
         if ((room.status === 'PLAYING' || room.status === 'FINISHED') && room.state) {
           setGame(room.state);
           setMpLobbyOpen(false);
@@ -1099,7 +1126,10 @@ export default function App() {
         console.error('Failed to sync new human player to cloud:', err)
       );
     }
-    if (isHumanProfile && !humanSetup.name.trim()) {
+    const existingHumanCount = customPlayers.filter((c) => c.isHumanProfile).length;
+    const isCurrentNameEmptyOrDefault =
+      !humanSetup.name.trim() || humanSetup.name.trim().toLowerCase() === 'player';
+    if (isHumanProfile && (isCurrentNameEmptyOrDefault || existingHumanCount === 0)) {
       setHumanSetup({
         name: entry.name,
         gender: entry.gender,
@@ -1747,7 +1777,14 @@ export default function App() {
     if (!game) return;
     if (mpSession) {
       soundFx.playMeld();
+      const code = mpSession.roomCode;
+      const amHost = Boolean(mpRoom && mpRoom.hostUid === mpSession.uid);
       if (exitToMenu) {
+        if (amHost && mpRoom?.status !== 'FINISHED' && mpRoom?.status !== 'CANCELLED') {
+          void pauseMultiplayerRoom(code).catch((err) =>
+            console.error('Failed to pause multiplayer room:', err)
+          );
+        }
         setQuitConfirmOpen(false);
         setSelectedIds([]);
         clearJustDrawn();
@@ -1760,11 +1797,20 @@ export default function App() {
         setMpSession(null);
         setMpRoom(null);
         setGame(null);
+        showFeedback(
+          amHost
+            ? fr
+              ? `Partie ${code} mise en pause ! Retrouvez-la dans Multijoueur → En cours.`
+              : `Match ${code} paused & saved! Resume anytime from Multiplayer → In Progress.`
+            : fr
+              ? `Table ${code} quittée. Vous pourrez la reprendre dans Multijoueur → En cours.`
+              : `Left table ${code}. You can resume it anytime from Multiplayer → In Progress.`
+        );
       } else {
         showFeedback(
           fr
-            ? `Salle ${mpSession.roomCode} synchronisée en temps réel ! Vous pouvez revenir avec ce code.`
-            : `Room ${mpSession.roomCode} is synced live! Rejoin anytime with this room code.`
+            ? `Table ${code} sauvegardée en temps réel !`
+            : `Table ${code} is saved live in real time!`
         );
       }
       return;
@@ -1804,8 +1850,15 @@ export default function App() {
     soundFx.playTap();
     if (mpSession) {
       const code = mpSession.roomCode;
+      const amHost = Boolean(mpRoom && mpRoom.hostUid === mpSession.uid);
       clearActiveMultiplayerSession();
-      void leaveMultiplayerRoom(code, lang);
+      if (amHost && mpRoom?.status !== 'FINISHED') {
+        void cancelMultiplayerRoom(code).catch((err) =>
+          console.error('Failed to cancel multiplayer room:', err)
+        );
+      } else {
+        void leaveMultiplayerRoom(code, lang);
+      }
       setMpSession(null);
       setMpRoom(null);
     }
@@ -3262,10 +3315,10 @@ export default function App() {
                 Gilles Therreault · Johanne Boudreault
               </div>
               <div className="space-y-0.5 font-mono-num text-[11px] text-amber-200/90">
-                <div>Version 1.04 · Date: 24/12/2026</div>
+                <div>Version 1.05 · Date: 25/12/26</div>
               </div>
-              <div className="font-sans text-[10px] uppercase tracking-widest font-black text-yellow-400 pt-0.5">
-                MADE WITH: GOOGLE AI STUDIO
+              <div className="font-sans text-[11px] tracking-wide font-extrabold text-yellow-400 pt-0.5">
+                Built with Google AI Studio
               </div>
             </div>
           </div>
@@ -4463,6 +4516,7 @@ export default function App() {
           defaultPlayerName={humanSetup.name}
           defaultGender={humanSetup.gender}
           defaultAvatarId={humanSetup.avatarId}
+          savedHumanPlayers={customPlayers}
           defaultTeam1Name={teamNamesSetup.team1}
           defaultTeam2Name={teamNamesSetup.team2}
           initialJoinCode={mpInitialJoinCode ?? undefined}
@@ -6016,7 +6070,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Quit Confirmation Modal (Quit Without Saving vs Save & Quit) */}
+      {/* Quit / Pause Confirmation Modal */}
       {quitConfirmOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
@@ -6032,10 +6086,26 @@ export default function App() {
               <div className="space-y-1">
                 <h2 className="font-display text-xl font-bold text-white flex items-center gap-2">
                   <LogOut className="w-5 h-5 text-rose-400" />
-                  {t.quitModalTitle}
+                  {isMultiplayer
+                    ? isMpHost
+                      ? fr
+                        ? 'Mettre en pause ou annuler ?'
+                        : 'Pause or Cancel Match?'
+                      : fr
+                        ? 'Quitter la table ?'
+                        : 'Leave Table for Now?'
+                    : t.quitModalTitle}
                 </h2>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  {t.quitModalDesc}
+                  {isMultiplayer
+                    ? isMpHost
+                      ? fr
+                        ? `Table ${mpSession?.roomCode ?? ''} — Mettre en pause sauvegarde la partie pour la reprendre plus tard dans Multijoueur → En cours.`
+                        : `Table ${mpSession?.roomCode ?? ''} — Pausing saves this match so you can resume it later from Multiplayer → In Progress.`
+                      : fr
+                        ? `Table ${mpSession?.roomCode ?? ''} — La partie reste sauvegardée dans Multijoueur → En cours jusqu’à ce que l’hôte la reprenne.`
+                        : `Table ${mpSession?.roomCode ?? ''} — This match stays saved in Multiplayer → In Progress so you can rejoin once the host resumes it.`
+                    : t.quitModalDesc}
                 </p>
               </div>
               <button
@@ -6051,20 +6121,34 @@ export default function App() {
             <div className="space-y-2">
               <button
                 type="button"
-                onClick={handleQuitWithoutSaving}
-                className="w-full min-h-[46px] rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-[0.98] text-white font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer transition-all"
-              >
-                <LogOut className="w-4 h-4" />
-                {t.quitWithoutSaving}
-              </button>
-              <button
-                type="button"
                 onClick={() => handleSaveGame(true)}
                 className="w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer transition-all"
               >
                 <Save className="w-4 h-4" />
-                {t.saveAndExit}
+                {isMultiplayer
+                  ? isMpHost
+                    ? fr
+                      ? 'Mettre en pause & Sauvegarder'
+                      : 'Pause & Save for Later'
+                    : fr
+                      ? 'Quitter (Rester dans la partie)'
+                      : 'Leave Table (Stay in Match)'
+                  : t.saveAndExit}
               </button>
+              {(!isMultiplayer || isMpHost) && (
+                <button
+                  type="button"
+                  onClick={handleQuitWithoutSaving}
+                  className="w-full min-h-[46px] rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-[0.98] text-white font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer transition-all"
+                >
+                  <LogOut className="w-4 h-4" />
+                  {isMultiplayer
+                    ? fr
+                      ? 'Annuler la partie définitivement'
+                      : 'Cancel Match Permanently'
+                    : t.quitWithoutSaving}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setQuitConfirmOpen(false)}

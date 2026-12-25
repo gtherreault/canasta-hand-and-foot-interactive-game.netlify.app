@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MultiplayerRoomDoc,
+  STALE_HOST_SESSION_MS,
   applyMultiplayerCut22Submission,
   applyMultiplayerFirstPlayerCutSubmission,
   applyMultiplayerShuffleDeck,
@@ -10,10 +12,13 @@ import {
   createInitialRoomSeats,
   generateRoomCode,
   getSeatPerspective,
+  isRoomInProgress,
+  isRoomReactivatedForGuest,
   isValidRoomCodeClient,
   normalizeRoomCode,
   releaseSeatInRoom,
   slugifyTournamentName,
+  sortInProgressRooms,
   stripUndefinedDeep,
 } from './multiplayer';
 import {
@@ -305,4 +310,61 @@ test('multiplayer Cut-for-First-Player lets every human cut independently and re
   assert.equal(playingAgain.status, 'PLAYING');
   assert.equal(playingAgain.currentPlayerIndex, 2);
 });
+
+test('in-progress room lifecycle highlights host-reactivated matches and greys out paused or next-day stale rooms for guests', () => {
+  const now = 1_760_000_000_000;
+  const seats = createInitialRoomSeats('host_1', 'Gilles', 'male', '', 'en');
+  const makeRoom = (overrides: Partial<MultiplayerRoomDoc>): MultiplayerRoomDoc => ({
+    roomCode: 'K7M4',
+    hostUid: 'host_1',
+    status: 'PLAYING',
+    hostActive: true,
+    team1Name: 'Team 1',
+    team2Name: 'Team 2',
+    tournamentId: 'rimouski-2026',
+    tournamentName: 'Rimouski 2026',
+    seats,
+    memberUids: ['host_1', 'guest_2'],
+    gameVersion: 3,
+    state: null,
+    pendingGoOutRequest: null,
+    updatedAt: now - 5_000,
+    ...overrides,
+  });
+
+  const reactivatedRoom = makeRoom({ roomCode: 'K7M4', status: 'PLAYING', hostActive: true, updatedAt: now - 10_000 });
+  const pausedRoom = makeRoom({ roomCode: 'P9R2', status: 'PAUSED', hostActive: false, updatedAt: now - 2_000 });
+  const staleYesterdayRoom = makeRoom({
+    roomCode: 'W3X8',
+    status: 'PLAYING',
+    hostActive: true,
+    updatedAt: now - STALE_HOST_SESSION_MS - 60_000,
+  });
+  const finishedRoom = makeRoom({ roomCode: 'DONE', status: 'FINISHED', hostActive: false });
+  const cancelledRoom = makeRoom({ roomCode: 'CANC', status: 'CANCELLED', hostActive: false });
+
+  assert.equal(isRoomInProgress(reactivatedRoom), true);
+  assert.equal(isRoomInProgress(pausedRoom), true);
+  assert.equal(isRoomInProgress(finishedRoom), false);
+  assert.equal(isRoomInProgress(cancelledRoom), false);
+
+  // Guest sees ONLY the reactivated room as active; paused and next-day stale rooms are greyed out
+  assert.equal(isRoomReactivatedForGuest(reactivatedRoom, now), true);
+  assert.equal(isRoomReactivatedForGuest(pausedRoom, now), false);
+  assert.equal(isRoomReactivatedForGuest(staleYesterdayRoom, now), false);
+  assert.equal(isRoomReactivatedForGuest(finishedRoom, now), false);
+  assert.equal(isRoomReactivatedForGuest(cancelledRoom, now), false);
+
+  // Sorting for guest puts the reactivated match FIRST, drops finished/cancelled, and places paused/stale below
+  const sortedForGuest = sortInProgressRooms(
+    [pausedRoom, finishedRoom, staleYesterdayRoom, cancelledRoom, reactivatedRoom],
+    'guest_2',
+    now
+  );
+  assert.deepEqual(
+    sortedForGuest.map((r) => r.roomCode),
+    ['K7M4', 'P9R2', 'W3X8']
+  );
+});
+
 

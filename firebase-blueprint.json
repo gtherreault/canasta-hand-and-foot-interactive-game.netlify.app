@@ -180,8 +180,12 @@
         },
         "status": {
           "type": "string",
-          "enum": ["LOBBY", "PLAYING", "FINISHED"],
+          "enum": ["LOBBY", "PLAYING", "PAUSED", "FINISHED", "CANCELLED"],
           "description": "Current lifecycle state of the multiplayer room."
+        },
+        "hostActive": {
+          "type": "boolean",
+          "description": "Whether the host has actively opened or resumed this table for the current session."
         },
         "team1Name": {
           "type": "string",
@@ -222,7 +226,7 @@
         },
         "state": {
           "type": "object",
-          "description": "Authoritative Rimouski GameState map while playing or finished, or null in lobby."
+          "description": "Authoritative Rimouski GameState map while playing, paused, or finished, or null in lobby."
         },
         "pendingGoOutRequest": {
           "type": "object",

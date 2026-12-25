@@ -1,33 +1,41 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Check,
+  Clock,
   Copy,
   Link2,
+  ListChecks,
   LogOut,
+  PauseCircle,
   Play,
   RefreshCw,
+  Trash2,
   Trophy,
   UserCheck,
   Users,
   Wifi,
   X,
 } from 'lucide-react';
-import { BotSkillLevel, Language, PlayerGender } from '../types/canasta';
+import { BotSkillLevel, Language, PlayerGender, SavedCustomPlayer } from '../types/canasta';
 import {
   ActiveMultiplayerSession,
   AnonymousAuthDisabledError,
   MultiplayerRoomDoc,
   RecentTournamentEntry,
+  cancelMultiplayerRoom,
   createMultiplayerRoom,
+  getRoomTimestampMs,
+  isRoomReactivatedForGuest,
   isValidRoomCodeClient,
   joinMultiplayerRoom,
   leaveMultiplayerRoom,
-  loadActiveMultiplayerSession,
   loadRecentTournaments,
   normalizeRoomCode,
+  resumeMultiplayerRoom,
   slugifyTournamentName,
   startMultiplayerMatch,
+  subscribeToMyInProgressRooms,
   switchRoomSeat,
   updateRoomLobbySettings,
 } from '../data/multiplayer';
@@ -39,6 +47,7 @@ interface MultiplayerLobbyModalProps {
   defaultPlayerName: string;
   defaultGender: PlayerGender;
   defaultAvatarId: string;
+  savedHumanPlayers?: readonly SavedCustomPlayer[];
   defaultTeam1Name: string;
   defaultTeam2Name: string;
   initialJoinCode?: string;
@@ -52,12 +61,60 @@ interface MultiplayerLobbyModalProps {
 const ANON_AUTH_SETUP_URL =
   'https://console.firebase.google.com/project/gen-lang-client-0502311013/authentication/providers';
 
+function formatRelativeTime(ms: number, fr: boolean): string {
+  if (!ms) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return fr ? 'À l’instant' : 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return fr ? `Il y a ${diffMin} min` : `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return fr ? `Il y a ${diffHr} h` : `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays === 1) return fr ? 'Hier' : 'Yesterday';
+  if (diffDays < 7) return fr ? `Il y a ${diffDays} jours` : `${diffDays}d ago`;
+  return new Date(ms).toLocaleDateString(fr ? 'fr-CA' : 'en-CA', {
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+function resolveInitialPlayerIdentity(
+  defaultPlayerName: string,
+  defaultGender: PlayerGender,
+  defaultAvatarId: string,
+  savedHumanPlayers: readonly SavedCustomPlayer[]
+): { name: string; gender: PlayerGender; avatarId: string } {
+  const cleanDefault = defaultPlayerName.trim();
+  const isPlaceholder = !cleanDefault || cleanDefault.toLowerCase() === 'player';
+  if (!isPlaceholder) {
+    return {
+      name: cleanDefault.slice(0, 18),
+      gender: defaultGender,
+      avatarId: defaultAvatarId,
+    };
+  }
+  const firstHuman = savedHumanPlayers.find((p) => p.isHumanProfile && p.name.trim());
+  if (firstHuman) {
+    return {
+      name: firstHuman.name.trim().slice(0, 18),
+      gender: firstHuman.gender,
+      avatarId: firstHuman.defaultAvatarId,
+    };
+  }
+  return {
+    name: '',
+    gender: defaultGender,
+    avatarId: defaultAvatarId,
+  };
+}
+
 export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   open,
   lang,
   defaultPlayerName,
   defaultGender,
   defaultAvatarId,
+  savedHumanPlayers = [],
   defaultTeam1Name,
   defaultTeam2Name,
   initialJoinCode,
@@ -68,35 +125,88 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   onClose,
 }) => {
   const fr = lang === 'fr';
-  const [tab, setTab] = useState<'host' | 'join'>(initialJoinCode ? 'join' : 'host');
-  const [playerName, setPlayerName] = useState(defaultPlayerName || 'Player');
+  const humanProfiles = savedHumanPlayers.filter((p) => p.isHumanProfile);
+
+  const [tab, setTab] = useState<'inProgress' | 'host' | 'join'>(
+    initialJoinCode ? 'join' : 'host'
+  );
+  const [playerName, setPlayerName] = useState(() =>
+    resolveInitialPlayerIdentity(defaultPlayerName, defaultGender, defaultAvatarId, humanProfiles).name
+  );
   const [gender, setGender] = useState<PlayerGender>(defaultGender);
+  const [selectedAvatarId, setSelectedAvatarId] = useState<string>(defaultAvatarId);
   const [team1Name, setTeam1Name] = useState(defaultTeam1Name || 'Team 1');
   const [team2Name, setTeam2Name] = useState(defaultTeam2Name || 'Team 2');
   const [tournamentName, setTournamentName] = useState('');
   const [joinCode, setJoinCode] = useState(initialJoinCode ? normalizeRoomCode(initialJoinCode) : '');
   const [busy, setBusy] = useState(false);
+  const [busyRoomCode, setBusyRoomCode] = useState<string | null>(null);
+  const [confirmCancelCode, setConfirmCancelCode] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [anonAuthBlocked, setAnonAuthBlocked] = useState(false);
   const [copiedKind, setCopiedKind] = useState<'code' | 'link' | null>(null);
   const [recentTournaments, setRecentTournaments] = useState<RecentTournamentEntry[]>([]);
-  const [savedSession, setSavedSession] = useState<ActiveMultiplayerSession | null>(null);
+  const [inProgressRooms, setInProgressRooms] = useState<MultiplayerRoomDoc[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState(false);
+  const [viewerUid, setViewerUid] = useState<string>('');
+  const userPickedTabRef = useRef(false);
 
+  // Sync player identity & setup defaults every time the modal opens
   useEffect(() => {
     if (!open) return;
-    setPlayerName((prev) => (prev.trim() ? prev : defaultPlayerName || 'Player'));
-    setGender(defaultGender);
+    userPickedTabRef.current = false;
+    const identity = resolveInitialPlayerIdentity(
+      defaultPlayerName,
+      defaultGender,
+      defaultAvatarId,
+      humanProfiles
+    );
+    setPlayerName(identity.name);
+    setGender(identity.gender);
+    setSelectedAvatarId(identity.avatarId);
     setTeam1Name((prev) => (prev.trim() ? prev : defaultTeam1Name || 'Team 1'));
     setTeam2Name((prev) => (prev.trim() ? prev : defaultTeam2Name || 'Team 2'));
     setRecentTournaments(loadRecentTournaments());
-    setSavedSession(loadActiveMultiplayerSession());
+    setConfirmCancelCode(null);
     setErrorMsg(null);
     setAnonAuthBlocked(false);
     if (initialJoinCode) {
       setTab('join');
       setJoinCode(normalizeRoomCode(initialJoinCode));
     }
-  }, [open, defaultPlayerName, defaultGender, defaultTeam1Name, defaultTeam2Name, initialJoinCode]);
+  }, [
+    open,
+    defaultPlayerName,
+    defaultGender,
+    defaultAvatarId,
+    defaultTeam1Name,
+    defaultTeam2Name,
+    initialJoinCode,
+    savedHumanPlayers,
+  ]);
+
+  // Live subscription to this player's in-progress multiplayer rooms while modal is open (and not inside an active lobby)
+  useEffect(() => {
+    if (!open || activeRoom) return;
+    setRoomsLoading(true);
+    const unsub = subscribeToMyInProgressRooms(
+      (rooms, uid) => {
+        setInProgressRooms(rooms);
+        setViewerUid(uid);
+        setRoomsLoading(false);
+        if (!initialJoinCode && !userPickedTabRef.current && rooms.length > 0) {
+          setTab('inProgress');
+        }
+      },
+      (err) => {
+        setRoomsLoading(false);
+        if (err instanceof AnonymousAuthDisabledError) {
+          setAnonAuthBlocked(true);
+        }
+      }
+    );
+    return unsub;
+  }, [open, activeRoom, initialJoinCode]);
 
   if (!open) return null;
 
@@ -121,6 +231,18 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       setErrorMsg(fr ? 'Table introuvable. Vérifiez le code avec l’hôte.' : 'Table not found. Double-check the room code with the host.');
     } else if (msg === 'ROOM_ALREADY_STARTED') {
       setErrorMsg(fr ? 'Cette partie a déjà commencé.' : 'This match has already started.');
+    } else if (msg === 'ROOM_CANCELLED') {
+      setErrorMsg(fr ? 'Cette partie a été annulée par l’hôte.' : 'This match was cancelled by the host.');
+    } else if (msg === 'ROOM_ALREADY_FINISHED') {
+      setErrorMsg(fr ? 'Cette partie est déjà terminée.' : 'This match has already finished.');
+    } else if (msg === 'WAITING_FOR_HOST_RESUME') {
+      setErrorMsg(
+        fr
+          ? 'Cette partie est en pause. Attendez que l’hôte la réactive dans « En cours ».'
+          : 'This match is paused. Wait for the host to resume it first.'
+      );
+    } else if (msg === 'NOT_ROOM_HOST') {
+      setErrorMsg(fr ? 'Seul l’hôte peut gérer cette partie.' : 'Only the host can manage this match.');
     } else if (msg === 'ROOM_FULL') {
       setErrorMsg(fr ? 'Les 4 places sont déjà occupées.' : 'All 4 seats are already taken.');
     } else if (msg === 'SEAT_TAKEN') {
@@ -132,6 +254,13 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
           : 'Could not connect right now. Check your connection and try again.'
       );
     }
+  };
+
+  const handleSelectSavedProfile = (profile: SavedCustomPlayer) => {
+    setPlayerName(profile.name.trim().slice(0, 18));
+    setGender(profile.gender);
+    setSelectedAvatarId(profile.defaultAvatarId);
+    setErrorMsg(null);
   };
 
   const handleCreateRoom = async () => {
@@ -147,7 +276,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       const { room, session } = await createMultiplayerRoom({
         hostName: cleanName,
         hostGender: gender,
-        hostAvatarId: defaultAvatarId,
+        hostAvatarId: selectedAvatarId,
         team1Name: team1Name.trim() || 'Team 1',
         team2Name: team2Name.trim() || 'Team 2',
         tournamentName: tournamentName.trim(),
@@ -173,6 +302,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       return;
     }
     setBusy(true);
+    setBusyRoomCode(code);
     setErrorMsg(null);
     setAnonAuthBlocked(false);
     try {
@@ -180,7 +310,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         roomCode: code,
         playerName: cleanName,
         gender,
-        avatarId: defaultAvatarId,
+        avatarId: selectedAvatarId,
         lang,
       });
       onSessionChange(session, room);
@@ -188,6 +318,73 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       handleFriendlyError(err);
     } finally {
       setBusy(false);
+      setBusyRoomCode(null);
+    }
+  };
+
+  const handleHostResumeRoom = async (room: MultiplayerRoomDoc) => {
+    setBusy(true);
+    setBusyRoomCode(room.roomCode);
+    setErrorMsg(null);
+    setConfirmCancelCode(null);
+    try {
+      const otherHostedActive = inProgressRooms
+        .filter(
+          (r) =>
+            r.roomCode !== room.roomCode &&
+            r.hostUid === viewerUid &&
+            (r.status === 'PLAYING' || r.hostActive === true)
+        )
+        .map((r) => r.roomCode);
+      const { room: resumed, session } = await resumeMultiplayerRoom(
+        room.roomCode,
+        otherHostedActive
+      );
+      onSessionChange(session, resumed);
+    } catch (err) {
+      handleFriendlyError(err);
+    } finally {
+      setBusy(false);
+      setBusyRoomCode(null);
+    }
+  };
+
+  const handleGuestResumeRoom = async (room: MultiplayerRoomDoc) => {
+    const mySeat = room.seats.find((s) => !s.isBot && s.uid === viewerUid);
+    const effectiveName = (playerName.trim() || mySeat?.name || 'Player').slice(0, 18);
+    setBusy(true);
+    setBusyRoomCode(room.roomCode);
+    setErrorMsg(null);
+    try {
+      const { room: joined, session } = await joinMultiplayerRoom({
+        roomCode: room.roomCode,
+        playerName: effectiveName,
+        gender: mySeat?.gender ?? gender,
+        avatarId: mySeat?.avatarId ?? selectedAvatarId,
+        lang,
+      });
+      onSessionChange(session, joined);
+    } catch (err) {
+      handleFriendlyError(err);
+    } finally {
+      setBusy(false);
+      setBusyRoomCode(null);
+    }
+  };
+
+  const handleCancelRoom = async (roomCode: string) => {
+    setBusy(true);
+    setBusyRoomCode(roomCode);
+    setErrorMsg(null);
+    try {
+      await cancelMultiplayerRoom(roomCode);
+      setConfirmCancelCode(null);
+      setInProgressRooms((prev) => prev.filter((r) => r.roomCode !== roomCode));
+    } catch (err) {
+      handleFriendlyError(err);
+    } finally {
+      setBusy(false);
+      setBusyRoomCode(null);
     }
   };
 
@@ -201,7 +398,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         seatIndex,
         playerName: activeSession.playerName,
         gender,
-        avatarId: defaultAvatarId,
+        avatarId: selectedAvatarId,
         lang,
       });
       onSessionChange({ ...activeSession, seatIndex: nextSeat });
@@ -247,7 +444,6 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     try {
       await leaveMultiplayerRoom(activeRoom.roomCode, lang);
       onSessionChange(null, null);
-      setSavedSession(null);
     } finally {
       setBusy(false);
     }
@@ -356,6 +552,248 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               <option value="expert">Expert</option>
               <option value="guru">Guru</option>
             </select>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderInProgressCard = (room: MultiplayerRoomDoc) => {
+    const isMyHostedRoom = room.hostUid === viewerUid;
+    const hostSeat = room.seats.find((s) => !s.isBot && s.uid === room.hostUid) ?? room.seats[0];
+    const hostName = hostSeat?.name || (fr ? 'l’hôte' : 'Host');
+    const guestCanResume = isRoomReactivatedForGuest(room);
+    const isGreyedOut = !isMyHostedRoom && !guestCanResume;
+    const isConfirmingCancel = confirmCancelCode === room.roomCode;
+    const isBusyHere = busy && busyRoomCode === room.roomCode;
+    const updatedMs = getRoomTimestampMs(room.updatedAt) || getRoomTimestampMs(room.createdAt);
+    const hasStarted = Boolean(room.state);
+    const roundNumber = room.state?.roundNumber ?? 0;
+    const maxRounds = room.state?.maxRounds ?? 4;
+    const t1Score = room.state?.teamScores?.team1 ?? 0;
+    const t2Score = room.state?.teamScores?.team2 ?? 0;
+    const humanNames = room.seats.filter((s) => !s.isBot).map((s) => s.name);
+    const botNames = room.seats.filter((s) => s.isBot).map((s) => s.name);
+
+    const cardStyle = isGreyedOut
+      ? 'border-white/10 bg-slate-950/55 opacity-55 grayscale-[35%]'
+      : !isMyHostedRoom && guestCanResume
+        ? 'border-emerald-400/75 bg-emerald-950/35 ring-1 ring-emerald-400/30 shadow-lg shadow-emerald-950/50'
+        : 'border-amber-400/40 bg-slate-950/80';
+
+    return (
+      <div
+        key={room.roomCode}
+        data-testid={`mp-inprogress-card-${room.roomCode}`}
+        className={`rounded-2xl border p-3.5 space-y-2.5 transition-all ${cardStyle}`}
+      >
+        {/* Top row: Room Code, Tournament, Status badge */}
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <span className="font-mono-num text-sm font-black tracking-[0.18em] px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/50 text-amber-200">
+              {room.roomCode}
+            </span>
+            <span
+              className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md border ${
+                isMyHostedRoom
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                  : 'bg-sky-500/15 border-sky-400/40 text-sky-200'
+              }`}
+            >
+              {isMyHostedRoom ? (fr ? 'Hôte' : 'Host') : fr ? 'Joueur' : 'Player'}
+            </span>
+            {room.tournamentName && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/30 text-amber-200 truncate max-w-[160px]">
+                <Trophy className="w-3 h-3 shrink-0" />
+                <span className="truncate">{room.tournamentName}</span>
+              </span>
+            )}
+          </div>
+
+          <div className="shrink-0 text-right">
+            {!isMyHostedRoom ? (
+              guestCanResume ? (
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold px-2 py-1 rounded-lg bg-emerald-400/25 border border-emerald-300/60 text-emerald-200">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  {fr ? 'Réactivée par l’hôte' : 'Host Active'}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-800 border border-white/15 text-slate-300">
+                  <PauseCircle className="w-3 h-3" />
+                  {fr ? 'En pause' : 'Paused'}
+                </span>
+              )
+            ) : room.status === 'PAUSED' || room.hostActive === false ? (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200">
+                <PauseCircle className="w-3 h-3" />
+                {fr ? 'En pause' : 'Paused'}
+              </span>
+            ) : room.status === 'LOBBY' ? (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200">
+                {fr ? 'Salon' : 'Lobby'}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold px-2 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                {fr ? 'En cours' : 'Active'}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Teams & Scoreboard */}
+        <div className="rounded-xl bg-slate-900/80 border border-white/10 p-2.5 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-extrabold text-orange-300 truncate">
+              {room.team1Name}
+            </div>
+            {hasStarted && (
+              <div className="font-mono-num text-sm font-black text-white">
+                {t1Score.toLocaleString()}
+              </div>
+            )}
+          </div>
+          <div className="text-center px-2 shrink-0">
+            {hasStarted ? (
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-200 bg-amber-400/15 border border-amber-400/30 px-2 py-0.5 rounded-md">
+                {fr ? `Manche ${roundNumber}/${maxRounds}` : `Rd ${roundNumber}/${maxRounds}`}
+              </div>
+            ) : (
+              <div className="text-[10px] font-bold text-slate-400">
+                {fr ? 'Pas commencée' : 'Not started'}
+              </div>
+            )}
+          </div>
+          <div className="min-w-0 flex-1 text-right">
+            <div className="text-[11px] font-extrabold text-purple-300 truncate">
+              {room.team2Name}
+            </div>
+            {hasStarted && (
+              <div className="font-mono-num text-sm font-black text-white">
+                {t2Score.toLocaleString()}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Players + Last updated */}
+        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+          <div className="truncate min-w-0">
+            <span className="font-bold text-white">{humanNames.join(', ')}</span>
+            {botNames.length > 0 && (
+              <span className="text-slate-400">
+                {' '}
+                + {botNames.join(', ')} ({fr ? 'IA' : 'AI'})
+              </span>
+            )}
+          </div>
+          {updatedMs > 0 && (
+            <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 shrink-0">
+              <Clock className="w-3 h-3" />
+              {formatRelativeTime(updatedMs, fr)}
+            </span>
+          )}
+        </div>
+
+        {/* Action Row */}
+        {isMyHostedRoom ? (
+          isConfirmingCancel ? (
+            <div className="rounded-xl bg-rose-950/70 border border-rose-400/50 p-2.5 flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-rose-100">
+                {fr
+                  ? `Annuler définitivement la table ${room.roomCode} ?`
+                  : `Permanently cancel table ${room.roomCode}?`}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmCancelCode(null)}
+                  className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-slate-200 cursor-pointer"
+                >
+                  {fr ? 'Garder' : 'Keep'}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleCancelRoom(room.roomCode)}
+                  className="min-h-[34px] px-3 rounded-lg bg-rose-500 hover:bg-rose-400 text-xs font-extrabold text-white cursor-pointer"
+                >
+                  {isBusyHere
+                    ? fr
+                      ? 'Annulation...'
+                      : 'Cancelling...'
+                    : fr
+                      ? 'Oui, Annuler'
+                      : 'Yes, Cancel'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleHostResumeRoom(room)}
+                className="flex-1 min-h-[40px] px-3.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>
+                  {isBusyHere
+                    ? fr
+                      ? 'Reprise...'
+                      : 'Resuming...'
+                    : hasStarted
+                      ? fr
+                        ? 'Reprendre la Partie'
+                        : 'Resume Match'
+                      : fr
+                        ? 'Ouvrir le Salon'
+                        : 'Open Lobby'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmCancelCode(room.roomCode)}
+                aria-label={fr ? `Annuler la partie ${room.roomCode}` : `Cancel match ${room.roomCode}`}
+                className="min-h-[40px] px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{fr ? 'Annuler' : 'Cancel'}</span>
+              </button>
+            </div>
+          )
+        ) : guestCanResume ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleGuestResumeRoom(room)}
+            className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5 fill-current" />
+            <span>
+              {isBusyHere
+                ? fr
+                  ? 'Connexion...'
+                  : 'Rejoining...'
+                : hasStarted
+                  ? fr
+                    ? `Reprendre avec ${hostName}`
+                    : `Resume with ${hostName}`
+                  : fr
+                    ? `Rejoindre le Salon (${hostName})`
+                    : `Join Lobby (${hostName})`}
+            </span>
+          </button>
+        ) : (
+          <div className="w-full min-h-[38px] px-3 rounded-xl bg-slate-900/90 border border-white/10 text-slate-400 font-bold text-[11px] flex items-center justify-center gap-1.5 select-none">
+            <PauseCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {fr
+                ? `En attente que ${hostName} réactive cette partie`
+                : `Waiting for ${hostName} to resume this match`}
+            </span>
           </div>
         )}
       </div>
@@ -568,229 +1006,328 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               </div>
             </div>
           ) : (
-            /* Host or Join Setup Screen */
+            /* 3-Tab Multiplayer Hub: In Progress | Host Table | Join by Code */
             <div className="space-y-4">
-              {/* Reconnect Banner if previous active session exists */}
-              {savedSession && (
-                <div className="rounded-xl bg-amber-400/15 border border-amber-400/45 p-3 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-extrabold text-amber-200">
-                      {fr
-                        ? `Table active détectée : ${savedSession.roomCode}`
-                        : `Active Table Found: ${savedSession.roomCode}`}
-                    </div>
-                    <div className="text-[11px] text-amber-100/80 truncate">
-                      {fr ? 'Reconnectez-vous à votre siège' : 'Reconnect to your seat'} ({savedSession.playerName})
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleJoinRoom(savedSession.roomCode)}
-                    className="min-h-[36px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer shrink-0"
-                  >
-                    {fr ? 'Rejoindre' : 'Reconnect'}
-                  </button>
-                </div>
-              )}
-
-              {/* Host vs Join Toggle */}
-              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950 border border-white/10">
+              {/* Tab Bar */}
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-950 border border-white/10">
                 <button
                   type="button"
                   onClick={() => {
+                    userPickedTabRef.current = true;
+                    setTab('inProgress');
+                    setErrorMsg(null);
+                  }}
+                  className={`min-h-[40px] px-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                    tab === 'inProgress'
+                      ? 'bg-amber-400 text-slate-950 shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <ListChecks className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{fr ? 'En cours' : 'In Progress'}</span>
+                  {inProgressRooms.length > 0 && (
+                    <span
+                      className={`text-[10px] font-black px-1.5 py-0.5 rounded-md ${
+                        tab === 'inProgress'
+                          ? 'bg-slate-950 text-amber-300'
+                          : 'bg-amber-400/25 text-amber-200'
+                      }`}
+                    >
+                      {inProgressRooms.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    userPickedTabRef.current = true;
                     setTab('host');
                     setErrorMsg(null);
                   }}
-                  className={`min-h-[40px] rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`min-h-[40px] px-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     tab === 'host'
                       ? 'bg-emerald-400 text-slate-950 shadow'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  <Users className="w-4 h-4" />
-                  {fr ? 'Créer une Table' : 'Host Table'}
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{fr ? 'Créer' : 'Host'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
+                    userPickedTabRef.current = true;
                     setTab('join');
                     setErrorMsg(null);
                   }}
-                  className={`min-h-[40px] rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`min-h-[40px] px-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                     tab === 'join'
                       ? 'bg-sky-400 text-slate-950 shadow'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
-                  <Wifi className="w-4 h-4" />
-                  {fr ? 'Rejoindre par Code' : 'Join by Code'}
+                  <Wifi className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{fr ? 'Rejoindre' : 'Join'}</span>
                 </button>
               </div>
 
-              {/* Player Name + Gender */}
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
-                  {fr ? 'Votre Nom' : 'Your Name'}
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    maxLength={18}
-                    value={playerName}
-                    onChange={(e) => setPlayerName(e.target.value)}
-                    placeholder={fr ? 'ex. Gilles' : 'e.g. Gilles'}
-                    className="flex-1 min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-emerald-400"
-                  />
-                  <div className="flex items-center rounded-xl bg-slate-950 border border-white/15 p-0.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setGender('male')}
-                      className={`min-h-[36px] px-2.5 rounded-lg text-xs font-extrabold cursor-pointer ${
-                        gender === 'male' ? 'bg-sky-500 text-slate-950' : 'text-slate-400'
-                      }`}
-                    >
-                      M
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setGender('female')}
-                      className={`min-h-[36px] px-2.5 rounded-lg text-xs font-extrabold cursor-pointer ${
-                        gender === 'female' ? 'bg-pink-400 text-slate-950' : 'text-slate-400'
-                      }`}
-                    >
-                      F
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {tab === 'host' ? (
+              {tab === 'inProgress' ? (
                 <div className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-extrabold uppercase tracking-wider text-orange-300">
-                        {fr ? 'Nom Équipe 1' : 'Team 1 Name'}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={24}
-                        value={team1Name}
-                        onChange={(e) => setTeam1Name(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-slate-950 border border-orange-400/40 text-sm font-bold text-white focus:outline-none focus:border-orange-300"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-extrabold uppercase tracking-wider text-purple-300">
-                        {fr ? 'Nom Équipe 2' : 'Team 2 Name'}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={24}
-                        value={team2Name}
-                        onChange={(e) => setTeam2Name(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-slate-950 border border-purple-400/40 text-sm font-bold text-white focus:outline-none focus:border-purple-300"
-                      />
-                    </div>
+                  <div className="rounded-xl bg-slate-950/70 border border-white/10 p-3 text-[11px] text-slate-300 leading-relaxed">
+                    {fr
+                      ? 'Les parties multijoueur non terminées sont sauvegardées automatiquement. L’hôte peut reprendre ou annuler une partie à tout moment — dès que l’hôte la réactive, elle s’illumine sur l’écran des autres joueurs.'
+                      : 'Unfinished multiplayer matches are saved automatically. The host can resume or cancel a match anytime—once the host resumes a table, it lights up on the other players’ screens while other paused matches stay greyed out.'}
                   </div>
 
-                  {/* Optional Persistent Tournament / Group Name */}
-                  <div className="space-y-1.5 rounded-xl bg-slate-950/70 border border-amber-400/25 p-3">
-                    <label className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                      <Trophy className="w-3.5 h-3.5" />
-                      {fr
-                        ? 'Nom du Tournoi / Groupe (Optionnel)'
-                        : 'Tournament / Group Name (Optional)'}
+                  {roomsLoading ? (
+                    <div className="rounded-2xl border border-white/10 bg-slate-950/60 p-8 flex items-center justify-center gap-2 text-xs font-bold text-slate-300">
+                      <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
+                      <span>
+                        {fr
+                          ? 'Chargement de vos parties en cours...'
+                          : 'Loading your games in progress...'}
+                      </span>
+                    </div>
+                  ) : inProgressRooms.length === 0 ? (
+                    <div className="rounded-2xl border border-white/10 bg-slate-950/60 p-6 text-center space-y-3">
+                      <div className="text-sm font-extrabold text-white">
+                        {fr
+                          ? 'Aucune partie multijoueur en cours'
+                          : 'No Multiplayer Games in Progress'}
+                      </div>
+                      <p className="text-xs text-slate-400 max-w-sm mx-auto">
+                        {fr
+                          ? 'Créez une table ou rejoignez un ami par code. Vous pourrez mettre en pause et reprendre vos parties sur plusieurs jours.'
+                          : 'Host a new table or join a friend by room code. Unfinished matches stay saved here so you can pause and finish them days later.'}
+                      </p>
+                      <div className="flex items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            userPickedTabRef.current = true;
+                            setTab('host');
+                          }}
+                          className="min-h-[38px] px-3.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs cursor-pointer"
+                        >
+                          {fr ? 'Créer une Table' : 'Host Table'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            userPickedTabRef.current = true;
+                            setTab('join');
+                          }}
+                          className="min-h-[38px] px-3.5 rounded-xl bg-sky-400/20 hover:bg-sky-400/30 border border-sky-400/40 text-sky-200 font-extrabold text-xs cursor-pointer"
+                        >
+                          {fr ? 'Rejoindre par Code' : 'Join by Code'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {inProgressRooms.map((room) => renderInProgressCard(room))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {/* Player Name + Gender + Quick Saved Profiles */}
+                  <div className="space-y-2">
+                    <label className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
+                      {fr ? 'Votre Nom (synchronisé avec les autres téléphones)' : 'Your Name (Synced to All Phones)'}
                     </label>
-                    <input
-                      type="text"
-                      maxLength={32}
-                      value={tournamentName}
-                      onChange={(e) => setTournamentName(e.target.value)}
-                      placeholder={fr ? 'ex. Rimouski 2026' : 'e.g. Rimouski 2026'}
-                      className="w-full min-h-[40px] px-3 rounded-xl bg-slate-900 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-amber-400"
-                    />
-                    <p className="text-[11px] text-slate-400 leading-snug">
-                      {fr
-                        ? 'Réutilisez le même nom de tournoi des semaines plus tard pour cumuler toutes vos parties dans un même classement partagé.'
-                        : 'Reuse the same tournament name weeks later to accumulate every match into one shared leaderboard.'}
-                    </p>
-                    {recentTournaments.length > 0 && (
-                      <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                    <div className="flex items-center gap-2">
+                      <PlayerAvatar
+                        name={playerName || 'Player'}
+                        gender={gender}
+                        avatarId={selectedAvatarId}
+                        size="sm"
+                      />
+                      <input
+                        type="text"
+                        maxLength={18}
+                        value={playerName}
+                        onChange={(e) => setPlayerName(e.target.value)}
+                        placeholder={fr ? 'ex. Gilles' : 'e.g. Gilles'}
+                        className="flex-1 min-h-[42px] px-3 rounded-xl bg-slate-950 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-emerald-400"
+                      />
+                      <div className="flex items-center rounded-xl bg-slate-950 border border-white/15 p-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setGender('male')}
+                          className={`min-h-[36px] px-2.5 rounded-lg text-xs font-extrabold cursor-pointer ${
+                            gender === 'male' ? 'bg-sky-500 text-slate-950' : 'text-slate-400'
+                          }`}
+                        >
+                          M
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setGender('female')}
+                          className={`min-h-[36px] px-2.5 rounded-lg text-xs font-extrabold cursor-pointer ${
+                            gender === 'female' ? 'bg-pink-400 text-slate-950' : 'text-slate-400'
+                          }`}
+                        >
+                          F
+                        </button>
+                      </div>
+                    </div>
+
+                    {humanProfiles.length > 0 && (
+                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                         <span className="text-[10px] font-bold text-slate-400">
-                          {fr ? 'Récents :' : 'Recent:'}
+                          {fr ? 'Profils créés :' : 'Your Profiles:'}
                         </span>
-                        {recentTournaments.slice(0, 4).map((rt) => (
-                          <button
-                            key={rt.tournamentId}
-                            type="button"
-                            onClick={() => setTournamentName(rt.name)}
-                            className={`text-[11px] font-bold px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
-                              slugifyTournamentName(tournamentName) === rt.tournamentId
-                                ? 'bg-amber-400/25 border-amber-300 text-amber-200'
-                                : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
-                            }`}
-                          >
-                            {rt.name}
-                          </button>
-                        ))}
+                        {humanProfiles.map((hp) => {
+                          const isSelected =
+                            playerName.trim().toLowerCase() === hp.name.trim().toLowerCase();
+                          return (
+                            <button
+                              key={hp.id}
+                              type="button"
+                              onClick={() => handleSelectSavedProfile(hp)}
+                              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-emerald-400/20 border-emerald-400 text-emerald-200'
+                                  : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                              }`}
+                            >
+                              <span>{hp.name}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleCreateRoom}
-                    className="w-full min-h-[46px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer"
-                  >
-                    <Users className="w-4 h-4" />
-                    <span>
-                      {busy
-                        ? fr
-                          ? 'Création de la table...'
-                          : 'Creating Table...'
-                        : fr
-                          ? 'Créer la Table & Obtenir le Code'
-                          : 'Create Table & Get Room Code'}
-                    </span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="space-y-1.5">
-                    <label className="text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
-                      {fr ? 'Code de Table (4 caractères)' : 'Room Code (4 characters)'}
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={6}
-                      value={joinCode}
-                      onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
-                      placeholder="K7M4"
-                      autoCapitalize="characters"
-                      autoCorrect="off"
-                      className="w-full min-h-[52px] px-4 rounded-xl bg-slate-950 border-2 border-sky-400/50 text-center font-mono-num text-2xl font-black tracking-[0.25em] text-amber-300 uppercase focus:outline-none focus:border-sky-300"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy || joinCode.length < 4}
-                    onClick={() => handleJoinRoom()}
-                    className="w-full min-h-[46px] px-4 rounded-xl bg-sky-400 hover:bg-sky-300 disabled:opacity-50 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer"
-                  >
-                    <Wifi className="w-4 h-4" />
-                    <span>
-                      {busy
-                        ? fr
-                          ? 'Connexion à la table...'
-                          : 'Joining Table...'
-                        : fr
-                          ? 'Rejoindre la Table'
-                          : 'Join Table'}
-                    </span>
-                  </button>
-                </div>
+                  {tab === 'host' ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-extrabold uppercase tracking-wider text-orange-300">
+                            {fr ? 'Nom Équipe 1' : 'Team 1 Name'}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={24}
+                            value={team1Name}
+                            onChange={(e) => setTeam1Name(e.target.value)}
+                            className="w-full min-h-[40px] px-3 rounded-xl bg-slate-950 border border-orange-400/40 text-sm font-bold text-white focus:outline-none focus:border-orange-300"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-extrabold uppercase tracking-wider text-purple-300">
+                            {fr ? 'Nom Équipe 2' : 'Team 2 Name'}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={24}
+                            value={team2Name}
+                            onChange={(e) => setTeam2Name(e.target.value)}
+                            className="w-full min-h-[40px] px-3 rounded-xl bg-slate-950 border border-purple-400/40 text-sm font-bold text-white focus:outline-none focus:border-purple-300"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Optional Persistent Tournament / Group Name */}
+                      <div className="space-y-1.5 rounded-xl bg-slate-950/70 border border-amber-400/25 p-3">
+                        <label className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                          <Trophy className="w-3.5 h-3.5" />
+                          {fr
+                            ? 'Nom du Tournoi / Groupe (Optionnel)'
+                            : 'Tournament / Group Name (Optional)'}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={32}
+                          value={tournamentName}
+                          onChange={(e) => setTournamentName(e.target.value)}
+                          placeholder={fr ? 'ex. Rimouski 2026' : 'e.g. Rimouski 2026'}
+                          className="w-full min-h-[40px] px-3 rounded-xl bg-slate-900 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-amber-400"
+                        />
+                        <p className="text-[11px] text-slate-400 leading-snug">
+                          {fr
+                            ? 'Réutilisez le même nom de tournoi des semaines plus tard pour cumuler toutes vos parties dans un même classement partagé.'
+                            : 'Reuse the same tournament name weeks later to accumulate every match into one shared leaderboard.'}
+                        </p>
+                        {recentTournaments.length > 0 && (
+                          <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                            <span className="text-[10px] font-bold text-slate-400">
+                              {fr ? 'Récents :' : 'Recent:'}
+                            </span>
+                            {recentTournaments.slice(0, 4).map((rt) => (
+                              <button
+                                key={rt.tournamentId}
+                                type="button"
+                                onClick={() => setTournamentName(rt.name)}
+                                className={`text-[11px] font-bold px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
+                                  slugifyTournamentName(tournamentName) === rt.tournamentId
+                                    ? 'bg-amber-400/25 border-amber-300 text-amber-200'
+                                    : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                                }`}
+                              >
+                                {rt.name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleCreateRoom}
+                        className="w-full min-h-[46px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+                      >
+                        <Users className="w-4 h-4" />
+                        <span>
+                          {busy
+                            ? fr
+                              ? 'Création de la table...'
+                              : 'Creating Table...'
+                            : fr
+                              ? 'Créer la Table & Obtenir le Code'
+                              : 'Create Table & Get Room Code'}
+                        </span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
+                          {fr ? 'Code de Table (4 caractères)' : 'Room Code (4 characters)'}
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={6}
+                          value={joinCode}
+                          onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
+                          placeholder="K7M4"
+                          autoCapitalize="characters"
+                          autoCorrect="off"
+                          className="w-full min-h-[52px] px-4 rounded-xl bg-slate-950 border-2 border-sky-400/50 text-center font-mono-num text-2xl font-black tracking-[0.25em] text-amber-300 uppercase focus:outline-none focus:border-sky-300"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy || joinCode.length < 4}
+                        onClick={() => handleJoinRoom()}
+                        className="w-full min-h-[46px] px-4 rounded-xl bg-sky-400 hover:bg-sky-300 disabled:opacity-50 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer"
+                      >
+                        <Wifi className="w-4 h-4" />
+                        <span>
+                          {busy
+                            ? fr
+                              ? 'Connexion à la table...'
+                              : 'Joining Table...'
+                            : fr
+                              ? 'Rejoindre la Table'
+                              : 'Join Table'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

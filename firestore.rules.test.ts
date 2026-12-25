@@ -38,9 +38,15 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
   const listMatches = rulesSource.match(/allow list: if isVerifiedOwner\(userId\)[\s\S]*?resource\.data\.ownerId == request\.auth\.uid/g);
   assert.equal(listMatches?.length, 3);
 
-  // /users, /rooms, and /tournaments forbid collection scraping via list
+  // /users and /tournaments forbid collection scraping via list
   const denyListMatches = rulesSource.match(/allow list: if false;/g);
-  assert.equal(denyListMatches?.length, 3);
+  assert.equal(denyListMatches?.length, 2);
+
+  // /rooms enforces member-scoped list queries so users only see their own seated games
+  assert.match(
+    rulesSource,
+    /match \/rooms\/\{roomCode\}[\s\S]*?allow list: if isSignedIn\(\) && request\.auth\.uid in resource\.data\.memberUids;/
+  );
 
   // /feedback restricts read/list/update/delete strictly to isAppAdmin()
   assert.match(rulesSource, /match \/feedback\/\{feedbackId\}[\s\S]*?allow get: if isAppAdmin\(\)/);
@@ -67,6 +73,9 @@ test('firestore.rules enforces Dirty Dozen schema bounds synchronized with fireb
   assert.match(rulesSource, new RegExp(`data\\.message\\.size\\(\\)\\s*<=\\s*${fbProps.message.maxLength}`));
   assert.match(rulesSource, /data\.botId\.matches\('\^bot_\(\[0-9\]\|1\[0-5\]\)\$'\)/);
   assert.match(rulesSource, /existing\(\)\.status != 'FINISHED'/);
+  assert.match(rulesSource, /existing\(\)\.status != 'CANCELLED'/);
+  assert.match(rulesSource, /data\.status == 'PAUSED'/);
+  assert.match(rulesSource, /\(!\('hostActive' in data\) \|\| data\.hostActive is bool\)/);
   assert.match(rulesSource, /incoming\(\)\.gameVersion == existing\(\)\.gameVersion \+ 1/);
   assert.match(rulesSource, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rulesSource, /incoming\(\)\.updatedAt == request\.time/);
