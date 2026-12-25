@@ -37,6 +37,7 @@ import {
   normalizeSkillAvatarId,
 } from './players';
 import { OperationType, auth, db, handleFirestoreError } from '../firebase';
+import { TableReactionKey } from '../components/TableReactionsBar';
 
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const STORAGE_ACTIVE_MP_SESSION_KEY = 'canasta_active_mp_session_v1';
@@ -65,6 +66,15 @@ export interface PendingGoOutRequest {
   partnerHasThree: boolean;
 }
 
+export interface RoomReaction {
+  id: string;
+  reactionKey: TableReactionKey;
+  senderUid: string;
+  senderSeatIndex: 0 | 1 | 2 | 3;
+  senderName: string;
+  sentAtMs: number;
+}
+
 export interface MultiplayerRoomDoc {
   roomCode: string;
   hostUid: string;
@@ -79,6 +89,7 @@ export interface MultiplayerRoomDoc {
   gameVersion: number;
   state: GameState | null;
   pendingGoOutRequest: PendingGoOutRequest | null;
+  lastReaction?: RoomReaction | null;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1134,6 +1145,36 @@ export async function pushRoomGameState(
         updatedAt: serverTimestamp(),
       });
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function sendRoomReaction(params: {
+  roomCode: string;
+  reactionKey: TableReactionKey;
+  seatIndex: 0 | 1 | 2 | 3;
+  senderName: string;
+}): Promise<RoomReaction | null> {
+  const uid = auth.currentUser?.uid;
+  const code = normalizeRoomCode(params.roomCode);
+  if (!uid || !isValidRoomCodeClient(code)) return null;
+  const cleanName = params.senderName.trim().slice(0, 18) || 'Player';
+  const reaction: RoomReaction = {
+    id: `rx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    reactionKey: params.reactionKey,
+    senderUid: uid,
+    senderSeatIndex: params.seatIndex,
+    senderName: cleanName,
+    sentAtMs: Date.now(),
+  };
+  const path = `rooms/${code}`;
+  try {
+    await updateDoc(doc(db, 'rooms', code), {
+      lastReaction: reaction,
+      updatedAt: serverTimestamp(),
+    });
+    return reaction;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

@@ -10,6 +10,7 @@ import {
   PauseCircle,
   Play,
   RefreshCw,
+  Share2,
   Trash2,
   Trophy,
   UserCheck,
@@ -144,7 +145,8 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   const [confirmCancelCode, setConfirmCancelCode] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [anonAuthBlocked, setAnonAuthBlocked] = useState(false);
-  const [copiedKind, setCopiedKind] = useState<'code' | 'link' | null>(null);
+  const [copiedKind, setCopiedKind] = useState<'code' | 'link' | 'share' | null>(null);
+  const [sharedRoomCode, setSharedRoomCode] = useState<string | null>(null);
   const [recentTournaments, setRecentTournaments] = useState<RecentTournamentEntry[]>([]);
   const [inProgressRooms, setInProgressRooms] = useState<MultiplayerRoomDoc[]>([]);
   const [roomsLoading, setRoomsLoading] = useState(false);
@@ -463,6 +465,43 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     }
   };
 
+  const handleShareInvite = async (roomCode: string, tournamentLabel?: string) => {
+    if (typeof window === 'undefined') return;
+    const inviteUrl = `${window.location.origin}/?room=${roomCode}`;
+    const title = fr
+      ? `Invitation Canasta · Table ${roomCode}`
+      : `Canasta Invite · Table ${roomCode}`;
+    const text = fr
+      ? `Rejoins ma table de Canasta Hand & Foot${tournamentLabel ? ` (${tournamentLabel})` : ''} — Code : ${roomCode}`
+      : `Join my Canasta Hand & Foot table${tournamentLabel ? ` (${tournamentLabel})` : ''} — Code: ${roomCode}`;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title, text, url: inviteUrl });
+        setCopiedKind('share');
+        setSharedRoomCode(roomCode);
+        window.setTimeout(() => {
+          setCopiedKind(null);
+          setSharedRoomCode(null);
+        }, 2200);
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(`${text}\n${inviteUrl}`).then(() => {
+        setCopiedKind('share');
+        setSharedRoomCode(roomCode);
+        window.setTimeout(() => {
+          setCopiedKind(null);
+          setSharedRoomCode(null);
+        }, 2200);
+      });
+    }
+  };
+
   const renderSeatCard = (seatIndex: 0 | 1 | 2 | 3, accent: 'orange' | 'purple') => {
     if (!activeRoom || !activeSession) return null;
     const seat = activeRoom.seats[seatIndex];
@@ -755,6 +794,29 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               <button
                 type="button"
                 disabled={busy}
+                onClick={() => void handleShareInvite(room.roomCode, room.tournamentName)}
+                aria-label={fr ? `Partager le lien ${room.roomCode}` : `Share invite link ${room.roomCode}`}
+                title={fr ? 'Partager lien d’invitation' : 'Share Invite Link'}
+                className="min-h-[40px] px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              >
+                {sharedRoomCode === room.roomCode ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-300" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {sharedRoomCode === room.roomCode
+                    ? fr
+                      ? 'Partagé'
+                      : 'Shared'
+                    : fr
+                      ? 'Inviter'
+                      : 'Invite'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
                 onClick={() => setConfirmCancelCode(room.roomCode)}
                 aria-label={fr ? `Annuler la partie ${room.roomCode}` : `Cancel match ${room.roomCode}`}
                 className="min-h-[40px] px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
@@ -876,8 +938,30 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 <div className="flex items-center justify-center gap-2 flex-wrap">
                   <button
                     type="button"
+                    onClick={() =>
+                      void handleShareInvite(activeRoom.roomCode, activeRoom.tournamentName)
+                    }
+                    className="min-h-[38px] px-3.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 shadow cursor-pointer"
+                  >
+                    {copiedKind === 'share' ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Share2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {copiedKind === 'share'
+                        ? fr
+                          ? 'Invitation partagée !'
+                          : 'Invite Shared!'
+                        : fr
+                          ? 'Partager l’Invitation'
+                          : 'Share Invite'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleCopy('code')}
-                    className="min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-extrabold text-white flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-extrabold text-white flex items-center gap-1.5 cursor-pointer"
                   >
                     {copiedKind === 'code' ? (
                       <Check className="w-3.5 h-3.5 text-emerald-300" />
@@ -897,7 +981,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleCopy('link')}
-                    className="min-h-[36px] px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/40 text-xs font-extrabold text-emerald-200 flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-extrabold text-emerald-200 flex items-center gap-1.5 cursor-pointer"
                   >
                     {copiedKind === 'link' ? (
                       <Check className="w-3.5 h-3.5 text-emerald-300" />
@@ -908,10 +992,10 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                       {copiedKind === 'link'
                         ? fr
                           ? 'Lien copié !'
-                          : 'Invite Link Copied!'
+                          : 'Link Copied!'
                         : fr
-                          ? 'Copier Lien d’Invitation'
-                          : 'Copy Invite Link'}
+                          ? 'Copier Lien'
+                          : 'Copy Link'}
                     </span>
                   </button>
                 </div>

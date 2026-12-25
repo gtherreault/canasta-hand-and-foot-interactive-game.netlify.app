@@ -25,11 +25,29 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle baize felt texture */
+/* Subtle baize felt texture + theme variants */
 .felt-table {
   background-color: #0b3622;
   background-image:
     radial-gradient(ellipse at 50% 35%, rgba(22, 101, 62, 0.55) 0%, rgba(10, 46, 29, 0.85) 65%, rgba(6, 29, 18, 0.98) 100%);
+}
+
+.felt-table[data-felt-theme="navy"] {
+  background-color: #091a36;
+  background-image:
+    radial-gradient(ellipse at 50% 35%, rgba(29, 66, 120, 0.55) 0%, rgba(13, 33, 66, 0.88) 65%, rgba(7, 19, 39, 0.98) 100%);
+}
+
+.felt-table[data-felt-theme="burgundy"] {
+  background-color: #360c18;
+  background-image:
+    radial-gradient(ellipse at 50% 35%, rgba(109, 25, 48, 0.55) 0%, rgba(59, 13, 26, 0.88) 65%, rgba(34, 6, 14, 0.98) 100%);
+}
+
+.felt-table[data-felt-theme="mahogany"] {
+  background-color: #2c170d;
+  background-image:
+    radial-gradient(ellipse at 50% 35%, rgba(92, 50, 29, 0.55) 0%, rgba(49, 26, 15, 0.88) 65%, rgba(28, 14, 7, 0.98) 100%);
 }
 
 /* Hide scrollbars cleanly for horizontal card fans on iOS */

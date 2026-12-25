@@ -16,6 +16,7 @@ interface PlayingCardProps {
   size?: 'sm' | 'md' | 'lg';
   overlap?: boolean;
   dimmed?: boolean;
+  coachSuggested?: boolean;
 }
 
 const SUIT_SYMBOL: Record<Suit, string> = {
@@ -40,6 +41,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   size = 'lg',
   overlap = false,
   dimmed = false,
+  coachSuggested = false,
 }) => {
   const isRed = card.suit === 'hearts' || card.suit === 'diamonds';
   const wild = isWildCard(card);
@@ -79,7 +81,9 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
         ? 'ring-2 ring-emerald-400 border-emerald-500 shadow-[0_8px_18px_rgba(16,185,129,0.35)]'
         : pairedBadge
           ? 'ring-2 ring-emerald-300/80 border-emerald-400 shadow-md'
-          : 'border border-slate-300/90 shadow-md';
+          : coachSuggested
+            ? 'ring-2 ring-sky-400/90 border-sky-400 shadow-[0_6px_16px_rgba(56,189,248,0.35)]'
+            : 'border border-slate-300/90 shadow-md';
 
   const marginLeft = overlap ? (size === 'sm' ? '-ml-5' : '-ml-5 sm:-ml-6') : '';
 

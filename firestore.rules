@@ -147,6 +147,50 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRoomReaction(rx) {
+      return rx is map
+        && rx.keys().hasAll([
+          'id',
+          'reactionKey',
+          'senderUid',
+          'senderSeatIndex',
+          'senderName',
+          'sentAtMs'
+        ])
+        && rx.keys().hasOnly([
+          'id',
+          'reactionKey',
+          'senderUid',
+          'senderSeatIndex',
+          'senderName',
+          'sentAtMs'
+        ])
+        && rx.id is string
+        && rx.id.size() >= 1
+        && rx.id.size() <= 40
+        && rx.reactionKey is string
+        && (
+          rx.reactionKey == 'nice_canasta'
+          || rx.reactionKey == 'good_game'
+          || rx.reactionKey == 'great_play'
+          || rx.reactionKey == 'taking_pile'
+          || rx.reactionKey == 'uh_oh'
+          || rx.reactionKey == 'one_sec'
+          || rx.reactionKey == 'your_turn'
+          || rx.reactionKey == 'cheers'
+        )
+        && rx.senderUid is string
+        && isValidId(rx.senderUid)
+        && rx.senderSeatIndex is int
+        && rx.senderSeatIndex >= 0
+        && rx.senderSeatIndex <= 3
+        && rx.senderName is string
+        && rx.senderName.size() >= 1
+        && rx.senderName.size() <= 18
+        && rx.sentAtMs is int
+        && rx.sentAtMs > 0;
+    }
+
     function isValidRoom(data, roomCode) {
       return data.keys().hasAll([
           'roomCode',
@@ -178,6 +222,7 @@ service cloud.firestore {
           'gameVersion',
           'state',
           'pendingGoOutRequest',
+          'lastReaction',
           'createdAt',
           'updatedAt'
         ])
@@ -220,6 +265,7 @@ service cloud.firestore {
         && data.gameVersion >= 0
         && (data.state == null || data.state is map)
         && (data.pendingGoOutRequest == null || data.pendingGoOutRequest is map)
+        && (!('lastReaction' in data) || data.lastReaction == null || isValidRoomReaction(data.lastReaction))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -534,6 +580,17 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status',
               'hostActive',
+              'updatedAt'
+            ])
+          )
+          // Action 5: Seated member sends a quick table reaction during Lobby or Playing
+          || (
+            (existing().status == 'LOBBY' || existing().status == 'PLAYING')
+            && request.auth.uid in existing().memberUids
+            && incoming().lastReaction is map
+            && incoming().lastReaction.senderUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastReaction',
               'updatedAt'
             ])
           )

@@ -37,6 +37,9 @@ import {
   Plus,
   Wifi,
   MessageSquare,
+  Palette,
+  GraduationCap,
+  Heart,
 } from 'lucide-react';
 import {
   User as FirebaseUser,
@@ -134,6 +137,24 @@ import { AdminModal } from './components/AdminModal';
 import { IntroSequenceOverlay } from './components/IntroSequenceOverlay';
 import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
 import { FeedbackModal } from './components/FeedbackModal';
+import { ThemePickerModal } from './components/ThemePickerModal';
+import { CommunityModal } from './components/CommunityModal';
+import {
+  TableReactionKey,
+  TableReactionToast,
+  TableReactionsTrigger,
+} from './components/TableReactionsBar';
+import {
+  CardBackThemeId,
+  TableFeltThemeId,
+  getCardBackTheme,
+  loadSavedCardBackTheme,
+  loadSavedCoachMode,
+  loadSavedFeltTheme,
+  saveCardBackTheme,
+  saveCoachMode,
+  saveFeltTheme,
+} from './data/tableThemes';
 import { isAdminFeedbackEmail } from './data/feedback';
 import {
   ActiveMultiplayerSession,
@@ -150,6 +171,7 @@ import {
   pushRoomGameState,
   recordMatchToSharedTournament,
   saveActiveMultiplayerSession,
+  sendRoomReaction,
   shuffleMultiplayerPersonalDeck,
   startMultiplayerRoundAfterCut,
   submitMultiplayerCut22,
@@ -593,6 +615,18 @@ export default function App() {
   const [partnerHighlightFlash, setPartnerHighlightFlash] = useState(false);
   const [teamSetupModalOpen, setTeamSetupModalOpen] = useState(false);
   const [gameSetupModalOpen, setGameSetupModalOpen] = useState(false);
+  const [feltTheme, setFeltTheme] = useState<TableFeltThemeId>(() => loadSavedFeltTheme());
+  const [cardBackTheme, setCardBackTheme] = useState<CardBackThemeId>(() => loadSavedCardBackTheme());
+  const [coachMode, setCoachMode] = useState<boolean>(() => loadSavedCoachMode());
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [communityModalOpen, setCommunityModalOpen] = useState(false);
+  const [reactionsPickerOpen, setReactionsPickerOpen] = useState(false);
+  const [reactionCooldown, setReactionCooldown] = useState(false);
+  const [activeReactionToast, setActiveReactionToast] = useState<{
+    id: string;
+    senderName: string;
+    reactionKey: TableReactionKey;
+  } | null>(null);
   const [turnMeldHistory, setTurnMeldHistory] = useState<GameState[]>([]);
   const [partnerAskModal, setPartnerAskModal] = useState<{
     approved: boolean;
@@ -608,6 +642,9 @@ export default function App() {
   const footPopupTimerRef = useRef<number | null>(null);
   const savedFlashTimerRef = useRef<number | null>(null);
   const partnerFlashTimerRef = useRef<number | null>(null);
+  const reactionToastTimerRef = useRef<number | null>(null);
+  const reactionCooldownTimerRef = useRef<number | null>(null);
+  const lastHandledReactionIdRef = useRef<string | null>(null);
   const teamSetupRef = useRef<HTMLDivElement | null>(null);
   const suppressClickCardIdRef = useRef<string | null>(null);
   const prevInFootRef = useRef<boolean[]>([false, false, false, false]);
@@ -615,6 +652,83 @@ export default function App() {
 
   const t = COPY[lang];
   const fr = lang === 'fr';
+  const activeCardBack = getCardBackTheme(cardBackTheme);
+
+  const coachHint = useMemo<PlayerHint | null>(() => {
+    if (!coachMode || !game || game.status !== 'PLAYING') return null;
+    if (game.currentPlayerIndex !== localSeatIndex) return null;
+    return computeStrategicHint(game, localSeatIndex);
+  }, [coachMode, game, localSeatIndex]);
+
+  const handleChangeFeltTheme = (nextTheme: TableFeltThemeId) => {
+    soundFx.playTap();
+    setFeltTheme(nextTheme);
+    saveFeltTheme(nextTheme);
+  };
+
+  const handleChangeCardBackTheme = (nextCardBack: CardBackThemeId) => {
+    soundFx.playTap();
+    setCardBackTheme(nextCardBack);
+    saveCardBackTheme(nextCardBack);
+  };
+
+  const handleToggleCoachMode = (enabled: boolean) => {
+    soundFx.playTap();
+    setCoachMode(enabled);
+    saveCoachMode(enabled);
+  };
+
+  const showReactionToast = useCallback(
+    (id: string, senderName: string, reactionKey: TableReactionKey) => {
+      lastHandledReactionIdRef.current = id;
+      setActiveReactionToast({ id, senderName, reactionKey });
+      soundFx.playReaction();
+      if (reactionToastTimerRef.current) {
+        window.clearTimeout(reactionToastTimerRef.current);
+      }
+      reactionToastTimerRef.current = window.setTimeout(() => {
+        setActiveReactionToast(null);
+      }, 3600);
+    },
+    []
+  );
+
+  const handleSendTableReaction = (reactionKey: TableReactionKey) => {
+    if (reactionCooldown) return;
+    setReactionsPickerOpen(false);
+    setReactionCooldown(true);
+    if (reactionCooldownTimerRef.current) {
+      window.clearTimeout(reactionCooldownTimerRef.current);
+    }
+    reactionCooldownTimerRef.current = window.setTimeout(() => {
+      setReactionCooldown(false);
+    }, 2500);
+
+    const senderName =
+      game?.players[localSeatIndex]?.name ||
+      mpSession?.playerName ||
+      humanSetup.name ||
+      'Player';
+
+    if (mpSession) {
+      void sendRoomReaction({
+        roomCode: mpSession.roomCode,
+        reactionKey,
+        seatIndex: localSeatIndex,
+        senderName,
+      })
+        .then((sent) => {
+          if (sent) {
+            showReactionToast(sent.id, sent.senderName, sent.reactionKey);
+          }
+        })
+        .catch((err) => {
+          console.error('Could not send table reaction:', err);
+        });
+    } else {
+      showReactionToast(`local_${Date.now()}`, senderName, reactionKey);
+    }
+  };
 
   const clearJustDrawn = () => {
     if (justDrawnTimerRef.current) {
@@ -645,6 +759,8 @@ export default function App() {
       if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
       if (savedFlashTimerRef.current) window.clearTimeout(savedFlashTimerRef.current);
       if (partnerFlashTimerRef.current) window.clearTimeout(partnerFlashTimerRef.current);
+      if (reactionToastTimerRef.current) window.clearTimeout(reactionToastTimerRef.current);
+      if (reactionCooldownTimerRef.current) window.clearTimeout(reactionCooldownTimerRef.current);
     };
   }, []);
 
@@ -830,6 +946,17 @@ export default function App() {
         if ((room.status === 'PLAYING' || room.status === 'FINISHED') && room.state) {
           setGame(room.state);
           setMpLobbyOpen(false);
+
+          // Deliver live table reactions from other players (ignoring stale reactions older than 25s)
+          const rx = room.lastReaction;
+          if (
+            rx &&
+            rx.id &&
+            rx.id !== lastHandledReactionIdRef.current &&
+            Date.now() - rx.sentAtMs < 25000
+          ) {
+            showReactionToast(rx.id, rx.senderName, rx.reactionKey);
+          }
 
           // Deliver cross-phone partner go-out reply to the requesting player
           const reply = room.state.humanGoOutReply;
@@ -3224,7 +3351,10 @@ export default function App() {
               : 'Game Setup';
 
     return (
-      <div className="min-h-[100dvh] felt-table flex flex-col items-center justify-between px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+1rem)] sm:pt-[calc(env(safe-area-inset-top)+1.5rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1.5rem)]">
+      <div
+        data-felt-theme={feltTheme}
+        className="min-h-[100dvh] felt-table flex flex-col items-center justify-between px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+1rem)] sm:pt-[calc(env(safe-area-inset-top)+1.5rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1.5rem)]"
+      >
         {showIntroSequence && (
           <IntroSequenceOverlay lang={lang} onComplete={handleCompleteIntro} />
         )}
@@ -3239,6 +3369,18 @@ export default function App() {
             Rimouski Rules · 4 {t.roundsWord}
           </span>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.playTap();
+                setThemeModalOpen(true);
+              }}
+              aria-label={fr ? 'Thème et Coach' : 'Table Theme & Coach'}
+              title={fr ? 'Style de table & Coach débutant' : 'Table Style & Beginner Coach'}
+              className="min-h-[38px] min-w-[38px] px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-amber-300 flex items-center justify-center gap-1 cursor-pointer transition-colors"
+            >
+              <Palette className="w-4 h-4 shrink-0" />
+            </button>
             <PWAInstallButton lang={lang} />
             {cloudUser ? (
               <button
@@ -3329,7 +3471,7 @@ export default function App() {
             className="w-full rounded-2xl bg-slate-950/60 border border-white/12 p-2 sm:p-2.5"
           >
             <div
-              className={`grid gap-2 ${isAppAdmin ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}
+              className={`grid gap-2 ${isAppAdmin ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}
             >
               <button
                 type="button"
@@ -3355,11 +3497,22 @@ export default function App() {
                 <MessageSquare className="w-4 h-4 text-emerald-300 shrink-0" />
                 {fr ? 'Commentaires' : 'Feedback'}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFx.playTap();
+                  setCommunityModalOpen(true);
+                }}
+                className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Heart className="w-4 h-4 text-sky-300 shrink-0" />
+                {fr ? 'Communauté' : 'Community'}
+              </button>
               {isAppAdmin && (
                 <button
                   type="button"
                   onClick={() => setShowAdminModal(true)}
-                  className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-400/20 hover:bg-sky-400/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  className="col-span-2 sm:col-span-1 min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-400/20 hover:bg-sky-400/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <Shield className="w-4 h-4 text-sky-300 shrink-0" />
                   Admin
@@ -3487,8 +3640,17 @@ export default function App() {
           </div>
         </main>
 
-        <footer className="w-full max-w-2xl text-center text-xs text-emerald-200/60">
-          {t.iphoneTip}
+        <footer className="w-full max-w-2xl text-center text-xs text-emerald-200/70 space-y-1">
+          <div>{t.iphoneTip}</div>
+          <button
+            type="button"
+            onClick={() => setCommunityModalOpen(true)}
+            className="text-[11px] font-bold text-amber-300/90 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+          >
+            {fr
+              ? 'JG Interactive Gaming · Groupe Facebook & Soutien'
+              : 'JG Interactive Gaming · Facebook Group & Support'}
+          </button>
         </footer>
 
         {/* Game Setup Modal: Overview Text + Team Setup (2 vs 2) + Built-In Rimouski Rules */}
@@ -4545,6 +4707,22 @@ export default function App() {
             setMpInitialJoinCode(null);
           }}
         />
+        <ThemePickerModal
+          open={themeModalOpen}
+          lang={lang}
+          feltTheme={feltTheme}
+          cardBackTheme={cardBackTheme}
+          coachMode={coachMode}
+          onChangeFeltTheme={handleChangeFeltTheme}
+          onChangeCardBackTheme={handleChangeCardBackTheme}
+          onToggleCoachMode={handleToggleCoachMode}
+          onClose={() => setThemeModalOpen(false)}
+        />
+        <CommunityModal
+          open={communityModalOpen}
+          lang={lang}
+          onClose={() => setCommunityModalOpen(false)}
+        />
       </div>
     );
   }
@@ -4656,14 +4834,23 @@ export default function App() {
 
   return (
     <div
+      data-felt-theme={feltTheme}
       className="h-[100dvh] felt-table flex flex-col overflow-hidden select-none relative"
       onClick={(e) => {
         if ((e.target as HTMLElement).classList.contains('felt-table') || e.target === e.currentTarget) {
           if (selectedIds.length > 0) setSelectedIds([]);
+          if (reactionsPickerOpen) setReactionsPickerOpen(false);
         }
       }}
     >
       <OfflineBadge lang={lang} />
+      {activeReactionToast && (
+        <TableReactionToast
+          senderName={activeReactionToast.senderName}
+          reactionKey={activeReactionToast.reactionKey}
+          lang={lang}
+        />
+      )}
       {showIntroSequence && (
         <IntroSequenceOverlay lang={lang} onComplete={handleCompleteIntro} />
       )}
@@ -4756,6 +4943,18 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => {
+                soundFx.playTap();
+                setThemeModalOpen(true);
+              }}
+              className="min-h-[38px] min-w-[34px] sm:min-w-[38px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/15 text-amber-300 cursor-pointer"
+              aria-label={fr ? 'Thème de table et Coach' : 'Table Theme & Coach'}
+              title={fr ? 'Style de table & Coach' : 'Table Style & Coach'}
+            >
+              <Palette className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setRulesOpen(true)}
               className="min-h-[38px] min-w-[34px] sm:min-w-[38px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/15 text-amber-300 cursor-pointer"
               aria-label={t.rulesBtn}
@@ -4832,18 +5031,27 @@ export default function App() {
               </div>
 
               {game.status !== 'ROUND_SUMMARY' && game.status !== 'GAME_OVER' && (
-                <button
-                  type="button"
-                  onClick={() => setTableViewOpen((v) => !v)}
-                  className={`min-h-[32px] px-2.5 rounded-xl flex items-center gap-1.5 text-[11px] font-extrabold shadow-sm transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                    tableViewOpen
-                      ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-300'
-                      : 'bg-emerald-600/90 hover:bg-emerald-500 text-white border border-emerald-400/50'
-                  }`}
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>{t.tableBtn} {tableViewOpen ? '▼' : '▲'}</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <TableReactionsTrigger
+                    open={reactionsPickerOpen}
+                    lang={lang}
+                    cooldownActive={reactionCooldown}
+                    onToggle={() => setReactionsPickerOpen((v) => !v)}
+                    onSelect={handleSendTableReaction}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setTableViewOpen((v) => !v)}
+                    className={`min-h-[32px] px-2.5 rounded-xl flex items-center gap-1.5 text-[11px] font-extrabold shadow-sm transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                      tableViewOpen
+                        ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-300'
+                        : 'bg-emerald-600/90 hover:bg-emerald-500 text-white border border-emerald-400/50'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>{t.tableBtn} {tableViewOpen ? '▼' : '▲'}</span>
+                  </button>
+                </div>
               )}
             </div>
 
@@ -5284,6 +5492,20 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1 flex-nowrap shrink-0">
+              <button
+                type="button"
+                onClick={() => handleToggleCoachMode(!coachMode)}
+                aria-pressed={coachMode}
+                title={fr ? 'Activer/désactiver le Mode Coach Débutant' : 'Toggle Beginner Coach Mode'}
+                className={`min-h-[30px] px-2 rounded-lg text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors shrink-0 border ${
+                  coachMode
+                    ? 'bg-sky-400 text-slate-950 border-sky-200'
+                    : 'bg-slate-800/90 hover:bg-slate-700 text-slate-300 border-white/10'
+                }`}
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Coach</span>
+              </button>
               {isHumanTurn && (
                 <button
                   type="button"
@@ -5338,41 +5560,68 @@ export default function App() {
             </div>
           </div>
 
-          {/* Strategic Hint Panel (best score & strategy advice for current hand) */}
-          {activeHint && isHumanTurn && (
-            <div className="rounded-xl bg-sky-950/90 border border-sky-400/60 px-3 py-2 flex items-start justify-between gap-2.5 text-xs">
-              <div className="flex items-start gap-2 min-w-0">
-                <Lightbulb className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <div className="font-extrabold text-sky-200 leading-tight">
-                    {fr ? activeHint.titleFr : activeHint.titleEn}
-                  </div>
-                  <div className="text-[11px] text-slate-200 leading-snug mt-0.5">
-                    {fr ? activeHint.detailFr : activeHint.detailEn}
+          {/* Strategic Hint Panel OR Automatic Beginner Coach Guidance */}
+          {(activeHint || coachHint) && isHumanTurn && (() => {
+            const shownHint = activeHint ?? coachHint;
+            if (!shownHint) return null;
+            const isCoachAuto = !activeHint && Boolean(coachHint);
+            return (
+              <div className="rounded-xl bg-sky-950/90 border border-sky-400/60 px-3 py-2 flex items-start justify-between gap-2.5 text-xs">
+                <div className="flex items-start gap-2 min-w-0">
+                  {isCoachAuto ? (
+                    <GraduationCap className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
+                  ) : (
+                    <Lightbulb className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-extrabold text-sky-200 leading-tight">
+                      {isCoachAuto ? (fr ? 'Coach · ' : 'Coach · ') : ''}
+                      {fr ? shownHint.titleFr : shownHint.titleEn}
+                      {isCoachAuto && !humanHasOpened ? (
+                        <span className="ml-1.5 font-mono-num text-[10px] text-amber-300">
+                          ({fr ? `Seuil ${team1Threshold} pts` : `Need ${team1Threshold} pts`})
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-[11px] text-slate-200 leading-snug mt-0.5">
+                      {fr ? shownHint.detailFr : shownHint.detailEn}
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {activeHint.cardIds.length > 0 && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {shownHint.cardIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundFx.playTap();
+                        setSelectedIds(shownHint.cardIds);
+                        if (shownHint.targetMeldId) {
+                          setMeldTab('team1');
+                        }
+                      }}
+                      className="min-h-[32px] px-2.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-extrabold text-[11px] cursor-pointer"
+                    >
+                      {fr ? 'Sélectionner' : 'Select'}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={handleSelectHintCards}
-                    className="min-h-[32px] px-2.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-extrabold text-[11px] cursor-pointer"
+                    onClick={() => {
+                      if (activeHint) {
+                        setActiveHint(null);
+                      } else {
+                        handleToggleCoachMode(false);
+                      }
+                    }}
+                    className="min-h-[32px] min-w-[32px] rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center cursor-pointer"
+                    aria-label={isCoachAuto ? 'Turn off Coach mode' : 'Close hint'}
                   >
-                    {fr ? 'Sélectionner' : 'Select'}
+                    <X className="w-3.5 h-3.5" />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setActiveHint(null)}
-                  className="min-h-[32px] min-w-[32px] rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center cursor-pointer"
-                  aria-label="Close hint"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Optional one-tap Reset Wilds link only if user manually dragged a wild beside a card */}
           {isHumanTurn &&
@@ -5398,6 +5647,12 @@ export default function App() {
                 const isDropTarget = Boolean(
                   handWildDrag && !wild && !isThreeCard(card) && handWildDrag.overRank === card.rank
                 );
+                const isCoachSuggested = Boolean(
+                  coachMode &&
+                    isHumanTurn &&
+                    coachHint?.cardIds &&
+                    coachHint.cardIds.includes(card.id)
+                );
 
                 return (
                   <PlayingCard
@@ -5406,6 +5661,7 @@ export default function App() {
                     overlap={index > 0}
                     selected={selectedIds.includes(card.id)}
                     justDrawn={justDrawnIds.includes(card.id)}
+                    coachSuggested={isCoachSuggested}
                     dataDropRank={!wild ? card.rank : undefined}
                     pairedBadge={pairedRank ? `→${pairedRank}` : undefined}
                     dropTargetActive={isDropTarget}
@@ -5520,17 +5776,24 @@ export default function App() {
                   </button>
                 </div>
               ) : (
-                /* Personal Draw Pile — Displays bright "Draw" inside the deck during DRAW phase, calm Deck during bot turns */
+                /* Personal Draw Pile — Displays bright "Draw" inside the deck during DRAW phase, custom Card Back during other turns */
                 <button
                   type="button"
                   onClick={handleDrawTwo}
                   disabled={!isHumanTurn || game.turnPhase !== 'DRAW'}
                   aria-label={isHumanTurn && game.turnPhase === 'DRAW' ? t.drawTwo : t.stock}
                   title={isHumanTurn && game.turnPhase === 'DRAW' ? t.drawTwo : t.stock}
+                  style={
+                    isHumanTurn && game.turnPhase === 'DRAW'
+                      ? undefined
+                      : {
+                          backgroundImage: `repeating-linear-gradient(45deg, ${activeCardBack.patternColor} 0px, ${activeCardBack.patternColor} 2px, transparent 2px, transparent 7px)`,
+                        }
+                  }
                   className={`relative w-[78px] sm:w-[92px] h-[94px] sm:h-[102px] rounded-xl border-2 flex flex-col items-center justify-center gap-0.5 transition-all shadow-lg ${
                     isHumanTurn && game.turnPhase === 'DRAW'
                       ? 'bg-gradient-to-br from-emerald-400 via-emerald-500 to-emerald-700 border-emerald-200 ring-2 ring-emerald-300/80 shadow-emerald-950/60 active:scale-95 cursor-pointer'
-                      : 'bg-gradient-to-br from-sky-900/90 to-slate-950 border-slate-400/60 opacity-85 cursor-default'
+                      : `${activeCardBack.surfaceClass} ${activeCardBack.borderClass} opacity-95 cursor-default`
                   }`}
                 >
                   {isHumanTurn && game.turnPhase === 'DRAW' && (
@@ -5558,11 +5821,11 @@ export default function App() {
                     </>
                   ) : (
                     <>
-                      <Layers className="w-4 h-4 sm:w-5 sm:h-5 text-sky-200" />
+                      <Layers className={`w-4 h-4 sm:w-5 sm:h-5 ${activeCardBack.iconColorClass}`} />
                       <span className="text-base sm:text-lg font-extrabold font-mono-num text-white leading-none">
                         {humanPlayer?.personalDeck?.length ?? 0}
                       </span>
-                      <span className="text-[9.5px] font-extrabold text-sky-200/90 leading-tight text-center px-1 truncate max-w-full">
+                      <span className={`text-[9.5px] font-extrabold ${activeCardBack.labelColorClass} leading-tight text-center px-1 truncate max-w-full`}>
                         {fr ? 'Paquet' : 'Deck'}
                       </span>
                     </>
@@ -6167,10 +6430,13 @@ export default function App() {
           <RoundSummaryModal
             isGameOver={game.status === 'GAME_OVER'}
             roundRecord={game.roundHistory[game.roundHistory.length - 1]}
+            roundHistory={game.roundHistory}
             maxRounds={game.maxRounds}
             myTeamId={myTeamId}
             team1Score={game.teamScores[myTeamId]}
             team2Score={game.teamScores[oppTeamId]}
+            tournamentName={mpRoom?.tournamentName || undefined}
+            feltThemeId={feltTheme}
             youTeamName={
               game.teamNames?.[myTeamId]?.trim()
                 ? `${game.teamNames[myTeamId].trim()} (${humanPlayer?.name ?? 'Player 1'} & ${partnerPlayer?.name ?? 'Partner'})`
@@ -6250,6 +6516,22 @@ export default function App() {
         defaultName={humanSetup.name}
         defaultEmail={cloudUser?.email ?? ''}
         onClose={() => setFeedbackModalOpen(false)}
+      />
+      <ThemePickerModal
+        open={themeModalOpen}
+        lang={lang}
+        feltTheme={feltTheme}
+        cardBackTheme={cardBackTheme}
+        coachMode={coachMode}
+        onChangeFeltTheme={handleChangeFeltTheme}
+        onChangeCardBackTheme={handleChangeCardBackTheme}
+        onToggleCoachMode={handleToggleCoachMode}
+        onClose={() => setThemeModalOpen(false)}
+      />
+      <CommunityModal
+        open={communityModalOpen}
+        lang={lang}
+        onClose={() => setCommunityModalOpen(false)}
       />
     </div>
   );

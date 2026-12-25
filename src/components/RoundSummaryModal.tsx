@@ -1,19 +1,24 @@
-import React from 'react';
-import { Trophy, ArrowRight, ArrowLeft, RotateCcw, BarChart3, LogOut } from 'lucide-react';
+import React, { useState } from 'react';
+import { Trophy, ArrowRight, ArrowLeft, RotateCcw, BarChart3, LogOut, Share2, Check } from 'lucide-react';
 import { Card, Language, RoundRecord, TeamId } from '../types/canasta';
 import { getOpeningThreshold, getUnmeldedCardPenalty } from '../engine/canastaRules';
 import { COPY } from '../i18n/translations';
 import { getPlayerNameColorClass, resolvePlayerGender } from '../data/players';
+import { TableFeltThemeId } from '../data/tableThemes';
+import { shareOrDownloadScorecard } from '../utils/scorecardImage';
 
 interface RoundSummaryModalProps {
   isGameOver: boolean;
   roundRecord: RoundRecord;
+  roundHistory?: RoundRecord[];
   maxRounds?: number;
   team1Score: number;
   team2Score: number;
   myTeamId?: TeamId;
   youTeamName?: string;
   oppTeamName?: string;
+  tournamentName?: string;
+  feltThemeId?: TableFeltThemeId;
   waitingForHostMessage?: string | null;
   playAgainLabel?: string;
   onNextRound: () => void;
@@ -87,12 +92,15 @@ function summarizePenaltyCategories(cards: Card[], fr: boolean): string[] {
 export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
   isGameOver,
   roundRecord,
+  roundHistory,
   maxRounds = 4,
   team1Score,
   team2Score,
   myTeamId = 'team1',
   youTeamName,
   oppTeamName,
+  tournamentName,
+  feltThemeId = 'emerald',
   waitingForHostMessage,
   playAgainLabel,
   onNextRound,
@@ -104,12 +112,39 @@ export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
 }) => {
   const t = COPY[lang];
   const fr = lang === 'fr';
+  const [shareState, setShareState] = useState<'idle' | 'busy' | 'shared' | 'downloaded'>('idle');
   const effectiveMaxRounds = Math.max(maxRounds, roundRecord.roundNumber);
   const enteringFifthRound = !isGameOver && roundRecord.roundNumber === 4 && effectiveMaxRounds >= 5;
   const youTeamLabel = youTeamName || t.youTeam;
   const oppTeamLabel = oppTeamName || t.oppTeam;
   const r1 = myTeamId === 'team2' ? roundRecord.team2 : roundRecord.team1;
   const r2 = myTeamId === 'team2' ? roundRecord.team1 : roundRecord.team2;
+
+  const handleShareScorecard = async () => {
+    if (shareState === 'busy') return;
+    setShareState('busy');
+    try {
+      const outcome = await shareOrDownloadScorecard({
+        isGameOver,
+        roundNumber: roundRecord.roundNumber,
+        maxRounds: effectiveMaxRounds,
+        myTeamId,
+        youTeamName: youTeamLabel,
+        oppTeamName: oppTeamLabel,
+        team1Score,
+        team2Score,
+        roundHistory: roundHistory && roundHistory.length > 0 ? roundHistory : [roundRecord],
+        tournamentName,
+        feltThemeId,
+        lang,
+      });
+      setShareState(outcome);
+      window.setTimeout(() => setShareState('idle'), 2600);
+    } catch (err) {
+      console.error('Could not export scorecard image:', err);
+      setShareState('idle');
+    }
+  };
 
   const team1WonMatch = team1Score > team2Score;
   const isTie = team1Score === team2Score;
@@ -383,6 +418,42 @@ export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
             </span>
           </div>
         )}
+
+        {/* Shareable Scorecard Action for Facebook Group / Messages */}
+        <button
+          type="button"
+          disabled={shareState === 'busy'}
+          onClick={() => void handleShareScorecard()}
+          className="w-full min-h-[42px] px-4 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/45 text-amber-200 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+        >
+          {shareState === 'shared' || shareState === 'downloaded' ? (
+            <>
+              <Check className="w-4 h-4 text-emerald-300" />
+              <span className="text-emerald-200">
+                {shareState === 'shared'
+                  ? fr
+                    ? 'Carte de pointage partagée !'
+                    : 'Scorecard Shared!'
+                  : fr
+                    ? 'Image enregistrée !'
+                    : 'Scorecard Image Saved!'}
+              </span>
+            </>
+          ) : (
+            <>
+              <Share2 className="w-4 h-4 text-amber-300" />
+              <span>
+                {shareState === 'busy'
+                  ? fr
+                    ? 'Création de l’image...'
+                    : 'Creating Scorecard...'
+                  : fr
+                    ? 'Partager la carte de pointage (Facebook / Messages)'
+                    : 'Share Scorecard Image (Facebook / Messages)'}
+              </span>
+            </>
+          )}
+        </button>
 
         <div className="flex items-center gap-2">
           {onBackToTable && (

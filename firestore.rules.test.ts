@@ -76,6 +76,8 @@ test('firestore.rules enforces Dirty Dozen schema bounds synchronized with fireb
   assert.match(rulesSource, /existing\(\)\.status != 'CANCELLED'/);
   assert.match(rulesSource, /data\.status == 'PAUSED'/);
   assert.match(rulesSource, /\(!\('hostActive' in data\) \|\| data\.hostActive is bool\)/);
+  assert.match(rulesSource, /function isValidRoomReaction\(rx\)/);
+  assert.match(rulesSource, /incoming\(\)\.lastReaction\.senderUid == request\.auth\.uid/);
   assert.match(rulesSource, /incoming\(\)\.gameVersion == existing\(\)\.gameVersion \+ 1/);
   assert.match(rulesSource, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rulesSource, /incoming\(\)\.updatedAt == request\.time/);

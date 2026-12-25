@@ -232,6 +232,10 @@
           "type": "object",
           "description": "Active partner go-out permission prompt between two human teammates, or null."
         },
+        "lastReaction": {
+          "type": "object",
+          "description": "Optional latest quick table reaction sent by a seated member (id, reactionKey, senderUid, senderSeatIndex, senderName, sentAtMs)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

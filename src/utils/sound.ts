@@ -67,6 +67,25 @@ class SoundEffects {
       osc.stop(start + 0.25);
     });
   }
+
+  public playReaction() {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    [587.33, 880].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = ctx.currentTime + idx * 0.065;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.055, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.15);
+    });
+  }
 }
 
 export const soundFx = new SoundEffects();
+
