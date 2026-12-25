@@ -50,7 +50,7 @@ const FIXED_16_BOTS: readonly {
   // 4 Gurus (2 male, 2 female) — verified against "GURU" badge & portrait
   {
     slotIndex: 0,
-    name: 'Victor Grandguru',
+    name: 'Jimmy',
     gender: 'male',
     skillLevel: 'guru',
     avatarUrl: '/assets/aistudio/IMG_1188_f59a820d.png',
@@ -58,7 +58,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 1,
-    name: 'Marcus Guru',
+    name: 'Freddie',
     gender: 'male',
     skillLevel: 'guru',
     avatarUrl: '/assets/aistudio/IMG_1179_58e4af36.png',
@@ -66,7 +66,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 2,
-    name: 'Simone Oracle',
+    name: 'Dolly',
     gender: 'female',
     skillLevel: 'guru',
     avatarUrl: '/assets/aistudio/IMG_1180_a5745fba.png',
@@ -74,7 +74,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 3,
-    name: 'Beatrice Sage',
+    name: 'Janis',
     gender: 'female',
     skillLevel: 'guru',
     avatarUrl: '/assets/aistudio/IMG_1187_e156c16a.png',
@@ -84,7 +84,7 @@ const FIXED_16_BOTS: readonly {
   // 4 Experts (2 male, 2 female) — verified against "EXPERT" badge & portrait
   {
     slotIndex: 4,
-    name: 'Darius Expert',
+    name: 'Michael',
     gender: 'male',
     skillLevel: 'expert',
     avatarUrl: '/assets/aistudio/IMG_1190_357ddcc0.png',
@@ -92,7 +92,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 5,
-    name: 'Renzo Master',
+    name: 'Prince',
     gender: 'male',
     skillLevel: 'expert',
     avatarUrl: '/assets/aistudio/IMG_1182_df4ccabb.png',
@@ -100,7 +100,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 6,
-    name: 'Nadia Virtuoso',
+    name: 'Amy',
     gender: 'female',
     skillLevel: 'expert',
     avatarUrl: '/assets/aistudio/IMG_1189_fbcc2377.png',
@@ -108,7 +108,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 7,
-    name: 'Claire Elite',
+    name: 'Whitney',
     gender: 'female',
     skillLevel: 'expert',
     avatarUrl: '/assets/aistudio/IMG_1181_e60c0681.png',
@@ -118,7 +118,7 @@ const FIXED_16_BOTS: readonly {
   // 4 Intermediates (2 male, 2 female) — verified against "INTERMEDIATE" badge & portrait
   {
     slotIndex: 8,
-    name: 'Julian Tactician',
+    name: 'Hank',
     gender: 'male',
     skillLevel: 'intermediate',
     avatarUrl: '/assets/aistudio/IMG_1178_ee77d01d.png',
@@ -126,7 +126,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 9,
-    name: 'Mateo Strategist',
+    name: 'Louis',
     gender: 'male',
     skillLevel: 'intermediate',
     avatarUrl: '/assets/aistudio/IMG_1186_1a2d21c9.png',
@@ -134,7 +134,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 10,
-    name: 'Helene Savvy',
+    name: 'Tina',
     gender: 'female',
     skillLevel: 'intermediate',
     avatarUrl: '/assets/aistudio/IMG_1193_ba441a5a.png',
@@ -142,7 +142,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 11,
-    name: 'Camille Sharp',
+    name: 'Aretha',
     gender: 'female',
     skillLevel: 'intermediate',
     avatarUrl: '/assets/aistudio/IMG_1185_33612f22.png',
@@ -152,7 +152,7 @@ const FIXED_16_BOTS: readonly {
   // 4 Beginners (2 male, 2 female) — verified against "BEGINNER" badge & portrait
   {
     slotIndex: 12,
-    name: 'Walter Novice',
+    name: 'Ray',
     gender: 'male',
     skillLevel: 'beginner',
     avatarUrl: '/assets/aistudio/IMG_1184_fa959990.png',
@@ -160,7 +160,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 13,
-    name: 'Toby Rookie',
+    name: 'John',
     gender: 'male',
     skillLevel: 'beginner',
     avatarUrl: '/assets/aistudio/IMG_1192_dacf2715.png',
@@ -168,7 +168,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 14,
-    name: 'Molly Learner',
+    name: 'Edith',
     gender: 'female',
     skillLevel: 'beginner',
     avatarUrl: '/assets/aistudio/IMG_1183_2279181d.png',
@@ -176,7 +176,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 15,
-    name: 'Hana Starter',
+    name: 'Nina',
     gender: 'female',
     skillLevel: 'beginner',
     avatarUrl: '/assets/aistudio/IMG_1191_faa3c2ad.png',

@@ -134,6 +134,7 @@ import { AdminModal } from './components/AdminModal';
 import { IntroSequenceOverlay } from './components/IntroSequenceOverlay';
 import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
 import { FeedbackModal } from './components/FeedbackModal';
+import { isAdminFeedbackEmail } from './data/feedback';
 import {
   ActiveMultiplayerSession,
   MultiplayerRoomDoc,
@@ -529,6 +530,7 @@ export default function App() {
   const [showStandingsModal, setShowStandingsModal] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
+  const isAppAdmin = isAdminFeedbackEmail(cloudUser?.email, cloudUser?.emailVerified);
 
   const [muted, setMuted] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
@@ -3273,7 +3275,9 @@ export default function App() {
             data-testid="title-toolbar"
             className="w-full rounded-2xl bg-slate-950/60 border border-white/12 p-2 sm:p-2.5"
           >
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div
+              className={`grid gap-2 ${isAppAdmin ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}
+            >
               <button
                 type="button"
                 onClick={() => setRulesOpen(true)}
@@ -3298,14 +3302,16 @@ export default function App() {
                 <MessageSquare className="w-4 h-4 text-emerald-300 shrink-0" />
                 {fr ? 'Commentaires' : 'Feedback'}
               </button>
-              <button
-                type="button"
-                onClick={() => setShowAdminModal(true)}
-                className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-400/20 hover:bg-sky-400/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Shield className="w-4 h-4 text-sky-300 shrink-0" />
-                Admin
-              </button>
+              {isAppAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setShowAdminModal(true)}
+                  className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-400/20 hover:bg-sky-400/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Shield className="w-4 h-4 text-sky-300 shrink-0" />
+                  Admin
+                </button>
+              )}
             </div>
           </div>
 
@@ -4437,7 +4443,7 @@ export default function App() {
           }}
         />
         <AdminModal
-          open={showAdminModal}
+          open={showAdminModal && isAppAdmin}
           lang={lang}
           adminEmail={cloudUser?.email ?? null}
           adminEmailVerified={Boolean(cloudUser?.emailVerified)}
@@ -4712,16 +4718,18 @@ export default function App() {
               <Trophy className="w-4 h-4" />
               <span className="hidden sm:inline">{fr ? 'Ligues' : 'Standings'}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setShowAdminModal(true)}
-              className="min-h-[38px] min-w-[34px] sm:px-2.5 rounded-xl bg-sky-400/20 hover:bg-sky-400/30 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              title="Admin · AI Bot Training"
-              aria-label="Admin"
-            >
-              <Shield className="w-4 h-4 text-sky-300" />
-              <span className="hidden sm:inline">Admin</span>
-            </button>
+            {isAppAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowAdminModal(true)}
+                className="min-h-[38px] min-w-[34px] sm:px-2.5 rounded-xl bg-sky-400/20 hover:bg-sky-400/30 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                title="Admin · AI Bot Training"
+                aria-label="Admin"
+              >
+                <Shield className="w-4 h-4 text-sky-300" />
+                <span className="hidden sm:inline">Admin</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -6145,7 +6153,7 @@ export default function App() {
         }}
       />
       <AdminModal
-        open={showAdminModal}
+        open={showAdminModal && isAppAdmin}
         lang={lang}
         adminEmail={cloudUser?.email ?? null}
         adminEmailVerified={Boolean(cloudUser?.emailVerified)}

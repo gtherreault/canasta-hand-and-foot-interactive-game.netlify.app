@@ -228,36 +228,36 @@ test('AI Bot Training simulator produces realistic, skill-ordered Canasta stats 
 test('classifyOpponentLeague classifies Human vs AI matches strictly by opposing AI bot levels', () => {
   assert.equal(
     classifyOpponentLeague([
-      { name: 'Victor Grandguru', skillLevel: 'guru', isHuman: false },
-      { name: 'Marcus Guru', skillLevel: 'guru', isHuman: false },
+      { name: 'Jimmy', skillLevel: 'guru', isHuman: false },
+      { name: 'Freddie', skillLevel: 'guru', isHuman: false },
     ]),
     'guru'
   );
   assert.equal(
     classifyOpponentLeague([
-      { name: 'Darius Expert', skillLevel: 'expert', isHuman: false },
-      { name: 'Renzo Master', skillLevel: 'expert', isHuman: false },
+      { name: 'Michael', skillLevel: 'expert', isHuman: false },
+      { name: 'Prince', skillLevel: 'expert', isHuman: false },
     ]),
     'expert'
   );
   assert.equal(
     classifyOpponentLeague([
-      { name: 'Julian Tactician', skillLevel: 'intermediate', isHuman: false },
-      { name: 'Mateo Strategist', skillLevel: 'intermediate', isHuman: false },
+      { name: 'Hank', skillLevel: 'intermediate', isHuman: false },
+      { name: 'Louis', skillLevel: 'intermediate', isHuman: false },
     ]),
     'intermediate'
   );
   assert.equal(
     classifyOpponentLeague([
-      { name: 'Walter Novice', skillLevel: 'beginner', isHuman: false },
-      { name: 'Toby Rookie', skillLevel: 'beginner', isHuman: false },
+      { name: 'Ray', skillLevel: 'beginner', isHuman: false },
+      { name: 'John', skillLevel: 'beginner', isHuman: false },
     ]),
     'beginner'
   );
   assert.equal(
     classifyOpponentLeague([
-      { name: 'Victor Grandguru', skillLevel: 'guru', isHuman: false },
-      { name: 'Walter Novice', skillLevel: 'beginner', isHuman: false },
+      { name: 'Jimmy', skillLevel: 'guru', isHuman: false },
+      { name: 'Ray', skillLevel: 'beginner', isHuman: false },
     ]),
     'mixed'
   );
@@ -275,11 +275,11 @@ test('Human vs AI Standings and AI Bot Training Statistics stay completely isola
   // Record 1 human win vs Beginners and 1 human loss vs Gurus
   const gameVsBeg = makeMockCompletedGame({
     humanName: 'Gilles',
-    partnerName: 'Beatrice Sage',
+    partnerName: 'Janis',
     partnerSkill: 'guru',
-    opp1Name: 'Walter Novice',
+    opp1Name: 'Ray',
     opp1Skill: 'beginner',
-    opp2Name: 'Molly Learner',
+    opp2Name: 'Edith',
     opp2Skill: 'beginner',
     team1Score: 10800,
     team2Score: 6200,
@@ -289,11 +289,11 @@ test('Human vs AI Standings and AI Bot Training Statistics stay completely isola
 
   const gameVsGuru = makeMockCompletedGame({
     humanName: 'Gilles',
-    partnerName: 'Toby Rookie',
+    partnerName: 'John',
     partnerSkill: 'beginner',
-    opp1Name: 'Victor Grandguru',
+    opp1Name: 'Jimmy',
     opp1Skill: 'guru',
-    opp2Name: 'Simone Oracle',
+    opp2Name: 'Dolly',
     opp2Skill: 'guru',
     team1Score: 7400,
     team2Score: 11200,
@@ -364,7 +364,7 @@ test('AI Bot Training simulator respects renamed bot avatar overrides', () => {
     const sim = runBotTrainingSimulationOnStore(fresh, 15, false);
 
     assert.ok(sim.ai_bot_training.players['Gillis the Guru']);
-    assert.equal(sim.ai_bot_training.players['Victor Grandguru'], undefined);
+    assert.equal(sim.ai_bot_training.players['Jimmy'], undefined);
   } finally {
     setActiveBotNameOverrides({});
   }
