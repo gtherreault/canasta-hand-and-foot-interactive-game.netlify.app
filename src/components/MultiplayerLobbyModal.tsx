@@ -683,18 +683,18 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         {/* Teams & Scoreboard */}
         <div className="rounded-xl bg-slate-900/80 border border-white/10 p-2.5 flex items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-extrabold text-orange-300 truncate">
+            <div className="text-[11px] font-extrabold text-orange-300 leading-tight break-words">
               {room.team1Name}
             </div>
             {hasStarted && (
-              <div className="font-mono-num text-sm font-black text-white">
+              <div className="font-mono-num text-sm font-black text-white mt-0.5">
                 {t1Score.toLocaleString()}
               </div>
             )}
           </div>
-          <div className="text-center px-2 shrink-0">
+          <div className="text-center px-1.5 shrink-0">
             {hasStarted ? (
-              <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-200 bg-amber-400/15 border border-amber-400/30 px-2 py-0.5 rounded-md">
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-200 bg-amber-400/15 border border-amber-400/30 px-2 py-0.5 rounded-md whitespace-nowrap">
                 {fr ? `Manche ${roundNumber}/${maxRounds}` : `Rd ${roundNumber}/${maxRounds}`}
               </div>
             ) : (
@@ -704,11 +704,11 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
             )}
           </div>
           <div className="min-w-0 flex-1 text-right">
-            <div className="text-[11px] font-extrabold text-purple-300 truncate">
+            <div className="text-[11px] font-extrabold text-purple-300 leading-tight break-words">
               {room.team2Name}
             </div>
             {hasStarted && (
-              <div className="font-mono-num text-sm font-black text-white">
+              <div className="font-mono-num text-sm font-black text-white mt-0.5">
                 {t2Score.toLocaleString()}
               </div>
             )}
@@ -716,8 +716,8 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         </div>
 
         {/* Players + Last updated */}
-        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
-          <div className="truncate min-w-0">
+        <div className="flex items-start justify-between gap-2 text-[11px] text-slate-300">
+          <div className="min-w-0 leading-snug break-words">
             <span className="font-bold text-white">{humanNames.join(', ')}</span>
             {botNames.length > 0 && (
               <span className="text-slate-400">
@@ -727,7 +727,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
             )}
           </div>
           {updatedMs > 0 && (
-            <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 shrink-0">
+            <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 shrink-0 mt-0.5">
               <Clock className="w-3 h-3" />
               {formatRelativeTime(updatedMs, fr)}
             </span>
@@ -737,18 +737,18 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         {/* Action Row */}
         {isMyHostedRoom ? (
           isConfirmingCancel ? (
-            <div className="rounded-xl bg-rose-950/70 border border-rose-400/50 p-2.5 flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-rose-100">
+            <div className="rounded-xl bg-rose-950/70 border border-rose-400/50 p-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <span className="text-xs font-bold text-rose-100 leading-snug">
                 {fr
                   ? `Annuler définitivement la table ${room.roomCode} ?`
                   : `Permanently cancel table ${room.roomCode}?`}
               </span>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => setConfirmCancelCode(null)}
-                  className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-slate-200 cursor-pointer"
+                  className="min-h-[38px] px-3 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-slate-100 cursor-pointer"
                 >
                   {fr ? 'Garder' : 'Keep'}
                 </button>
@@ -756,7 +756,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => void handleCancelRoom(room.roomCode)}
-                  className="min-h-[34px] px-3 rounded-lg bg-rose-500 hover:bg-rose-400 text-xs font-extrabold text-white cursor-pointer"
+                  className="min-h-[38px] px-3 rounded-lg bg-rose-500 hover:bg-rose-400 text-xs font-extrabold text-white cursor-pointer"
                 >
                   {isBusyHere
                     ? fr
@@ -769,14 +769,14 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-2 pt-0.5">
+            <div className="space-y-2 pt-0.5">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleHostResumeRoom(room)}
-                className="flex-1 min-h-[40px] px-3.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 shadow cursor-pointer"
+                className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-60 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow cursor-pointer"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
+                <Play className="w-3.5 h-3.5 fill-current shrink-0" />
                 <span>
                   {isBusyHere
                     ? fr
@@ -791,39 +791,40 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                         : 'Open Lobby'}
                 </span>
               </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleShareInvite(room.roomCode, room.tournamentName)}
-                aria-label={fr ? `Partager le lien ${room.roomCode}` : `Share invite link ${room.roomCode}`}
-                title={fr ? 'Partager lien d’invitation' : 'Share Invite Link'}
-                className="min-h-[40px] px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
-              >
-                {sharedRoomCode === room.roomCode ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-300" />
-                ) : (
-                  <Share2 className="w-3.5 h-3.5" />
-                )}
-                <span className="hidden sm:inline">
-                  {sharedRoomCode === room.roomCode
-                    ? fr
-                      ? 'Partagé'
-                      : 'Shared'
-                    : fr
-                      ? 'Inviter'
-                      : 'Invite'}
-                </span>
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setConfirmCancelCode(room.roomCode)}
-                aria-label={fr ? `Annuler la partie ${room.roomCode}` : `Cancel match ${room.roomCode}`}
-                className="min-h-[40px] px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{fr ? 'Annuler' : 'Cancel'}</span>
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleShareInvite(room.roomCode, room.tournamentName)}
+                  aria-label={fr ? `Partager le lien ${room.roomCode}` : `Share invite link ${room.roomCode}`}
+                  className="min-h-[38px] px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/45 text-sky-100 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {sharedRoomCode === room.roomCode ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  ) : (
+                    <Share2 className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {sharedRoomCode === room.roomCode
+                      ? fr
+                        ? 'Lien partagé'
+                        : 'Invite Shared'
+                      : fr
+                        ? 'Partager Lien'
+                        : 'Share Invite'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmCancelCode(room.roomCode)}
+                  aria-label={fr ? `Annuler la partie ${room.roomCode}` : `Cancel match ${room.roomCode}`}
+                  className="min-h-[38px] px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/45 text-rose-100 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{fr ? 'Annuler Partie' : 'Cancel Match'}</span>
+                </button>
+              </div>
             </div>
           )
         ) : guestCanResume ? (
@@ -881,13 +882,13 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               <Wifi className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-extrabold text-white truncate">
-                {fr ? 'Jouer avec Amis (2 à 4 Joueurs)' : 'Play with Friends (2–4 Players)'}
+              <h2 className="text-sm sm:text-base font-extrabold text-white leading-tight">
+                {fr ? 'Jouer avec Amis (2–4 Joueurs)' : 'Play with Friends (2–4 Players)'}
               </h2>
-              <p className="text-[11px] text-slate-300 truncate">
+              <p className="text-[11px] text-slate-300 leading-snug mt-0.5">
                 {fr
-                  ? 'Juste un nom et un code de table — fonctionne sur iPhone, iPad et ordinateur.'
-                  : 'Just a name and room code — works across iPhones, iPads, and desktops.'}
+                  ? 'Juste un nom et un code de table — iPhone, iPad et ordinateur.'
+                  : 'Just a name and room code — works on iPhones, iPads & desktops.'}
               </p>
             </div>
           </div>
@@ -1092,8 +1093,8 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
           ) : (
             /* 3-Tab Multiplayer Hub: In Progress | Host Table | Join by Code */
             <div className="space-y-4">
-              {/* Tab Bar */}
-              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-950 border border-white/10">
+              {/* Tab Bar — content-sized flex-auto so every label stays 100% readable in EN & FR on mobile */}
+              <div className="flex items-stretch gap-1 p-1 rounded-xl bg-slate-950 border border-white/10">
                 <button
                   type="button"
                   onClick={() => {
@@ -1101,17 +1102,17 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                     setTab('inProgress');
                     setErrorMsg(null);
                   }}
-                  className={`min-h-[40px] px-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`flex-auto min-h-[42px] px-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                     tab === 'inProgress'
                       ? 'bg-amber-400 text-slate-950 shadow'
-                      : 'text-slate-300 hover:text-white'
+                      : 'text-slate-200 hover:text-white'
                   }`}
                 >
-                  <ListChecks className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{fr ? 'En cours' : 'In Progress'}</span>
+                  <ListChecks className="w-3.5 h-3.5 shrink-0" />
+                  <span>{fr ? 'En cours' : 'In Progress'}</span>
                   {inProgressRooms.length > 0 && (
                     <span
-                      className={`text-[10px] font-black px-1.5 py-0.5 rounded-md ${
+                      className={`text-[10px] font-black px-1.5 py-0.5 rounded-md leading-none ${
                         tab === 'inProgress'
                           ? 'bg-slate-950 text-amber-300'
                           : 'bg-amber-400/25 text-amber-200'
@@ -1128,14 +1129,14 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                     setTab('host');
                     setErrorMsg(null);
                   }}
-                  className={`min-h-[40px] px-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`flex-auto min-h-[42px] px-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                     tab === 'host'
                       ? 'bg-emerald-400 text-slate-950 shadow'
-                      : 'text-slate-300 hover:text-white'
+                      : 'text-slate-200 hover:text-white'
                   }`}
                 >
-                  <Users className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{fr ? 'Créer' : 'Host'}</span>
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  <span>{fr ? 'Créer' : 'Host'}</span>
                 </button>
                 <button
                   type="button"
@@ -1144,14 +1145,14 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                     setTab('join');
                     setErrorMsg(null);
                   }}
-                  className={`min-h-[40px] px-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`flex-auto min-h-[42px] px-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                     tab === 'join'
                       ? 'bg-sky-400 text-slate-950 shadow'
-                      : 'text-slate-300 hover:text-white'
+                      : 'text-slate-200 hover:text-white'
                   }`}
                 >
-                  <Wifi className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{fr ? 'Rejoindre' : 'Join'}</span>
+                  <Wifi className="w-3.5 h-3.5 shrink-0" />
+                  <span>{fr ? 'Rejoindre' : 'Join'}</span>
                 </button>
               </div>
 
