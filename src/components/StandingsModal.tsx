@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+  ClipboardList,
+  Cloud,
   Download,
+  Image as ImageIcon,
   Printer,
   Search,
   Trash2,
@@ -35,6 +40,19 @@ import {
   loadRecentTournaments,
   loadSharedTournament,
 } from '../data/multiplayer';
+import {
+  MatchLogEntry,
+  MatchLogMode,
+  buildMatchLogReportHtml,
+  deleteMatchLogEntryLocal,
+  loadMatchLogs,
+  matchLogEntryToScorecardInput,
+  mergeMatchLogs,
+  sanitizeMatchLogEntry,
+  saveMatchLogs,
+} from '../data/matchLog';
+import { TableFeltThemeId } from '../data/tableThemes';
+import { shareOrDownloadScorecard } from '../utils/scorecardImage';
 
 export function recordCompletedMatch(
   game: GameState,
@@ -52,6 +70,9 @@ export interface StandingsModalProps {
   lang: Language;
   currentHumanName?: string;
   initialTournamentSlug?: string | null;
+  feltThemeId?: TableFeltThemeId;
+  isCloudSignedIn?: boolean;
+  onDeleteCloudMatchLog?: (matchId: string) => void;
   onClearHumanCareerStats?: () => void;
   onClose: () => void;
 }
@@ -61,13 +82,21 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
   lang,
   currentHumanName,
   initialTournamentSlug,
+  feltThemeId = 'emerald',
+  isCloudSignedIn = false,
+  onDeleteCloudMatchLog,
   onClearHumanCareerStats,
   onClose,
 }) => {
+  const [activeTab, setActiveTab] = useState<'standings' | 'log'>('standings');
   const [selectedLeague, setSelectedLeague] = useState<HumanLeagueId | null>(null);
   const [storeState, setStoreState] = useState<HumanStandingsStore>(() =>
     loadHumanStandingsStore()
   );
+  const [matchLogs, setMatchLogs] = useState<MatchLogEntry[]>(() => loadMatchLogs());
+  const [logModeFilter, setLogModeFilter] = useState<'all' | MatchLogMode>('all');
+  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [sharingLogId, setSharingLogId] = useState<string | null>(null);
   const [selectedHuman, setSelectedHuman] = useState<string>(currentHumanName || 'You');
   const [confirmClearOpen, setConfirmClearOpen] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -134,6 +163,7 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
     if (open) {
       const fresh = loadHumanStandingsStore();
       setStoreState(fresh);
+      setMatchLogs(loadMatchLogs());
       setConfirmClearOpen(false);
       setRecentTournaments(loadRecentTournaments());
       const recorded = listHumanPlayersInStore(fresh);
@@ -145,6 +175,7 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
         setSelectedHuman('You');
       }
       if (initialTournamentSlug) {
+        setActiveTab('standings');
         setTournamentQuery(initialTournamentSlug);
         void handleLoadTournament(initialTournamentSlug);
       } else {
@@ -174,6 +205,11 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
     () => computeHumanVsAiComparison(storeState, selectedHuman),
     [storeState, selectedHuman]
   );
+
+  const filteredMatchLogs = useMemo(() => {
+    if (logModeFilter === 'all') return matchLogs;
+    return matchLogs.filter((entry) => entry.mode === logModeFilter);
+  }, [matchLogs, logModeFilter]);
 
   if (!open) return null;
 
@@ -242,8 +278,12 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
 
   const handleExportJson = () => {
     try {
+      const bundle = {
+        ...storeState,
+        matchLogs,
+      };
       const dataStr =
-        'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(storeState, null, 2));
+        'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(bundle, null, 2));
       const a = document.createElement('a');
       a.setAttribute('href', dataStr);
       a.setAttribute(
@@ -265,11 +305,26 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
     reader.readAsText(file, 'UTF-8');
     reader.onload = (ev) => {
       try {
-        const parsed = JSON.parse(ev.target?.result as string) as Partial<HumanStandingsStore>;
+        const parsed = JSON.parse(ev.target?.result as string) as Partial<HumanStandingsStore> & {
+          matchLogs?: unknown[];
+        };
         if (parsed && typeof parsed === 'object') {
           const { store } = sanitizeHumanStandingsStore(parsed);
           saveHumanStandingsStore(store);
           setStoreState(store);
+          if (Array.isArray(parsed.matchLogs)) {
+            const importedLogs = parsed.matchLogs
+              .map((item) => sanitizeMatchLogEntry(item))
+              .filter((item): item is MatchLogEntry => item !== null);
+            const merged = mergeMatchLogs(loadMatchLogs(), importedLogs);
+            saveMatchLogs(merged);
+            setMatchLogs(merged);
+          }
+          flashNotice(
+            fr
+              ? 'Sauvegarde restaurée avec succès (classements et journal des parties).'
+              : 'Backup restored (standings and match log).'
+          );
         }
       } catch {
         // ignore invalid json
@@ -281,6 +336,8 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
     const fresh = createEmptyHumanStandingsStore();
     saveHumanStandingsStore(fresh);
     setStoreState({ ...fresh });
+    setMatchLogs([]);
+    setExpandedLogId(null);
     sortedTeamsRef.current = [];
     sortedPlayersRef.current = [];
     setSelectedHuman(currentHumanName?.trim() || 'You');
@@ -288,12 +345,66 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
     onClearHumanCareerStats?.();
     flashNotice(
       fr
-        ? 'Statistiques des parties humaines effacées (les statistiques des bots IA sont intactes).'
-        : 'Human game statistics cleared (AI Bot Training stats remain untouched).'
+        ? 'Statistiques et journal des parties humaines effacés (les statistiques des bots IA sont intactes).'
+        : 'Human standings and match log cleared (AI Bot Training stats remain untouched).'
     );
   };
 
+  const handleDeleteMatchLogEntry = (matchId: string) => {
+    const next = deleteMatchLogEntryLocal(matchId);
+    setMatchLogs(next);
+    if (expandedLogId === matchId) setExpandedLogId(null);
+    onDeleteCloudMatchLog?.(matchId);
+    flashNotice(fr ? 'Entrée supprimée du journal.' : 'Match removed from log.');
+  };
+
+  const handleSharePastScorecard = async (entry: MatchLogEntry) => {
+    if (sharingLogId) return;
+    setSharingLogId(entry.id);
+    try {
+      const result = await shareOrDownloadScorecard(
+        matchLogEntryToScorecardInput(entry, lang, feltThemeId)
+      );
+      flashNotice(
+        result === 'shared'
+          ? fr
+            ? 'Feuille de pointage partagée!'
+            : 'Scorecard shared!'
+          : fr
+            ? 'Feuille de pointage enregistrée (PNG).'
+            : 'Scorecard saved as PNG.'
+      );
+    } catch {
+      flashNotice(
+        fr ? 'Impossible de générer la feuille de pointage.' : 'Could not generate scorecard image.'
+      );
+    } finally {
+      setSharingLogId(null);
+    }
+  };
+
   const handlePrint = () => {
+    if (activeTab === 'log') {
+      const filterLabel =
+        logModeFilter === 'all'
+          ? fr
+            ? 'Toutes les parties'
+            : 'All Games'
+          : logModeFilter === 'solo'
+            ? fr
+              ? 'Solo vs IA'
+              : 'Solo vs AI'
+            : logModeFilter === 'multiplayer'
+              ? fr
+                ? 'Multijoueur'
+                : 'Multiplayer'
+              : fr
+                ? 'Tournois'
+                : 'Tournaments';
+      const html = buildMatchLogReportHtml(filteredMatchLogs, lang, filterLabel);
+      openAndPrintReportHtml(html);
+      return;
+    }
     if (activeTournament) {
       printLeagueReportHtml(
         `${activeTournament.name} (${activeTournament.matchesRecorded} ${fr ? 'matchs' : 'matches'})`,
@@ -417,8 +528,368 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
           </div>
         )}
 
+        {/* Primary View Tabs: Standings vs Match Log */}
+        {selectedLeague === null && activeTournament === null && (
+          <div className="px-4 py-2 border-b border-white/10 bg-slate-950/60 flex items-center justify-between gap-2 flex-wrap">
+            <div className="inline-flex rounded-xl bg-slate-900 border border-white/10 p-0.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('standings')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  activeTab === 'standings'
+                    ? 'bg-amber-400 text-slate-950 shadow-sm'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                <span>{fr ? 'Classements' : 'Standings'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMatchLogs(loadMatchLogs());
+                  setActiveTab('log');
+                }}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  activeTab === 'log'
+                    ? 'bg-amber-400 text-slate-950 shadow-sm'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>
+                  {fr ? 'Journal des Parties' : 'Match Log'} ({matchLogs.length})
+                </span>
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
+              <Cloud className={`w-3.5 h-3.5 ${isCloudSignedIn ? 'text-emerald-400' : 'text-slate-500'}`} />
+              <span>
+                {isCloudSignedIn
+                  ? fr
+                    ? 'Synchronisé dans le nuage'
+                    : 'Synced to Cloud Save'
+                  : fr
+                    ? 'Sauvegardé sur cet appareil'
+                    : 'Saved on this device'}
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Body */}
-        {selectedLeague === null && activeTournament === null ? (
+        {activeTab === 'log' && selectedLeague === null && activeTournament === null ? (
+          <div className="p-4 overflow-y-auto flex-1 space-y-3.5">
+            {/* Mode Filter Bar */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: 'all' as const, en: 'All Games', fr: 'Toutes' },
+                    { id: 'solo' as const, en: 'Solo vs AI', fr: 'Solo vs IA' },
+                    { id: 'multiplayer' as const, en: 'Multiplayer', fr: 'Multijoueur' },
+                    { id: 'tournament' as const, en: 'Tournaments', fr: 'Tournois' },
+                  ] as const
+                ).map((tab) => {
+                  const count =
+                    tab.id === 'all'
+                      ? matchLogs.length
+                      : matchLogs.filter((m) => m.mode === tab.id).length;
+                  const active = logModeFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setLogModeFilter(tab.id)}
+                      className={`min-h-[32px] px-3 rounded-lg text-xs font-extrabold border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-emerald-500/25 border-emerald-400/70 text-emerald-200'
+                          : 'bg-slate-950/70 border-white/10 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {fr ? tab.fr : tab.en} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {fr
+                  ? 'Cliquez sur une partie pour voir chaque manche ou partager sa feuille de pointage.'
+                  : 'Tap any match for full round details or to re-share its scorecard image.'}
+              </div>
+            </div>
+
+            {filteredMatchLogs.length === 0 ? (
+              <div className="rounded-2xl bg-slate-950/70 border border-white/10 p-8 text-center space-y-2">
+                <ClipboardList className="w-8 h-8 text-slate-500 mx-auto" />
+                <div className="text-sm font-extrabold text-slate-200">
+                  {fr ? 'Aucune partie enregistrée dans ce filtre' : 'No completed matches logged here yet'}
+                </div>
+                <p className="text-xs text-slate-400 max-w-md mx-auto">
+                  {fr
+                    ? 'Chaque partie terminée (Solo vs IA, Multijoueur entre amis ou Tournoi) est automatiquement enregistrée avec tous les pointages, Canastas, Coupes 22 et détails de manches.'
+                    : 'Every finished match (Solo vs AI, Friends Multiplayer, or Tournament) is automatically saved here with full scores, Canastas, Cut-22 bonuses, and round-by-round details.'}
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {filteredMatchLogs.map((entry) => {
+                  const isExpanded = expandedLogId === entry.id;
+                  const dateLabel = new Date(entry.playedAtMs).toLocaleString(
+                    fr ? 'fr-CA' : 'en-CA',
+                    {
+                      year: 'numeric',
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }
+                  );
+                  const modeBadgeText =
+                    entry.mode === 'tournament'
+                      ? `${fr ? 'Tournoi' : 'Tournament'}${entry.tournamentName ? ` · ${entry.tournamentName}` : ''}`
+                      : entry.mode === 'multiplayer'
+                        ? `${fr ? 'Multijoueur' : 'Multiplayer'}${entry.roomCode ? ` · ${entry.roomCode}` : ''}`
+                        : `Solo · ${leagueMeta[entry.leagueId][fr ? 'shortFr' : 'shortEn']}`;
+                  const modeBadgeClass =
+                    entry.mode === 'tournament'
+                      ? 'bg-amber-500/20 border-amber-400/45 text-amber-200'
+                      : entry.mode === 'multiplayer'
+                        ? 'bg-cyan-500/20 border-cyan-400/45 text-cyan-200'
+                        : 'bg-purple-500/20 border-purple-400/45 text-purple-200';
+                  const outcomeLabel =
+                    entry.winnerTeamId === 'tie'
+                      ? fr
+                        ? 'NUL'
+                        : 'TIE'
+                      : entry.myWon
+                        ? fr
+                          ? 'VICTOIRE'
+                          : 'WIN'
+                        : fr
+                          ? 'DÉFAITE'
+                          : 'LOSS';
+                  const outcomeClass =
+                    entry.winnerTeamId === 'tie'
+                      ? 'bg-slate-600/40 border-slate-400/40 text-slate-200'
+                      : entry.myWon
+                        ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                        : 'bg-rose-500/20 border-rose-400/45 text-rose-200';
+
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-2xl bg-slate-950/80 border border-white/10 overflow-hidden shadow-md"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setExpandedLogId(isExpanded ? null : entry.id)}
+                        className="w-full p-3.5 text-left hover:bg-white/[0.03] transition-colors cursor-pointer space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`text-[10px] font-extrabold uppercase tracking-wide px-2 py-0.5 rounded-md border ${outcomeClass}`}
+                            >
+                              {outcomeLabel}
+                            </span>
+                            <span
+                              className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${modeBadgeClass}`}
+                            >
+                              {modeBadgeText}
+                            </span>
+                            <span className="text-[11px] font-semibold text-slate-400">
+                              {entry.roundsPlayed} {fr ? 'manches' : 'rounds'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                            <span>{dateLabel}</span>
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4 text-amber-300" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-slate-400" />
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div
+                            className={`rounded-xl px-3 py-2 border flex items-center justify-between gap-2 ${
+                              entry.winnerTeamId === 'team1'
+                                ? 'bg-amber-500/10 border-amber-400/45'
+                                : 'bg-slate-900/80 border-white/10'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold text-orange-300 truncate">
+                                {entry.winnerTeamId === 'team1' ? '🏆 ' : ''}
+                                {entry.team1Name}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono-num mt-0.5">
+                                ♦ {entry.team1Pure} {fr ? 'Pur.' : 'Pure'} · ♠ {entry.team1Impure}{' '}
+                                {fr ? 'Imp.' : 'Imp'}
+                                {entry.team1Cut22 > 0 ? ` · 22×${entry.team1Cut22}` : ''}
+                                {entry.team1Classiques > 0 ? ` · ★${entry.team1Classiques}` : ''}
+                              </div>
+                            </div>
+                            <div className="text-base font-extrabold font-mono-num text-white shrink-0">
+                              {entry.team1Score.toLocaleString()}
+                            </div>
+                          </div>
+
+                          <div
+                            className={`rounded-xl px-3 py-2 border flex items-center justify-between gap-2 ${
+                              entry.winnerTeamId === 'team2'
+                                ? 'bg-amber-500/10 border-amber-400/45'
+                                : 'bg-slate-900/80 border-white/10'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold text-purple-300 truncate">
+                                {entry.winnerTeamId === 'team2' ? '🏆 ' : ''}
+                                {entry.team2Name}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-mono-num mt-0.5">
+                                ♦ {entry.team2Pure} {fr ? 'Pur.' : 'Pure'} · ♠ {entry.team2Impure}{' '}
+                                {fr ? 'Imp.' : 'Imp'}
+                                {entry.team2Cut22 > 0 ? ` · 22×${entry.team2Cut22}` : ''}
+                                {entry.team2Classiques > 0 ? ` · ★${entry.team2Classiques}` : ''}
+                              </div>
+                            </div>
+                            <div className="text-base font-extrabold font-mono-num text-white shrink-0">
+                              {entry.team2Score.toLocaleString()}
+                            </div>
+                          </div>
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="px-3.5 pb-3.5 pt-2 border-t border-white/10 bg-slate-900/60 space-y-3">
+                          {/* Players Roster */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            {entry.players.map((pl, idx) => (
+                              <div
+                                key={`${entry.id}_pl_${idx}`}
+                                className="rounded-lg bg-slate-950/80 border border-white/10 px-2.5 py-1.5 text-[11px]"
+                              >
+                                <div className="font-extrabold text-white truncate">{pl.name}</div>
+                                <div className="text-[10px] text-slate-400">
+                                  {pl.isHuman ? (fr ? 'Humain' : 'Human') : pl.skillLevel} ·{' '}
+                                  {pl.teamId === 'team1' ? 'T1' : 'T2'}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Round-by-Round Table */}
+                          <div className="rounded-xl bg-slate-950/85 border border-white/10 overflow-x-auto">
+                            <table className="w-full text-left border-collapse min-w-[480px] text-[11px] font-mono-num">
+                              <thead>
+                                <tr className="border-b border-white/10 text-[10px] uppercase text-slate-400 font-sans">
+                                  <th className="py-2 px-2.5">{fr ? 'Manche' : 'Round'}</th>
+                                  <th className="py-2 px-2.5">{fr ? 'Sortie' : 'Went Out'}</th>
+                                  <th className="py-2 px-2.5 text-right text-orange-300">
+                                    {fr ? 'Équipe 1' : 'Team 1'}
+                                  </th>
+                                  <th className="py-2 px-2.5 text-right text-purple-300">
+                                    {fr ? 'Équipe 2' : 'Team 2'}
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-white/5">
+                                {entry.rounds.map((r) => (
+                                  <tr key={`${entry.id}_r_${r.roundNumber}`}>
+                                    <td className="py-2 px-2.5 font-sans font-bold text-slate-200">
+                                      R{r.roundNumber}
+                                      {r.cut22Players.length > 0 && (
+                                        <span className="ml-1.5 text-[10px] text-indigo-300">
+                                          22: {r.cut22Players.join(', ')}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2 px-2.5 font-sans text-slate-300">
+                                      {r.wentOutPlayerName}
+                                      {r.finishReason === 'decks_exhausted'
+                                        ? fr
+                                          ? ' (pioches vides)'
+                                          : ' (decks empty)'
+                                        : ''}
+                                    </td>
+                                    <td className="py-2 px-2.5 text-right">
+                                      <div
+                                        className={
+                                          r.team1.roundTotal >= 0
+                                            ? 'font-extrabold text-emerald-300'
+                                            : 'font-extrabold text-rose-300'
+                                        }
+                                      >
+                                        {r.team1.roundTotal >= 0 ? '+' : ''}
+                                        {r.team1.roundTotal.toLocaleString()}
+                                      </div>
+                                      <div className="text-[10px] text-slate-400">
+                                        ♦{r.team1.pureCount} ♠{r.team1.impureCount}
+                                        {r.team1.isClassique ? ' ★' : ''}
+                                      </div>
+                                    </td>
+                                    <td className="py-2 px-2.5 text-right">
+                                      <div
+                                        className={
+                                          r.team2.roundTotal >= 0
+                                            ? 'font-extrabold text-emerald-300'
+                                            : 'font-extrabold text-rose-300'
+                                        }
+                                      >
+                                        {r.team2.roundTotal >= 0 ? '+' : ''}
+                                        {r.team2.roundTotal.toLocaleString()}
+                                      </div>
+                                      <div className="text-[10px] text-slate-400">
+                                        ♦{r.team2.pureCount} ♠{r.team2.impureCount}
+                                        {r.team2.isClassique ? ' ★' : ''}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          {/* Card Action Bar */}
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              disabled={sharingLogId === entry.id}
+                              onClick={() => void handleSharePastScorecard(entry)}
+                              className="min-h-[34px] px-3 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/45 text-amber-200 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <ImageIcon className="w-3.5 h-3.5" />
+                              <span>
+                                {sharingLogId === entry.id
+                                  ? fr
+                                    ? 'Préparation...'
+                                    : 'Preparing...'
+                                  : fr
+                                    ? 'Partager Feuille de Pointage'
+                                    : 'Share Scorecard Image'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteMatchLogEntry(entry.id)}
+                              className="min-h-[34px] px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{fr ? 'Supprimer' : 'Delete'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : selectedLeague === null && activeTournament === null ? (
           <div className="p-4 overflow-y-auto flex-1 space-y-5">
             {/* Shared Multiplayer Tournament Lookup */}
             <div className="rounded-2xl bg-cyan-950/30 border border-cyan-400/35 p-3.5 space-y-2.5">

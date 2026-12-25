@@ -19,6 +19,7 @@ import {
   SavedTeamName,
   sanitizeFirestoreSafeId,
 } from './savedTeams';
+import { MatchLogEntry, mergeMatchLogs, sanitizeMatchLogEntry } from './matchLog';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 
 const MAX_PLAYER_NAME_LENGTH = 18;
@@ -343,5 +344,123 @@ export async function loadAndMergeCloudRoster(
     humanPlayers: mergedPlayers,
     savedTeams: mergedTeams,
     botOverrides: mergedOverrides,
+  };
+}
+
+function sanitizeMatchLogDocId(id: string): string {
+  return sanitizeFirestoreSafeId(id, 'ml');
+}
+
+export async function upsertCloudMatchLog(uid: string, entry: MatchLogEntry): Promise<void> {
+  const clean = sanitizeMatchLogEntry(entry);
+  if (!clean) return;
+  const safeId = sanitizeMatchLogDocId(clean.id);
+  const path = `users/${uid}/matchLogs/${safeId}`;
+
+  try {
+    await ensureUserProfileDoc(uid);
+    const ref = doc(db, 'users', uid, 'matchLogs', safeId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) return; // Immutable append-only log already saved
+
+    await setDoc(ref, {
+      ownerId: uid,
+      matchId: safeId,
+      playedAtMs: clean.playedAtMs,
+      mode: clean.mode,
+      leagueId: clean.leagueId,
+      roomCode: clean.roomCode,
+      tournamentId: clean.tournamentId,
+      tournamentName: clean.tournamentName,
+      myTeamId: clean.myTeamId,
+      winnerTeamId: clean.winnerTeamId,
+      myWon: clean.myWon,
+      roundsPlayed: clean.roundsPlayed,
+      maxRounds: clean.maxRounds,
+      team1Name: clean.team1Name,
+      team2Name: clean.team2Name,
+      team1Score: clean.team1Score,
+      team2Score: clean.team2Score,
+      team1Pure: clean.team1Pure,
+      team1Impure: clean.team1Impure,
+      team1Cut22: clean.team1Cut22,
+      team1Sorties: clean.team1Sorties,
+      team1Classiques: clean.team1Classiques,
+      team2Pure: clean.team2Pure,
+      team2Impure: clean.team2Impure,
+      team2Cut22: clean.team2Cut22,
+      team2Sorties: clean.team2Sorties,
+      team2Classiques: clean.team2Classiques,
+      players: clean.players,
+      rounds: clean.rounds,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudMatchLog(uid: string, matchId: string): Promise<void> {
+  const safeId = sanitizeMatchLogDocId(matchId);
+  const path = `users/${uid}/matchLogs/${safeId}`;
+  try {
+    await ensureUserProfileDoc(uid);
+    await deleteDoc(doc(db, 'users', uid, 'matchLogs', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllCloudMatchLogs(uid: string): Promise<void> {
+  const path = `users/${uid}/matchLogs`;
+  try {
+    await ensureUserProfileDoc(uid);
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'matchLogs'), where('ownerId', '==', uid), limit(250))
+    );
+    await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function loadAndMergeCloudMatchLogs(
+  uid: string,
+  localLogs: readonly MatchLogEntry[]
+): Promise<{ mergedLogs: MatchLogEntry[]; cloudOnlyLogs: MatchLogEntry[] }> {
+  await ensureUserProfileDoc(uid);
+  const path = `users/${uid}/matchLogs`;
+  let cloudLogs: MatchLogEntry[] = [];
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'matchLogs'), where('ownerId', '==', uid), limit(200))
+    );
+    cloudLogs = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return sanitizeMatchLogEntry({
+          ...data,
+          id: typeof data.matchId === 'string' && data.matchId ? data.matchId : d.id,
+        });
+      })
+      .filter((item): item is MatchLogEntry => item !== null);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+
+  const localIds = new Set(localLogs.map((l) => l.id));
+  const cloudIds = new Set(cloudLogs.map((c) => c.id));
+  const cloudOnlyLogs = cloudLogs.filter((c) => !localIds.has(c.id));
+
+  // Push any local-only logs up to Firestore so they persist across devices/updates
+  const localOnly = localLogs.filter((l) => !cloudIds.has(l.id));
+  for (const item of localOnly) {
+    await upsertCloudMatchLog(uid, item);
+  }
+
+  return {
+    mergedLogs: mergeMatchLogs(localLogs, cloudLogs),
+    cloudOnlyLogs,
   };
 }

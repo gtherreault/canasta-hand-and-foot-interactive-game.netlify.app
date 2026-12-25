@@ -62,14 +62,31 @@ import {
   saveSavedTeamNames,
 } from './data/savedTeams';
 import {
+  clearAllCloudMatchLogs,
   deleteCloudBotOverride,
   deleteCloudHumanPlayer,
+  deleteCloudMatchLog,
   deleteCloudSavedTeam,
+  loadAndMergeCloudMatchLogs,
   loadAndMergeCloudRoster,
   upsertCloudBotOverride,
   upsertCloudHumanPlayer,
+  upsertCloudMatchLog,
   upsertCloudSavedTeam,
 } from './data/cloudSync';
+import {
+  buildMatchLogEntryFromGame,
+  clearMatchLogsLocal,
+  formatTeamLabelWithRoster,
+  loadMatchLogs,
+  loadSyncedMatchIds,
+  markMatchIdRecordedInStandings,
+  recordMatchLogIntoStandings,
+  saveMatchLogs,
+  saveSyncedMatchIds,
+  upsertMatchLogEntry,
+} from './data/matchLog';
+import { loadHumanStandingsStore, saveHumanStandingsStore } from './data/botLeague';
 import {
   BotSkillLevel,
   Card,
@@ -882,6 +899,49 @@ export default function App() {
               };
             });
           }
+
+          return loadAndMergeCloudMatchLogs(googleUser.uid, loadMatchLogs()).then(
+            ({ mergedLogs, cloudOnlyLogs }) => {
+              saveMatchLogs(mergedLogs);
+              if (cloudOnlyLogs.length > 0) {
+                const syncedIds = loadSyncedMatchIds();
+                let standings = loadHumanStandingsStore();
+                let standingsChanged = false;
+                let extraPlayed = 0;
+                let extraWon = 0;
+                let bestCloudScore = 0;
+
+                for (const entry of cloudOnlyLogs) {
+                  if (syncedIds.has(entry.id)) continue;
+                  standings = recordMatchLogIntoStandings(standings, entry, merged.humanPlayers);
+                  syncedIds.add(entry.id);
+                  standingsChanged = true;
+                  extraPlayed += 1;
+                  if (entry.myWon) extraWon += 1;
+                  const myScore = entry.myTeamId === 'team2' ? entry.team2Score : entry.team1Score;
+                  if (myScore > bestCloudScore) bestCloudScore = myScore;
+                }
+
+                if (standingsChanged) {
+                  saveHumanStandingsStore(standings);
+                  saveSyncedMatchIds(syncedIds);
+                  setStats((prev) => {
+                    const next: MatchStats = {
+                      gamesPlayed: prev.gamesPlayed + extraPlayed,
+                      gamesWon: prev.gamesWon + extraWon,
+                      bestScore: Math.max(prev.bestScore, bestCloudScore),
+                    };
+                    try {
+                      localStorage.setItem(STORAGE_STATS_KEY, JSON.stringify(next));
+                    } catch {
+                      // ignore
+                    }
+                    return next;
+                  });
+                }
+              }
+            }
+          );
         })
         .catch((err) => {
           console.error('Cloud roster sync failed:', err);
@@ -1047,6 +1107,25 @@ export default function App() {
 
     recordCompletedMatch(game, customPlayers, { isMultiplayer });
 
+    const matchLogEntry = buildMatchLogEntryFromGame({
+      game,
+      customPlayers,
+      myTeamId,
+      isMultiplayer,
+      roomCode: mpRoom?.roomCode ?? null,
+      tournamentId: mpRoom?.tournamentId ?? null,
+      tournamentName: mpRoom?.tournamentName ?? null,
+    });
+    if (matchLogEntry) {
+      upsertMatchLogEntry(matchLogEntry);
+      markMatchIdRecordedInStandings(matchLogEntry.id);
+      if (cloudUser?.emailVerified) {
+        void upsertCloudMatchLog(cloudUser.uid, matchLogEntry).catch((err) => {
+          console.error('Failed to sync match log to cloud:', err);
+        });
+      }
+    }
+
     if (mpSession && mpRoom?.tournamentId) {
       const matchKey = `${mpRoom.tournamentId}:${mpRoom.roomCode}`;
       if (mpRecordedMatchKeyRef.current !== matchKey) {
@@ -1062,17 +1141,34 @@ export default function App() {
         });
       }
     }
-  }, [game, customPlayers, isMultiplayer, myTeamId, oppTeamId, mpSession, mpRoom]);
+  }, [game, customPlayers, isMultiplayer, myTeamId, oppTeamId, mpSession, mpRoom, cloudUser]);
 
   const handleClearHumanCareerStats = useCallback(() => {
     const empty: MatchStats = { gamesPlayed: 0, gamesWon: 0, bestScore: 0 };
     setStats(empty);
+    clearMatchLogsLocal();
     try {
       localStorage.setItem(STORAGE_STATS_KEY, JSON.stringify(empty));
     } catch {
       // ignore
     }
-  }, []);
+    if (cloudUser?.emailVerified) {
+      void clearAllCloudMatchLogs(cloudUser.uid).catch((err) => {
+        console.error('Failed to clear cloud match logs:', err);
+      });
+    }
+  }, [cloudUser]);
+
+  const handleDeleteCloudMatchLog = useCallback(
+    (matchId: string) => {
+      if (cloudUser?.emailVerified) {
+        void deleteCloudMatchLog(cloudUser.uid, matchId).catch((err) => {
+          console.error('Failed to delete cloud match log:', err);
+        });
+      }
+    },
+    [cloudUser]
+  );
 
   const handleCompleteIntro = useCallback(() => {
     setShowIntroSequence(false);
@@ -4646,6 +4742,9 @@ export default function App() {
           lang={lang}
           currentHumanName={humanSetup.name}
           initialTournamentSlug={standingsTournamentSlug}
+          feltThemeId={feltTheme}
+          isCloudSignedIn={Boolean(cloudUser?.emailVerified)}
+          onDeleteCloudMatchLog={handleDeleteCloudMatchLog}
           onClearHumanCareerStats={handleClearHumanCareerStats}
           onClose={() => {
             setShowStandingsModal(false);
@@ -6432,16 +6531,16 @@ export default function App() {
             team2Score={game.teamScores[oppTeamId]}
             tournamentName={mpRoom?.tournamentName || undefined}
             feltThemeId={feltTheme}
-            youTeamName={
-              game.teamNames?.[myTeamId]?.trim()
-                ? `${game.teamNames[myTeamId].trim()} (${humanPlayer?.name ?? 'Player 1'} & ${partnerPlayer?.name ?? 'Partner'})`
-                : `${humanPlayer?.name ?? 'Player 1'} & ${partnerPlayer?.name ?? 'Partner'}`
-            }
-            oppTeamName={
-              game.teamNames?.[oppTeamId]?.trim()
-                ? `${game.teamNames[oppTeamId].trim()} (${leftOppPlayer?.name ?? 'Opponent 1'} & ${rightOppPlayer?.name ?? 'Opponent 2'})`
-                : `${leftOppPlayer?.name ?? 'Opponent 1'} & ${rightOppPlayer?.name ?? 'Opponent 2'}`
-            }
+            youTeamName={formatTeamLabelWithRoster(
+              game.teamNames?.[myTeamId],
+              humanPlayer?.name ?? 'Player 1',
+              partnerPlayer?.name ?? 'Partner'
+            )}
+            oppTeamName={formatTeamLabelWithRoster(
+              game.teamNames?.[oppTeamId],
+              leftOppPlayer?.name ?? 'Opponent 1',
+              rightOppPlayer?.name ?? 'Opponent 2'
+            )}
             waitingForHostMessage={
               isMultiplayer && !isMpHost
                 ? fr
@@ -6470,9 +6569,11 @@ export default function App() {
               }
             }}
             onOpenStats={
-              isMultiplayer && mpRoom?.tournamentId
+              game.status === 'GAME_OVER'
                 ? () => {
-                    setStandingsTournamentSlug(mpRoom.tournamentId);
+                    if (isMultiplayer && mpRoom?.tournamentId) {
+                      setStandingsTournamentSlug(mpRoom.tournamentId);
+                    }
                     setShowStandingsModal(true);
                   }
                 : undefined
@@ -6491,6 +6592,9 @@ export default function App() {
         lang={lang}
         currentHumanName={humanSetup.name}
         initialTournamentSlug={standingsTournamentSlug ?? (mpRoom?.tournamentId || null)}
+        feltThemeId={feltTheme}
+        isCloudSignedIn={Boolean(cloudUser?.emailVerified)}
+        onDeleteCloudMatchLog={handleDeleteCloudMatchLog}
         onClearHumanCareerStats={handleClearHumanCareerStats}
         onClose={() => {
           setShowStandingsModal(false);

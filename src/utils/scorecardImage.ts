@@ -314,7 +314,7 @@ export async function renderScorecardPngBlob(input: ScorecardImageInput): Promis
   ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
   ctx.font = '600 22px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif';
   ctx.fillText(
-    `${todayStr}  ·  JG Interactive Gaming  ·  Built with Google AI Studio`,
+    `${todayStr}  ·  JG Interactive Gaming  ·  Canasta Hand & Foot`,
     width / 2,
     height - 76
   );

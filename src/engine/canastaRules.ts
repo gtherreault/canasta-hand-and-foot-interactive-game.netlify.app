@@ -2305,6 +2305,9 @@ export function finalizeRound(
     };
   });
 
+  const cut22Players = next.players.filter((p) => p.bonusEarned).map((p) => p.name);
+  const footOpenedPlayers = next.players.filter((p) => p.inFoot).map((p) => p.name);
+
   const record: RoundRecord = {
     roundNumber: next.roundNumber,
     winnerTeamId,
@@ -2316,6 +2319,8 @@ export function finalizeRound(
     team1: t1Breakdown,
     team2: t2Breakdown,
     leftoverPlayers,
+    cut22Players,
+    footOpenedPlayers,
   };
   next.roundHistory.push(record);
   next.lastActionText = actionEn;

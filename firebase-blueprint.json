@@ -159,6 +159,192 @@
       },
       "required": ["ownerId", "botId", "customName", "createdAt", "updatedAt"]
     },
+    "MatchLog": {
+      "title": "MatchLog",
+      "description": "Completed Canasta Hand & Foot match log record (Solo vs AI, Multiplayer, or Tournament) with full team, player, Canasta, Cut-22, and round-by-round breakdown.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "matchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique match log ID matching the document ID."
+        },
+        "playedAtMs": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp when the match completed."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["solo", "multiplayer", "tournament"],
+          "description": "Type of Canasta match played."
+        },
+        "leagueId": {
+          "type": "string",
+          "enum": ["beginner", "intermediate", "expert", "guru", "mixed", "multiplayer"],
+          "description": "Standings league classification for this match."
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 6,
+          "description": "Multiplayer room code if applicable, else empty string."
+        },
+        "tournamentId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Tournament slug if linked to a tournament, else empty string."
+        },
+        "tournamentName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Tournament display name if linked, else empty string."
+        },
+        "myTeamId": {
+          "type": "string",
+          "enum": ["team1", "team2"],
+          "description": "Team played by the local user."
+        },
+        "winnerTeamId": {
+          "type": "string",
+          "enum": ["team1", "team2", "tie"],
+          "description": "Winning team ID or tie."
+        },
+        "myWon": {
+          "type": "boolean",
+          "description": "Whether the local user's team won the match."
+        },
+        "roundsPlayed": {
+          "type": "integer",
+          "description": "Number of rounds played (1-10)."
+        },
+        "maxRounds": {
+          "type": "integer",
+          "description": "Maximum rounds configured/unlocked for the match (1-10)."
+        },
+        "team1Name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name for Team 1."
+        },
+        "team2Name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name for Team 2."
+        },
+        "team1Score": {
+          "type": "integer",
+          "description": "Final total points for Team 1."
+        },
+        "team2Score": {
+          "type": "integer",
+          "description": "Final total points for Team 2."
+        },
+        "team1Pure": {
+          "type": "integer",
+          "description": "Total Pure Canastas (500) by Team 1."
+        },
+        "team1Impure": {
+          "type": "integer",
+          "description": "Total Impure Canastas (300) by Team 1."
+        },
+        "team1Cut22": {
+          "type": "integer",
+          "description": "Total exact Cut-22 (+100) bonuses by Team 1."
+        },
+        "team1Sorties": {
+          "type": "integer",
+          "description": "Total rounds closed (went out) by Team 1."
+        },
+        "team1Classiques": {
+          "type": "integer",
+          "description": "Total Classique rounds by Team 1."
+        },
+        "team2Pure": {
+          "type": "integer",
+          "description": "Total Pure Canastas (500) by Team 2."
+        },
+        "team2Impure": {
+          "type": "integer",
+          "description": "Total Impure Canastas (300) by Team 2."
+        },
+        "team2Cut22": {
+          "type": "integer",
+          "description": "Total exact Cut-22 (+100) bonuses by Team 2."
+        },
+        "team2Sorties": {
+          "type": "integer",
+          "description": "Total rounds closed (went out) by Team 2."
+        },
+        "team2Classiques": {
+          "type": "integer",
+          "description": "Total Classique rounds by Team 2."
+        },
+        "players": {
+          "type": "array",
+          "description": "Fixed 4-player roster summary for the match."
+        },
+        "rounds": {
+          "type": "array",
+          "description": "Bounded (1-10) round-by-round breakdown list."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when logged."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "matchId",
+        "playedAtMs",
+        "mode",
+        "leagueId",
+        "roomCode",
+        "tournamentId",
+        "tournamentName",
+        "myTeamId",
+        "winnerTeamId",
+        "myWon",
+        "roundsPlayed",
+        "maxRounds",
+        "team1Name",
+        "team2Name",
+        "team1Score",
+        "team2Score",
+        "team1Pure",
+        "team1Impure",
+        "team1Cut22",
+        "team1Sorties",
+        "team1Classiques",
+        "team2Pure",
+        "team2Impure",
+        "team2Cut22",
+        "team2Sorties",
+        "team2Classiques",
+        "players",
+        "rounds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "MultiplayerRoom": {
       "title": "MultiplayerRoom",
       "description": "Live room-code Canasta Hand & Foot multiplayer table supporting 2-4 human players (with optional AI bot fill seats).",
@@ -417,6 +603,10 @@
     "/users/{userId}/botOverrides/{botId}": {
       "schema": { "$ref": "#/entities/BotNameOverride" },
       "description": "Custom rename overrides for the 16 AI bots owned by the user."
+    },
+    "/users/{userId}/matchLogs/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchLog" },
+      "description": "Persistent completed match logs (Solo, Multiplayer, and Tournament) owned by the user."
     },
     "/rooms/{roomCode}": {
       "schema": { "$ref": "#/entities/MultiplayerRoom" },

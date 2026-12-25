@@ -147,6 +147,154 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMatchLog(data, userId, matchId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'matchId',
+          'playedAtMs',
+          'mode',
+          'leagueId',
+          'roomCode',
+          'tournamentId',
+          'tournamentName',
+          'myTeamId',
+          'winnerTeamId',
+          'myWon',
+          'roundsPlayed',
+          'maxRounds',
+          'team1Name',
+          'team2Name',
+          'team1Score',
+          'team2Score',
+          'team1Pure',
+          'team1Impure',
+          'team1Cut22',
+          'team1Sorties',
+          'team1Classiques',
+          'team2Pure',
+          'team2Impure',
+          'team2Cut22',
+          'team2Sorties',
+          'team2Classiques',
+          'players',
+          'rounds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'matchId',
+          'playedAtMs',
+          'mode',
+          'leagueId',
+          'roomCode',
+          'tournamentId',
+          'tournamentName',
+          'myTeamId',
+          'winnerTeamId',
+          'myWon',
+          'roundsPlayed',
+          'maxRounds',
+          'team1Name',
+          'team2Name',
+          'team1Score',
+          'team2Score',
+          'team1Pure',
+          'team1Impure',
+          'team1Cut22',
+          'team1Sorties',
+          'team1Classiques',
+          'team2Pure',
+          'team2Impure',
+          'team2Cut22',
+          'team2Sorties',
+          'team2Classiques',
+          'players',
+          'rounds',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.matchId is string
+        && isValidId(data.matchId)
+        && data.matchId == matchId
+        && data.playedAtMs is int
+        && data.playedAtMs > 0
+        && data.mode is string
+        && (data.mode == 'solo' || data.mode == 'multiplayer' || data.mode == 'tournament')
+        && data.leagueId is string
+        && (
+          data.leagueId == 'beginner'
+          || data.leagueId == 'intermediate'
+          || data.leagueId == 'expert'
+          || data.leagueId == 'guru'
+          || data.leagueId == 'mixed'
+          || data.leagueId == 'multiplayer'
+        )
+        && data.roomCode is string
+        && data.roomCode.size() <= 6
+        && (data.roomCode == '' || isValidRoomCode(data.roomCode))
+        && data.tournamentId is string
+        && data.tournamentId.size() <= 40
+        && (data.tournamentId == '' || isValidTournamentId(data.tournamentId))
+        && data.tournamentName is string
+        && data.tournamentName.size() <= 32
+        && data.myTeamId is string
+        && (data.myTeamId == 'team1' || data.myTeamId == 'team2')
+        && data.winnerTeamId is string
+        && (data.winnerTeamId == 'team1' || data.winnerTeamId == 'team2' || data.winnerTeamId == 'tie')
+        && data.myWon is bool
+        && data.roundsPlayed is int
+        && data.roundsPlayed >= 1
+        && data.roundsPlayed <= 10
+        && data.maxRounds is int
+        && data.maxRounds >= 1
+        && data.maxRounds <= 10
+        && data.team1Name is string
+        && data.team1Name.size() >= 1
+        && data.team1Name.size() <= 80
+        && data.team2Name is string
+        && data.team2Name.size() >= 1
+        && data.team2Name.size() <= 80
+        && data.team1Score is int
+        && data.team2Score is int
+        && data.team1Pure is int
+        && data.team1Pure >= 0
+        && data.team1Impure is int
+        && data.team1Impure >= 0
+        && data.team1Cut22 is int
+        && data.team1Cut22 >= 0
+        && data.team1Sorties is int
+        && data.team1Sorties >= 0
+        && data.team1Classiques is int
+        && data.team1Classiques >= 0
+        && data.team2Pure is int
+        && data.team2Pure >= 0
+        && data.team2Impure is int
+        && data.team2Impure >= 0
+        && data.team2Cut22 is int
+        && data.team2Cut22 >= 0
+        && data.team2Sorties is int
+        && data.team2Sorties >= 0
+        && data.team2Classiques is int
+        && data.team2Classiques >= 0
+        && data.players is list
+        && data.players.size() == 4
+        && data.players[0] is map
+        && data.players[1] is map
+        && data.players[2] is map
+        && data.players[3] is map
+        && data.rounds is list
+        && data.rounds.size() >= 1
+        && data.rounds.size() <= 10
+        && data.rounds[0] is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidRoomReaction(rx) {
       return rx is map
         && rx.keys().hasAll([
@@ -491,6 +639,30 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(botId)
+          && hasParentUserDoc(userId);
+      }
+
+      // Persistent Completed Match Logs subcollection (append-only / immutable)
+      match /matchLogs/{matchId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(matchId)
+          && hasParentUserDoc(userId);
+        allow list: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerId == request.auth.uid
+          && hasParentUserDoc(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(matchId)
+          && isValidMatchLog(incoming(), userId, matchId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUserDoc(userId);
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(matchId)
           && hasParentUserDoc(userId);
       }
     }

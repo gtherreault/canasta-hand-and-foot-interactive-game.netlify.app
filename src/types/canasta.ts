@@ -130,6 +130,8 @@ export interface RoundRecord {
   team1: TeamRoundBreakdown;
   team2: TeamRoundBreakdown;
   leftoverPlayers?: PlayerLeftoverInfo[];
+  cut22Players?: string[];
+  footOpenedPlayers?: string[];
 }
 
 export interface MatchStats {

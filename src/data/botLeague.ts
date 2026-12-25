@@ -1090,6 +1090,9 @@ export function recordHumanMatchOnStore(
     let tCut22 = 0;
     let tRoundsOut = 0;
     let tFootOpen = 0;
+    const hasPerRoundCut22 = game.roundHistory.some((rh) => Array.isArray(rh.cut22Players));
+    const hasPerRoundFootOpen = game.roundHistory.some((rh) => Array.isArray(rh.footOpenedPlayers));
+    const teamNameSet = new Set(teamPlayers.map((p) => p.name.toLowerCase()));
 
     for (const rh of game.roundHistory) {
       if (rh.winnerTeamId === tId) tRoundsWon += 1;
@@ -1098,6 +1101,14 @@ export function recordHumanMatchOnStore(
         tPure += tBr.pureCount;
         tImpure += tBr.impureCount;
         tFootB += tBr.bonusCount;
+        if (hasPerRoundCut22) {
+          tCut22 += tBr.bonusCount;
+        }
+      }
+      if (hasPerRoundFootOpen && Array.isArray(rh.footOpenedPlayers)) {
+        for (const fn of rh.footOpenedPlayers) {
+          if (teamNameSet.has(fn.toLowerCase())) tFootOpen += 1;
+        }
       }
       const playerOut = game.players.find(
         (p) => rh.wentOutPlayerName && p.name.toLowerCase() === rh.wentOutPlayerName.toLowerCase()
@@ -1108,8 +1119,8 @@ export function recordHumanMatchOnStore(
     }
 
     for (const p of teamPlayers) {
-      if (p.inFoot) tFootOpen += 1;
-      if (game.cutResults) {
+      if (!hasPerRoundFootOpen && p.inFoot) tFootOpen += 1;
+      if (!hasPerRoundCut22 && game.cutResults) {
         const cMatch = game.cutResults.find(
           (c) => c.playerName.toLowerCase() === p.name.toLowerCase()
         );
@@ -1131,8 +1142,12 @@ export function recordHumanMatchOnStore(
   updateTeamRecord('team1', t1NameClean, t1p1, t1p2, t1Players);
   updateTeamRecord('team2', t2NameClean, t2p1, t2p2, t2Players);
 
+  const hasAnyRoundCut22 = game.roundHistory.some((rh) => Array.isArray(rh.cut22Players));
+  const hasAnyRoundFootOpen = game.roundHistory.some((rh) => Array.isArray(rh.footOpenedPlayers));
+
   for (const p of game.players) {
     const pName = p.name;
+    const pNameNorm = pName.toLowerCase();
     const skill = resolvePlayerSkill(p, customPlayers);
     const gender = resolvePlayerGender(p, customPlayers);
 
@@ -1154,11 +1169,22 @@ export function recordHumanMatchOnStore(
     let impureSum = 0;
     let footBonusSum = 0;
     let scoreSum = 0;
+    let playerCut22Sum = 0;
+    let playerFootOpenSum = 0;
 
     for (const rh of game.roundHistory) {
       if (rh.winnerTeamId === p.teamId) roundsWonCount += 1;
-      if (rh.wentOutPlayerName && rh.wentOutPlayerName.toLowerCase() === pName.toLowerCase()) {
+      if (rh.wentOutPlayerName && rh.wentOutPlayerName.toLowerCase() === pNameNorm) {
         roundsEndedCount += 1;
+      }
+      if (Array.isArray(rh.cut22Players) && rh.cut22Players.some((n) => n.toLowerCase() === pNameNorm)) {
+        playerCut22Sum += 1;
+      }
+      if (
+        Array.isArray(rh.footOpenedPlayers) &&
+        rh.footOpenedPlayers.some((n) => n.toLowerCase() === pNameNorm)
+      ) {
+        playerFootOpenSum += 1;
       }
       const tBr = rh[p.teamId];
       if (tBr) {
@@ -1169,7 +1195,7 @@ export function recordHumanMatchOnStore(
       }
     }
 
-    const footOpenInc = p.inFoot ? 1 : 0;
+    const footOpenInc = hasAnyRoundFootOpen ? playerFootOpenSum : p.inFoot ? 1 : 0;
     pRec.roundsWon += roundsWonCount;
     pRec.roundsEndedCount += roundsEndedCount;
     pRec.canastasPure += pureSum;
@@ -1180,9 +1206,11 @@ export function recordHumanMatchOnStore(
     pRec.lastCanastaCloses += roundsEndedCount;
     pRec.footOpensCount += Math.max(footOpenInc, footBonusSum);
 
-    if (game.cutResults) {
+    if (hasAnyRoundCut22) {
+      pRec.cut22Count += playerCut22Sum;
+    } else if (game.cutResults) {
       const cutMatch = game.cutResults.find(
-        (c) => c.playerName.toLowerCase() === pName.toLowerCase()
+        (c) => c.playerName.toLowerCase() === pNameNorm
       );
       if (cutMatch && cutMatch.bonusEarned) {
         pRec.cut22Count += 1;
