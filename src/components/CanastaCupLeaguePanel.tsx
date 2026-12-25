@@ -959,43 +959,42 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
   return (
     <div className="p-4 overflow-y-auto flex-1 space-y-4">
       {/* League Switcher & Action Bar */}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <select
-            value={activeLeague.id}
-            onChange={(e) => {
-              onSelectLeagueId(e.target.value);
-              setConfirmDeleteId(null);
-            }}
-            aria-label={fr ? 'Choisir une ligue Coupe Canasta' : 'Select Canasta Cup League'}
-            className="min-h-[38px] max-w-[260px] px-3 rounded-xl bg-slate-950 border border-amber-400/40 text-sm font-extrabold text-amber-200 cursor-pointer"
-          >
-            {leagues.map((lg) => (
-              <option key={lg.id} value={lg.id} className="bg-slate-950 text-white">
-                {lg.name}
-              </option>
-            ))}
-          </select>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+        <select
+          value={activeLeague.id}
+          onChange={(e) => {
+            onSelectLeagueId(e.target.value);
+            setConfirmDeleteId(null);
+          }}
+          aria-label={fr ? 'Choisir une ligue Coupe Canasta' : 'Select Canasta Cup League'}
+          className="w-full sm:w-auto sm:min-w-[210px] sm:max-w-[280px] min-h-[42px] px-3 rounded-xl bg-slate-950 border border-amber-400/40 text-sm font-extrabold text-amber-200 cursor-pointer"
+        >
+          {leagues.map((lg) => (
+            <option key={lg.id} value={lg.id} className="bg-slate-950 text-white">
+              {lg.name}
+            </option>
+          ))}
+        </select>
 
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={openCreator}
-            className="min-h-[38px] px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/45 text-emerald-200 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="min-h-[38px] px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/45 text-emerald-200 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5 shrink-0" />
             <span>{fr ? 'Nouvelle Ligue' : 'New League'}</span>
           </button>
-        </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => openAndPrintReportHtml(buildCupLeagueReportHtml(activeLeague, lang))}
-            className="min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Printer className="w-3.5 h-3.5 text-amber-300" />
+            <Printer className="w-3.5 h-3.5 text-amber-300 shrink-0" />
             <span>{fr ? 'Imprimer' : 'Print'}</span>
           </button>
+
           {confirmDeleteId === activeLeague.id ? (
             <button
               type="button"
@@ -1003,7 +1002,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                 onDeleteLeague(activeLeague.id);
                 setConfirmDeleteId(null);
               }}
-              className="min-h-[36px] px-3 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+              className="min-h-[38px] px-3 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
             >
               {fr ? 'Confirmer Suppression' : 'Confirm Delete'}
             </button>
@@ -1011,10 +1010,10 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
             <button
               type="button"
               onClick={() => setConfirmDeleteId(activeLeague.id)}
-              className="min-h-[36px] px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
+              className="min-h-[38px] px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               aria-label={fr ? 'Supprimer cette ligue' : 'Delete this league'}
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
               <span>{fr ? 'Supprimer' : 'Delete'}</span>
             </button>
           )}
@@ -1258,7 +1257,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                         <tr>
                           <td
                             colSpan={12}
-                            className="py-1 px-3 bg-amber-500/10 border-y border-dashed border-amber-400/50 text-[10px] font-extrabold text-amber-300 text-center tracking-wide"
+                            className="py-1.5 px-3 bg-amber-500/10 border-y border-dashed border-amber-400/50 text-[10px] font-extrabold text-amber-300 text-left sm:text-center tracking-wide"
                           >
                             {fr
                               ? `Ligne des séries — Top ${activeLeague.playoffTeamCount} qualifiés pour la Coupe Canasta`
