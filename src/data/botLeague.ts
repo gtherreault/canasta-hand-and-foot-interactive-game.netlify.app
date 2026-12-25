@@ -773,6 +773,11 @@ export function sanitizeAiTrainingStore(
   }
 
   const incomingMain = rawStore.ai_bot_training ?? rawStore.ai_bot_league;
+  const incomingMainHadEntries = Boolean(
+    incomingMain &&
+      (Object.keys(incomingMain.players || {}).length > 0 ||
+        Object.keys(incomingMain.teams || {}).length > 0)
+  );
   const incomingMainHadLegacy =
     incomingMain &&
     (Object.keys(incomingMain.players || {}).some((n) => isLegacyBotName(n)) ||
@@ -780,12 +785,27 @@ export function sanitizeAiTrainingStore(
         (t) => isLegacyBotName(t?.player1Name) || isLegacyBotName(t?.player2Name)
       ));
 
-  if (!incomingMain || incomingMainHadLegacy || hasFlatBuggedSimulationData(incomingMain)) {
+  if (
+    !incomingMain ||
+    incomingMainHadLegacy ||
+    hasFlatBuggedSimulationData(incomingMain) ||
+    (incomingMainHadEntries && Object.keys(nextStore.ai_bot_training.players).length === 0)
+  ) {
     nextStore.ai_bot_training = buildInitialAiBotTrainingLeague();
     migrated = true;
   }
 
-  if (rawStore.all_combos === undefined) {
+  const incomingAllCombos = rawStore.all_combos;
+  const incomingAllCombosHadEntries = Boolean(
+    incomingAllCombos &&
+      (Object.keys(incomingAllCombos.players || {}).length > 0 ||
+        Object.keys(incomingAllCombos.teams || {}).length > 0)
+  );
+
+  if (
+    incomingAllCombos === undefined ||
+    (incomingAllCombosHadEntries && Object.keys(nextStore.all_combos.players).length === 0)
+  ) {
     nextStore.all_combos = buildInitialAllCombosLeague();
     migrated = true;
   }

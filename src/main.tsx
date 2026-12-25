@@ -4,7 +4,35 @@ import App from './App.tsx';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import './index.css';
 
-registerSW({immediate: false});
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  let reloadingForSwUpdate = false;
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloadingForSwUpdate) return;
+    reloadingForSwUpdate = true;
+    window.location.reload();
+  });
+}
+
+registerSW({
+  immediate: true,
+  onRegisteredSW(_swUrl, registration) {
+    if (!registration) return;
+    const checkForUpdate = () => {
+      void registration.update().catch(() => {
+        // Ignore transient offline update check errors
+      });
+    };
+    checkForUpdate();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          checkForUpdate();
+        }
+      });
+    }
+  },
+});
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
