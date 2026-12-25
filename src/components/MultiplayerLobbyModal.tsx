@@ -10,7 +10,9 @@ import {
   PauseCircle,
   Play,
   RefreshCw,
+  Save,
   Share2,
+  Shuffle,
   Trash2,
   Trophy,
   UserCheck,
@@ -22,6 +24,7 @@ import { BotSkillLevel, Language, PlayerGender, SavedCustomPlayer } from '../typ
 import {
   ActiveMultiplayerSession,
   AnonymousAuthDisabledError,
+  InitialBotSeatPreference,
   MultiplayerRoomDoc,
   RecentTournamentEntry,
   cancelMultiplayerRoom,
@@ -34,12 +37,21 @@ import {
   loadRecentTournaments,
   normalizeRoomCode,
   resumeMultiplayerRoom,
+  rotateLobbyPartnerSeats,
   slugifyTournamentName,
   startMultiplayerMatch,
   subscribeToMyInProgressRooms,
   switchRoomSeat,
   updateRoomLobbySettings,
 } from '../data/multiplayer';
+import { PlayerRosterEntry } from '../data/players';
+import {
+  SavedTeamCategory,
+  SavedTeamName,
+  findSavedTeamByName,
+  getSavedHumanTeamNames,
+  validateTableLineupNoDuplicates,
+} from '../data/savedTeams';
 import { PlayerAvatar } from './PlayerAvatar';
 
 interface MultiplayerLobbyModalProps {
@@ -49,6 +61,14 @@ interface MultiplayerLobbyModalProps {
   defaultGender: PlayerGender;
   defaultAvatarId: string;
   savedHumanPlayers?: readonly SavedCustomPlayer[];
+  savedTeamNames?: readonly SavedTeamName[];
+  availableRoster?: readonly PlayerRosterEntry[];
+  onSaveTeamWithMembers?: (
+    name: string,
+    category: SavedTeamCategory,
+    memberNames: readonly string[]
+  ) => void;
+  onSavePlayerProfile?: (name: string, gender: PlayerGender, avatarId: string) => void;
   defaultTeam1Name: string;
   defaultTeam2Name: string;
   initialJoinCode?: string;
@@ -116,6 +136,10 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   defaultGender,
   defaultAvatarId,
   savedHumanPlayers = [],
+  savedTeamNames = [],
+  availableRoster = [],
+  onSaveTeamWithMembers,
+  onSavePlayerProfile,
   defaultTeam1Name,
   defaultTeam2Name,
   initialJoinCode,
@@ -127,6 +151,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
 }) => {
   const fr = lang === 'fr';
   const humanProfiles = savedHumanPlayers.filter((p) => p.isHumanProfile);
+  const savedHumanTeams = getSavedHumanTeamNames(savedTeamNames);
 
   const [tab, setTab] = useState<'inProgress' | 'host' | 'join'>(
     initialJoinCode ? 'join' : 'host'
@@ -144,6 +169,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   const [busyRoomCode, setBusyRoomCode] = useState<string | null>(null);
   const [confirmCancelCode, setConfirmCancelCode] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lobbyNotice, setLobbyNotice] = useState<string | null>(null);
   const [anonAuthBlocked, setAnonAuthBlocked] = useState(false);
   const [copiedKind, setCopiedKind] = useState<'code' | 'link' | 'share' | null>(null);
   const [sharedRoomCode, setSharedRoomCode] = useState<string | null>(null);
@@ -171,6 +197,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     setRecentTournaments(loadRecentTournaments());
     setConfirmCancelCode(null);
     setErrorMsg(null);
+    setLobbyNotice(null);
     setAnonAuthBlocked(false);
     if (initialJoinCode) {
       setTab('join');
@@ -249,6 +276,12 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       setErrorMsg(fr ? 'Les 4 places sont déjà occupées.' : 'All 4 seats are already taken.');
     } else if (msg === 'SEAT_TAKEN') {
       setErrorMsg(fr ? 'Cette place est déjà prise par un autre joueur.' : 'That seat is already taken by another player.');
+    } else if (msg === 'DUPLICATE_PLAYER_NAME') {
+      setErrorMsg(
+        fr
+          ? 'Un joueur ou un bot portant ce nom est déjà assis à la table. Un joueur ne peut pas jouer dans les deux équipes en même temps.'
+          : 'A player or bot with that name is already seated at the table. A player cannot play for both teams at the same time.'
+      );
     } else {
       setErrorMsg(
         fr
@@ -256,6 +289,110 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
           : 'Could not connect right now. Check your connection and try again.'
       );
     }
+  };
+
+  const showTransientNotice = (msg: string) => {
+    setLobbyNotice(msg);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        setLobbyNotice((prev) => (prev === msg ? null : prev));
+      }, 4500);
+    }
+  };
+
+  const savePlayerIfNew = (cleanName: string, playerGender: PlayerGender, avatarId: string) => {
+    if (!onSavePlayerProfile) return;
+    const norm = cleanName.trim().toLowerCase();
+    if (!norm || norm === 'player' || norm === 'joueur') return;
+    const exists =
+      availableRoster.some((r) => r.name.trim().toLowerCase() === norm) ||
+      savedHumanPlayers.some((p) => p.name.trim().toLowerCase() === norm);
+    if (!exists) {
+      onSavePlayerProfile(cleanName, playerGender, avatarId);
+    }
+  };
+
+  const isGenericTeamName = (name: string): boolean => {
+    const norm = name.trim().toLowerCase();
+    return !norm || norm === 'team 1' || norm === 'team 2' || norm === 'équipe 1' || norm === 'équipe 2';
+  };
+
+  const buildInitialBotPreferencesForRoom = (
+    hostName: string,
+    t1Name: string,
+    t2Name: string
+  ): Partial<Record<1 | 2 | 3, InitialBotSeatPreference>> => {
+    const prefs: Partial<Record<1 | 2 | 3, InitialBotSeatPreference>> = {};
+    const usedNorms = new Set<string>([hostName.trim().toLowerCase()]);
+
+    const lookupRosterPref = (memberName: string): InitialBotSeatPreference | null => {
+      const clean = memberName.trim().slice(0, 18);
+      if (!clean) return null;
+      const norm = clean.toLowerCase();
+      if (usedNorms.has(norm)) return null;
+      const match = availableRoster.find((r) => r.name.trim().toLowerCase() === norm);
+      usedNorms.add(norm);
+      if (match) {
+        return {
+          name: match.name,
+          gender: match.gender,
+          avatarId: match.defaultAvatarId,
+          botSkill: match.skillLevel,
+        };
+      }
+      return {
+        name: clean,
+        gender: 'male',
+        avatarId: 'inter_male',
+        botSkill: 'intermediate',
+      };
+    };
+
+    const savedT1 = findSavedTeamByName(savedTeamNames, t1Name);
+    if (savedT1?.memberNames?.length) {
+      for (const member of savedT1.memberNames) {
+        const pref = lookupRosterPref(member);
+        if (pref) {
+          prefs[2] = pref;
+          break;
+        }
+      }
+    }
+
+    const savedT2 = findSavedTeamByName(savedTeamNames, t2Name);
+    if (savedT2?.memberNames?.length) {
+      const targetSeats: (1 | 3)[] = [1, 3];
+      let slot = 0;
+      for (const member of savedT2.memberNames) {
+        if (slot >= targetSeats.length) break;
+        const pref = lookupRosterPref(member);
+        if (pref) {
+          prefs[targetSeats[slot]] = pref;
+          slot += 1;
+        }
+      }
+    }
+
+    return prefs;
+  };
+
+  const handleSaveHostDraftTeam = (slot: 'team1' | 'team2') => {
+    if (!onSaveTeamWithMembers) return;
+    const rawName = (slot === 'team1' ? team1Name : team2Name).trim();
+    if (!rawName) return;
+    const existing = findSavedTeamByName(savedTeamNames, rawName);
+    const category: SavedTeamCategory = existing?.category ?? (slot === 'team1' ? 'human' : 'bot');
+    const cleanPlayer = playerName.trim();
+    const members =
+      existing && existing.memberNames.length > 0
+        ? existing.memberNames
+        : slot === 'team1' && cleanPlayer
+          ? [cleanPlayer]
+          : [];
+    onSaveTeamWithMembers(rawName, category, members);
+    showTransientNotice(
+      fr ? `Équipe « ${rawName} » sauvegardée !` : `Saved team "${rawName}" for future matches!`
+    );
   };
 
   const handleSelectSavedProfile = (profile: SavedCustomPlayer) => {
@@ -275,15 +412,36 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     setErrorMsg(null);
     setAnonAuthBlocked(false);
     try {
+      savePlayerIfNew(cleanName, gender, selectedAvatarId);
+      const cleanT1 = team1Name.trim() || 'Team 1';
+      const cleanT2 = team2Name.trim() || 'Team 2';
+      const initialBotPreferences = buildInitialBotPreferencesForRoom(cleanName, cleanT1, cleanT2);
       const { room, session } = await createMultiplayerRoom({
         hostName: cleanName,
         hostGender: gender,
         hostAvatarId: selectedAvatarId,
-        team1Name: team1Name.trim() || 'Team 1',
-        team2Name: team2Name.trim() || 'Team 2',
+        team1Name: cleanT1,
+        team2Name: cleanT2,
         tournamentName: tournamentName.trim(),
         lang,
+        initialBotPreferences,
       });
+      if (onSaveTeamWithMembers) {
+        if (!isGenericTeamName(cleanT1)) {
+          const existingT1 = findSavedTeamByName(savedTeamNames, cleanT1);
+          const t1Members = [room.seats[0]?.name, room.seats[2]?.name].filter(Boolean) as string[];
+          if (!existingT1) {
+            onSaveTeamWithMembers(cleanT1, 'human', t1Members);
+          }
+        }
+        if (!isGenericTeamName(cleanT2)) {
+          const existingT2 = findSavedTeamByName(savedTeamNames, cleanT2);
+          const t2Members = [room.seats[1]?.name, room.seats[3]?.name].filter(Boolean) as string[];
+          if (!existingT2) {
+            onSaveTeamWithMembers(cleanT2, 'bot', t2Members);
+          }
+        }
+      }
       onSessionChange(session, room);
     } catch (err) {
       handleFriendlyError(err);
@@ -308,6 +466,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     setErrorMsg(null);
     setAnonAuthBlocked(false);
     try {
+      savePlayerIfNew(cleanName, gender, selectedAvatarId);
       const { room, session } = await joinMultiplayerRoom({
         roomCode: code,
         playerName: cleanName,
@@ -423,11 +582,144 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     }
   };
 
-  const handleStartMatch = async () => {
+  const handleChangeBotPlayer = async (seatIndex: 0 | 1 | 2 | 3, targetName: string) => {
+    if (!activeRoom || !isHost) return;
+    const chosen = availableRoster.find(
+      (r) => r.name.trim().toLowerCase() === targetName.trim().toLowerCase()
+    );
+    if (!chosen) return;
+    const norm = chosen.name.trim().toLowerCase();
+
+    // Block selecting any player already seated as a Human at the table
+    const conflictHuman = activeRoom.seats.find(
+      (s) => !s.isBot && s.name.trim().toLowerCase() === norm
+    );
+    if (conflictHuman) {
+      setErrorMsg(
+        fr
+          ? `${chosen.name} joue déjà comme joueur humain à la table et ne peut pas être dans les deux équipes.`
+          : `${chosen.name} is already seated as a human player and cannot play for both teams.`
+      );
+      return;
+    }
+
+    const currentSeat = activeRoom.seats[seatIndex];
+    if (!currentSeat || !currentSeat.isBot) return;
+
+    const existingBotIdx = activeRoom.seats.findIndex(
+      (s) => s.seatIndex !== seatIndex && s.isBot && s.name.trim().toLowerCase() === norm
+    );
+
+    const nextSeats = activeRoom.seats.map((s) => ({ ...s }));
+    nextSeats[seatIndex] = {
+      ...currentSeat,
+      name: chosen.name,
+      gender: chosen.gender,
+      avatarId: chosen.defaultAvatarId,
+      botSkill: chosen.skillLevel,
+    };
+
+    // Cleanly swap if that bot was sitting in another bot seat (so no duplicate across teams!)
+    if (existingBotIdx >= 0) {
+      nextSeats[existingBotIdx] = {
+        ...nextSeats[existingBotIdx],
+        name: currentSeat.name,
+        gender: currentSeat.gender,
+        avatarId: currentSeat.avatarId,
+        botSkill: currentSeat.botSkill,
+      };
+      if (nextSeats[existingBotIdx].teamId !== currentSeat.teamId) {
+        showTransientNotice(
+          fr
+            ? `${chosen.name} et ${currentSeat.name} ont échangé d’équipe (aucun doublon entre équipes).`
+            : `Swapped ${chosen.name} and ${currentSeat.name} across teams (no player on both teams).`
+        );
+      }
+    }
+
+    setErrorMsg(null);
+    try {
+      await updateRoomLobbySettings(activeRoom.roomCode, { seats: nextSeats });
+    } catch (err) {
+      handleFriendlyError(err);
+    }
+  };
+
+  const handleRotateLobbyPartners = async () => {
     if (!activeRoom || !isHost) return;
     setBusy(true);
     setErrorMsg(null);
     try {
+      const rotated = rotateLobbyPartnerSeats(activeRoom.seats);
+      await updateRoomLobbySettings(activeRoom.roomCode, { seats: rotated });
+      showTransientNotice(
+        fr
+          ? `Partenaires échangés ! ${rotated[0]?.name} & ${rotated[2]?.name} contre ${rotated[1]?.name} & ${rotated[3]?.name}.`
+          : `Partners switched! ${rotated[0]?.name} & ${rotated[2]?.name} vs ${rotated[1]?.name} & ${rotated[3]?.name}.`
+      );
+    } catch (err) {
+      handleFriendlyError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveLobbyTeams = (silent = false) => {
+    if (!activeRoom || !onSaveTeamWithMembers) return;
+    const t1Members = [activeRoom.seats[0]?.name, activeRoom.seats[2]?.name].filter(
+      Boolean
+    ) as string[];
+    const t2Members = [activeRoom.seats[1]?.name, activeRoom.seats[3]?.name].filter(
+      Boolean
+    ) as string[];
+    const t1Saved = findSavedTeamByName(savedTeamNames, activeRoom.team1Name);
+    const t2Saved = findSavedTeamByName(savedTeamNames, activeRoom.team2Name);
+    const t2HasHuman = Boolean(
+      (activeRoom.seats[1] && !activeRoom.seats[1].isBot) ||
+        (activeRoom.seats[3] && !activeRoom.seats[3].isBot)
+    );
+
+    if (!silent || !isGenericTeamName(activeRoom.team1Name) || t1Saved) {
+      onSaveTeamWithMembers(
+        activeRoom.team1Name,
+        t1Saved?.category ?? 'human',
+        t1Members
+      );
+    }
+    if (!silent || !isGenericTeamName(activeRoom.team2Name) || t2Saved) {
+      onSaveTeamWithMembers(
+        activeRoom.team2Name,
+        t2Saved?.category ?? (t2HasHuman ? 'human' : 'bot'),
+        t2Members
+      );
+    }
+    if (!silent) {
+      showTransientNotice(
+        fr
+          ? `Équipes et joueurs associés sauvegardés (${activeRoom.team1Name} & ${activeRoom.team2Name}).`
+          : `Saved both teams with their current players (${activeRoom.team1Name} & ${activeRoom.team2Name}).`
+      );
+    }
+  };
+
+  const handleStartMatch = async () => {
+    if (!activeRoom || !isHost) return;
+    const lineupCheck = validateTableLineupNoDuplicates(
+      [activeRoom.seats[0]?.name ?? '', activeRoom.seats[2]?.name ?? ''],
+      [activeRoom.seats[1]?.name ?? '', activeRoom.seats[3]?.name ?? '']
+    );
+    if (!lineupCheck.ok) {
+      setErrorMsg(
+        fr
+          ? `Impossible de démarrer : ${lineupCheck.duplicateNames.join(', ')} apparaît plus d’une fois à la table.`
+          : `Cannot start match: ${lineupCheck.duplicateNames.join(', ')} appears in more than one seat.`
+      );
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      handleSaveLobbyTeams(true);
       await startMultiplayerMatch(activeRoom, lang);
       onClose();
     } catch (err) {
@@ -574,23 +866,68 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         </div>
 
         {seat.isBot && isHost && (
-          <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
-            <span className="text-[10px] font-bold text-slate-400">
-              {fr ? 'Niveau Bot :' : 'Bot Skill:'}
-            </span>
-            <select
-              value={seat.botSkill}
-              onChange={(e) =>
-                handleChangeBotSkill(seatIndex, e.target.value as BotSkillLevel)
-              }
-              aria-label={`Seat ${seatIndex + 1} Bot Skill`}
-              className="text-[11px] font-bold bg-slate-900 border border-white/15 rounded-lg px-2 py-1 text-slate-100 cursor-pointer"
-            >
-              <option value="beginner">{fr ? 'Débutant' : 'Beginner'}</option>
-              <option value="intermediate">{fr ? 'Intermédiaire' : 'Intermediate'}</option>
-              <option value="expert">Expert</option>
-              <option value="guru">Guru</option>
-            </select>
+          <div className="space-y-1.5 pt-1.5 border-t border-white/10">
+            {availableRoster.length > 0 && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                  {fr ? 'Bot :' : 'Bot:'}
+                </span>
+                <select
+                  value={seat.name}
+                  onChange={(e) => void handleChangeBotPlayer(seatIndex, e.target.value)}
+                  aria-label={`Seat ${seatIndex + 1} Bot Player`}
+                  className="flex-1 min-w-0 text-[11px] font-bold bg-slate-900 border border-white/15 rounded-lg px-2 py-1 text-slate-100 cursor-pointer"
+                >
+                  {!availableRoster.some(
+                    (r) => r.name.trim().toLowerCase() === seat.name.trim().toLowerCase()
+                  ) && <option value={seat.name}>{seat.name}</option>}
+                  {availableRoster
+                    .filter((r) => {
+                      const norm = r.name.trim().toLowerCase();
+                      return !activeRoom.seats.some(
+                        (s) => !s.isBot && s.name.trim().toLowerCase() === norm
+                      );
+                    })
+                    .map((r) => {
+                      const otherSeat = activeRoom.seats.find(
+                        (s) =>
+                          s.seatIndex !== seatIndex &&
+                          s.isBot &&
+                          s.name.trim().toLowerCase() === r.name.trim().toLowerCase()
+                      );
+                      const suffix = otherSeat
+                        ? fr
+                          ? ' (Échanger)'
+                          : ' (Swap)'
+                        : '';
+                      return (
+                        <option key={r.id} value={r.name}>
+                          {r.name}
+                          {suffix}
+                        </option>
+                      );
+                    })}
+                </select>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                {fr ? 'Niveau Bot :' : 'Bot Skill:'}
+              </span>
+              <select
+                value={seat.botSkill}
+                onChange={(e) =>
+                  handleChangeBotSkill(seatIndex, e.target.value as BotSkillLevel)
+                }
+                aria-label={`Seat ${seatIndex + 1} Bot Skill`}
+                className="text-[11px] font-bold bg-slate-900 border border-white/15 rounded-lg px-2 py-1 text-slate-100 cursor-pointer"
+              >
+                <option value="beginner">{fr ? 'Débutant' : 'Beginner'}</option>
+                <option value="intermediate">{fr ? 'Intermédiaire' : 'Intermediate'}</option>
+                <option value="expert">Expert</option>
+                <option value="guru">Guru</option>
+              </select>
+            </div>
           </div>
         )}
       </div>
@@ -922,6 +1259,12 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
             </div>
           )}
 
+          {lobbyNotice && (
+            <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/40 px-3 py-2 text-xs font-bold text-emerald-100">
+              {lobbyNotice}
+            </div>
+          )}
+
           {/* Active Lobby Screen */}
           {activeRoom && activeSession ? (
             <div className="space-y-4">
@@ -1021,6 +1364,32 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Host Quick Team Rotation & Save Controls */}
+              {isHost && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleRotateLobbyPartners()}
+                    className="min-h-[38px] px-3 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/45 text-amber-100 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Shuffle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{fr ? 'Échanger Partenaires' : 'Switch Partners'}</span>
+                  </button>
+                  {onSaveTeamWithMembers && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleSaveLobbyTeams(false)}
+                      className="min-h-[38px] px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/45 text-sky-100 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5 shrink-0" />
+                      <span>{fr ? 'Sauver Équipes' : 'Save Teams'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Side-by-Side 2 Teams / 4 Seats */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1288,29 +1657,107 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                   {tab === 'host' ? (
                     <div className="space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <label className="text-[11px] font-extrabold uppercase tracking-wider text-orange-300">
                             {fr ? 'Nom Équipe 1' : 'Team 1 Name'}
                           </label>
-                          <input
-                            type="text"
-                            maxLength={24}
-                            value={team1Name}
-                            onChange={(e) => setTeam1Name(e.target.value)}
-                            className="w-full min-h-[40px] px-3 rounded-xl bg-slate-950 border border-orange-400/40 text-sm font-bold text-white focus:outline-none focus:border-orange-300"
-                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              maxLength={24}
+                              value={team1Name}
+                              onChange={(e) => setTeam1Name(e.target.value)}
+                              className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-slate-950 border border-orange-400/40 text-sm font-bold text-white focus:outline-none focus:border-orange-300"
+                            />
+                            {onSaveTeamWithMembers && (
+                              <button
+                                type="button"
+                                onClick={() => handleSaveHostDraftTeam('team1')}
+                                disabled={!team1Name.trim()}
+                                className="min-h-[40px] px-2.5 rounded-xl bg-orange-500/20 hover:bg-orange-500/30 disabled:opacity-40 border border-orange-400/45 text-orange-200 text-xs font-extrabold shrink-0 cursor-pointer"
+                              >
+                                {fr ? 'Sauver' : 'Save'}
+                              </button>
+                            )}
+                          </div>
+                          {savedHumanTeams.length > 0 && (
+                            <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                              {savedHumanTeams.slice(0, 6).map((st) => {
+                                const isActive =
+                                  team1Name.trim().toLowerCase() === st.name.trim().toLowerCase();
+                                const membersLabel =
+                                  st.memberNames.length > 0
+                                    ? ` (${st.memberNames.join(' & ')})`
+                                    : '';
+                                return (
+                                  <button
+                                    key={st.id}
+                                    type="button"
+                                    onClick={() => setTeam1Name(st.name)}
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border cursor-pointer transition-colors ${
+                                      isActive
+                                        ? 'bg-orange-400/25 border-orange-300 text-orange-100'
+                                        : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                                    }`}
+                                  >
+                                    {st.name}
+                                    {membersLabel}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <label className="text-[11px] font-extrabold uppercase tracking-wider text-purple-300">
                             {fr ? 'Nom Équipe 2' : 'Team 2 Name'}
                           </label>
-                          <input
-                            type="text"
-                            maxLength={24}
-                            value={team2Name}
-                            onChange={(e) => setTeam2Name(e.target.value)}
-                            className="w-full min-h-[40px] px-3 rounded-xl bg-slate-950 border border-purple-400/40 text-sm font-bold text-white focus:outline-none focus:border-purple-300"
-                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              maxLength={24}
+                              value={team2Name}
+                              onChange={(e) => setTeam2Name(e.target.value)}
+                              className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-slate-950 border border-purple-400/40 text-sm font-bold text-white focus:outline-none focus:border-purple-300"
+                            />
+                            {onSaveTeamWithMembers && (
+                              <button
+                                type="button"
+                                onClick={() => handleSaveHostDraftTeam('team2')}
+                                disabled={!team2Name.trim()}
+                                className="min-h-[40px] px-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 disabled:opacity-40 border border-purple-400/45 text-purple-200 text-xs font-extrabold shrink-0 cursor-pointer"
+                              >
+                                {fr ? 'Sauver' : 'Save'}
+                              </button>
+                            )}
+                          </div>
+                          {savedTeamNames.length > 0 && (
+                            <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                              {savedTeamNames.slice(0, 6).map((st) => {
+                                const isActive =
+                                  team2Name.trim().toLowerCase() === st.name.trim().toLowerCase();
+                                const membersLabel =
+                                  st.memberNames.length > 0
+                                    ? ` (${st.memberNames.join(' & ')})`
+                                    : '';
+                                return (
+                                  <button
+                                    key={st.id}
+                                    type="button"
+                                    onClick={() => setTeam2Name(st.name)}
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border cursor-pointer transition-colors ${
+                                      isActive
+                                        ? 'bg-purple-400/25 border-purple-300 text-purple-100'
+                                        : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                                    }`}
+                                  >
+                                    {st.name}
+                                    {membersLabel}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       </div>
 

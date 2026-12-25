@@ -17,6 +17,7 @@ import {
   isValidRoomCodeClient,
   normalizeRoomCode,
   releaseSeatInRoom,
+  rotateLobbyPartnerSeats,
   slugifyTournamentName,
   sortInProgressRooms,
   stripUndefinedDeep,
@@ -366,5 +367,79 @@ test('in-progress room lifecycle highlights host-reactivated matches and greys o
     ['K7M4', 'P9R2', 'W3X8']
   );
 });
+
+test('createInitialRoomSeats respects saved team preferences while strictly blocking duplicate players across teams', () => {
+  const seats = createInitialRoomSeats('host_1', 'Gilles', 'male', 'expert_male', 'en', {
+    2: { name: 'Freddie', gender: 'male', avatarId: 'expert_male', botSkill: 'guru' },
+    // Duplicate of host AND duplicate of seat 2 -> must be replaced by unique fallback bots!
+    1: { name: 'gilles', gender: 'male', avatarId: 'expert_male', botSkill: 'expert' },
+    3: { name: 'Freddie', gender: 'male', avatarId: 'expert_male', botSkill: 'guru' },
+  });
+
+  assert.equal(seats[0].name, 'Gilles');
+  assert.equal(seats[2].name, 'Freddie');
+  assert.equal(seats[2].botSkill, 'guru');
+
+  const lowerNames = seats.map((s) => s.name.toLowerCase());
+  assert.equal(new Set(lowerNames).size, 4, 'All 4 seats must have distinct player names');
+  assert.notEqual(seats[1].name.toLowerCase(), 'gilles');
+  assert.notEqual(seats[3].name.toLowerCase(), 'freddie');
+});
+
+test('claimSeatInRoom blocks duplicate human names and auto-replaces conflicting bot seats', () => {
+  const seats = createInitialRoomSeats('host_1', 'Gilles', 'male', 'expert_male', 'en', {
+    1: { name: 'Johanne', gender: 'female', avatarId: 'inter_female', botSkill: 'intermediate' },
+    2: { name: 'Freddie', gender: 'male', avatarId: 'expert_male', botSkill: 'guru' },
+    3: { name: 'Dolly', gender: 'female', avatarId: 'expert_female', botSkill: 'guru' },
+  });
+
+  // Another human trying to join with host's name is strictly rejected
+  assert.throws(
+    () => claimSeatInRoom(seats, 'host_1', 'guest_dup', 'gilles', 'male', 'inter_male'),
+    /DUPLICATE_PLAYER_NAME/
+  );
+
+  // Human named Johanne joins partner seat (2) -> bot seat (1) named Johanne is automatically swapped to a unique bot
+  const joined = claimSeatInRoom(seats, 'host_1', 'guest_2', 'Johanne', 'female', 'inter_female', 2);
+  assert.ok(joined);
+  assert.equal(joined.seats[2].name, 'Johanne');
+  assert.equal(joined.seats[2].isBot, false);
+  assert.notEqual(joined.seats[1].name.toLowerCase(), 'johanne');
+  assert.equal(
+    new Set(joined.seats.map((s) => s.name.toLowerCase())).size,
+    4,
+    'Joining human must never duplicate a bot on the opposing team'
+  );
+});
+
+test('rotateLobbyPartnerSeats cycles partners across teams around seat 0 in 3 steps', () => {
+  const initial = createInitialRoomSeats('host_1', 'Gilles', 'male', 'expert_male', 'en', {
+    1: { name: 'Dolly', gender: 'female', avatarId: 'expert_female', botSkill: 'guru' },
+    2: { name: 'Freddie', gender: 'male', avatarId: 'expert_male', botSkill: 'guru' },
+    3: { name: 'Janis', gender: 'female', avatarId: 'expert_female', botSkill: 'guru' },
+  });
+
+  // Initial: Team 1 = Gilles & Freddie | Team 2 = Dolly & Janis
+  const rot1 = rotateLobbyPartnerSeats(initial);
+  assert.equal(rot1[0].name, 'Gilles');
+  assert.equal(rot1[0].teamId, 'team1');
+  assert.equal(rot1[2].name, 'Janis');
+  assert.equal(rot1[2].teamId, 'team1');
+  assert.equal(rot1[1].name, 'Freddie');
+  assert.equal(rot1[1].teamId, 'team2');
+  assert.equal(rot1[3].name, 'Dolly');
+  assert.equal(rot1[3].teamId, 'team2');
+
+  const rot2 = rotateLobbyPartnerSeats(rot1);
+  assert.equal(rot2[0].name, 'Gilles');
+  assert.equal(rot2[2].name, 'Dolly');
+
+  const rot3 = rotateLobbyPartnerSeats(rot2);
+  assert.deepEqual(
+    rot3.map((s) => s.name),
+    initial.map((s) => s.name)
+  );
+});
+
 
 

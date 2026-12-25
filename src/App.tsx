@@ -52,14 +52,21 @@ import {
 import { auth, googleProvider, isSameOriginAuthDomain } from './firebase';
 import {
   BUILTIN_BOT_TEAM_PRESETS,
+  SavedTeamCategory,
   SavedTeamName,
-  addSavedTeamName,
+  findSavedTeamByName,
   getAllBotTeamNameOptions,
   getSavedBotTeamNames,
   getSavedHumanTeamNames,
   loadSavedTeamNames,
+  removePlayerFromSavedTeams,
   removeSavedTeamName,
+  renamePlayerInSavedTeams,
+  resolveSavedTeamLineupSelection,
+  sanitizeTeamMemberNames,
   saveSavedTeamNames,
+  upsertSavedTeamWithMembers,
+  validateTableLineupNoDuplicates,
 } from './data/savedTeams';
 import {
   clearAllCloudMatchLogs,
@@ -1302,12 +1309,41 @@ export default function App() {
     });
   };
 
+  const syncSavedTeamRosterIfSaved = (
+    teamName: string,
+    category: SavedTeamCategory,
+    memberNames: readonly string[],
+    currentList: readonly SavedTeamName[] = savedTeamNamesRef.current
+  ): SavedTeamName[] => {
+    const existing = findSavedTeamByName(currentList, teamName, category);
+    if (!existing) return [...currentList];
+    const cleanMembers = sanitizeTeamMemberNames(memberNames);
+    const same =
+      existing.memberNames.length === cleanMembers.length &&
+      existing.memberNames.every(
+        (m, idx) => m.trim().toLowerCase() === cleanMembers[idx]?.trim().toLowerCase()
+      );
+    if (same) return [...currentList];
+    const updated: SavedTeamName = { ...existing, memberNames: cleanMembers };
+    const nextList = currentList.map((t) => (t.id === existing.id ? updated : t));
+    setSavedTeamNames(nextList);
+    saveSavedTeamNames(nextList);
+    if (cloudUser?.emailVerified) {
+      void upsertCloudSavedTeam(cloudUser.uid, updated).catch((err) =>
+        console.error('Failed to sync team roster update to cloud:', err)
+      );
+    }
+    return nextList;
+  };
+
   const handleSelectRosterProfile = (profileName: string) => {
     const prof = availableRoster.find(
       (p) => p.name.toLowerCase() === profileName.toLowerCase()
     );
     if (!prof) return;
     soundFx.playTap();
+    setTeamNameFeedback(null);
+    const prevHumanName = humanSetup.name.trim();
     const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, prof.name);
     setHumanSetup({
       name: prof.name,
@@ -1315,6 +1351,39 @@ export default function App() {
       avatarId: savedPhoto ? 'custom' : prof.defaultAvatarId,
       customAvatarDataUrl: savedPhoto,
     });
+
+    // If the newly selected human was sitting in Partner/Opp1/Opp2, swap the previous human into that seat
+    const seatIdx = selectedBots.findIndex(
+      (n) => n.trim().toLowerCase() === prof.name.trim().toLowerCase()
+    );
+    let nextBots: [string, string, string] = [...selectedBots];
+    if (seatIdx !== -1) {
+      if (
+        prevHumanName &&
+        prevHumanName.toLowerCase() !== prof.name.toLowerCase() &&
+        availableRoster.some((r) => r.name.toLowerCase() === prevHumanName.toLowerCase())
+      ) {
+        nextBots[seatIdx] = prevHumanName;
+      }
+      nextBots = reconcileBotLineup(prof.name, lang, customPlayers, nextBots);
+      setSelectedBots(nextBots);
+    }
+
+    // Keep active saved teams' associated players synchronized
+    const listAfterT1 = syncSavedTeamRosterIfSaved(
+      teamNamesSetup.team1,
+      'human',
+      [prof.name, nextBots[1]],
+      savedTeamNamesRef.current
+    );
+    if (seatIdx === 0 || seatIdx === 2) {
+      syncSavedTeamRosterIfSaved(
+        teamNamesSetup.team2,
+        'bot',
+        [nextBots[0], nextBots[2]],
+        listAfterT1
+      );
+    }
   };
 
   const handleAddCustomPlayer = (
@@ -1345,9 +1414,9 @@ export default function App() {
     const nextList = [entry, ...customPlayers];
     setCustomPlayers(nextList);
     saveCustomPlayers(nextList);
-    if (cloudUser?.emailVerified && isHumanProfile) {
+    if (cloudUser?.emailVerified) {
       void upsertCloudHumanPlayer(cloudUser.uid, entry).catch((err) =>
-        console.error('Failed to sync new human player to cloud:', err)
+        console.error('Failed to sync new custom player to cloud:', err)
       );
     }
     const existingHumanCount = customPlayers.filter((c) => c.isHumanProfile).length;
@@ -1368,8 +1437,8 @@ export default function App() {
           ? `Joueur Humain « ${clean} » enregistré !`
           : `Human player "${clean}" saved!`
         : fr
-          ? `Joueur IA « ${clean} » enregistré !`
-          : `Custom AI player "${clean}" saved!`
+          ? `Bot IA « ${clean} » enregistré !`
+          : `AI Bot "${clean}" saved!`
     );
     return true;
   };
@@ -1458,67 +1527,128 @@ export default function App() {
     }
   };
 
-  const handleSaveHumanTeamName = (rawName: string) => {
-    const res = addSavedTeamName(savedTeamNames, rawName, 'human');
+  const handleSaveTeamWithMembers = (
+    rawName: string,
+    category: SavedTeamCategory,
+    memberNames: readonly string[],
+    silent = false
+  ): SavedTeamName | null => {
+    const res = upsertSavedTeamWithMembers(
+      savedTeamNamesRef.current,
+      rawName,
+      category,
+      memberNames
+    );
     if (!res.ok || !res.entry) {
-      setTeamNameFeedback(
-        res.reason === 'duplicate_name'
-          ? fr
-            ? 'Ce nom d’équipe humaine est déjà enregistré.'
-            : 'That Human team name is already saved.'
-          : fr
-            ? 'Entrez un nom d’équipe à enregistrer.'
-            : 'Enter a team name first.'
-      );
-      return;
+      if (!silent) {
+        setTeamNameFeedback(
+          category === 'human'
+            ? fr
+              ? 'Entrez un nom d’équipe à enregistrer.'
+              : 'Enter a team name first.'
+            : fr
+              ? 'Entrez un nom d’équipe IA à enregistrer.'
+              : 'Enter a bot team name first.'
+        );
+      }
+      return null;
     }
-    setTeamNameFeedback(null);
+    if (!silent) setTeamNameFeedback(null);
     setSavedTeamNames(res.nextList);
     saveSavedTeamNames(res.nextList);
-    setTeamNamesSetup((prev) => ({ ...prev, team1: res.entry!.name }));
     if (cloudUser?.emailVerified) {
       void upsertCloudSavedTeam(cloudUser.uid, res.entry).catch((err) =>
-        console.error('Failed to sync human team name to cloud:', err)
+        console.error(`Failed to sync ${category} team to cloud:`, err)
       );
     }
+    return res.entry;
+  };
+
+  const handleSaveHumanTeamName = (rawName: string) => {
+    const members = sanitizeTeamMemberNames([humanSetup.name, selectedBots[1]]);
+    const entry = handleSaveTeamWithMembers(rawName, 'human', members);
+    if (!entry) return;
+    setTeamNamesSetup((prev) => ({ ...prev, team1: entry.name }));
     soundFx.playTap();
+    const rosterText = entry.memberNames.length > 0 ? ` (${entry.memberNames.join(' & ')})` : '';
     showFeedback(
       fr
-        ? `Équipe humaine « ${res.entry.name} » enregistrée !`
-        : `Human team "${res.entry.name}" saved!`
+        ? `Équipe « ${entry.name} » enregistrée${rosterText} !`
+        : `Team "${entry.name}" saved${rosterText}!`
     );
   };
 
   const handleSaveBotTeamName = (rawName: string) => {
-    const res = addSavedTeamName(savedTeamNames, rawName, 'bot');
-    if (!res.ok || !res.entry) {
-      setTeamNameFeedback(
-        res.reason === 'duplicate_name'
-          ? fr
-            ? 'Ce nom d’équipe IA existe déjà.'
-            : 'That AI Bot team name already exists.'
-          : fr
-            ? 'Entrez un nom d’équipe IA à enregistrer.'
-            : 'Enter a bot team name first.'
-      );
-      return;
-    }
-    setTeamNameFeedback(null);
-    setSavedTeamNames(res.nextList);
-    saveSavedTeamNames(res.nextList);
-    setTeamNamesSetup((prev) => ({ ...prev, team2: res.entry!.name }));
+    const members = sanitizeTeamMemberNames([selectedBots[0], selectedBots[2]]);
+    const entry = handleSaveTeamWithMembers(rawName, 'bot', members);
+    if (!entry) return;
+    setTeamNamesSetup((prev) => ({ ...prev, team2: entry.name }));
     setNewBotTeamDraft('');
-    if (cloudUser?.emailVerified) {
-      void upsertCloudSavedTeam(cloudUser.uid, res.entry).catch((err) =>
-        console.error('Failed to sync bot team name to cloud:', err)
-      );
-    }
     soundFx.playTap();
+    const rosterText = entry.memberNames.length > 0 ? ` (${entry.memberNames.join(' & ')})` : '';
     showFeedback(
       fr
-        ? `Équipe IA « ${res.entry.name} » enregistrée !`
-        : `AI Bot team "${res.entry.name}" saved!`
+        ? `Équipe IA « ${entry.name} » enregistrée${rosterText} !`
+        : `AI Bot team "${entry.name}" saved${rosterText}!`
     );
+  };
+
+  const handleSelectSavedTeam = (teamName: string, category: SavedTeamCategory) => {
+    soundFx.playTap();
+    setTeamNameFeedback(null);
+    setTeamNamesSetup((prev) =>
+      category === 'human' ? { ...prev, team1: teamName } : { ...prev, team2: teamName }
+    );
+
+    const saved = findSavedTeamByName(savedTeamNamesRef.current, teamName, category);
+    if (!saved || saved.memberNames.length === 0) return;
+
+    const resolved = resolveSavedTeamLineupSelection({
+      targetTeam: category === 'human' ? 'team1' : 'team2',
+      savedMembers: saved.memberNames,
+      currentHumanName: humanSetup.name,
+      currentBots: selectedBots,
+      availableRosterNames: availableRoster.map((p) => p.name),
+      humanProfileNames: customPlayers.filter((cp) => cp.isHumanProfile).map((cp) => cp.name),
+    });
+
+    if (
+      resolved.nextHumanName &&
+      resolved.nextHumanName.toLowerCase() !== humanSetup.name.trim().toLowerCase()
+    ) {
+      const prof = availableRoster.find(
+        (p) => p.name.toLowerCase() === resolved.nextHumanName.toLowerCase()
+      );
+      if (prof) {
+        const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, prof.name);
+        setHumanSetup({
+          name: prof.name,
+          gender: prof.gender,
+          avatarId: savedPhoto ? 'custom' : prof.defaultAvatarId,
+          customAvatarDataUrl: savedPhoto,
+        });
+      }
+    }
+
+    setSelectedBots(
+      reconcileBotLineup(resolved.nextHumanName, lang, customPlayers, resolved.nextBots)
+    );
+
+    if (resolved.conflictNotices.length > 0) {
+      const notice = resolved.conflictNotices
+        .map((c) => {
+          if (c.action === 'moved_from_team2') {
+            return fr
+              ? `${c.playerName} déplacé vers Équipe 1 (${c.replacementName ?? 'autre joueur'} passe en Équipe 2 pour éviter un doublon).`
+              : `${c.playerName} moved from Team 2 to Team 1 (${c.replacementName ?? 'another player'} filled Team 2 so no player is on both teams).`;
+          }
+          return fr
+            ? `${c.playerName} joue déjà dans l’Équipe 1 — ${c.replacementName ?? 'un autre joueur'} a été assigné en Équipe 2.`
+            : `${c.playerName} is already on Team 1 — ${c.replacementName ?? 'another player'} filled Team 2 so no player plays for both teams.`;
+        })
+        .join(' ');
+      setTeamNameFeedback(notice);
+    }
   };
 
   const handleDeleteSavedTeamName = (id: string) => {
@@ -1545,8 +1675,8 @@ export default function App() {
     }
     showFeedback(
       fr
-        ? `Nom d’équipe « ${removed.name} » supprimé.`
-        : `Team name "${removed.name}" deleted.`
+        ? `Équipe « ${removed.name} » supprimée.`
+        : `Team "${removed.name}" deleted.`
     );
   };
 
@@ -1616,8 +1746,24 @@ export default function App() {
       setGame((prev) => updateGamePlayers(prev));
       setSavedGame((prev) => updateGamePlayers(prev));
 
-      // Sync standings & bot league records with the updated bot name
+      // Sync standings, bot league records & saved team rosters with the updated bot name
       renamePlayerInStandingsStore(res.previousName, updatedName);
+      const teamSync = renamePlayerInSavedTeams(
+        savedTeamNamesRef.current,
+        res.previousName,
+        updatedName
+      );
+      if (teamSync.changedTeams.length > 0) {
+        setSavedTeamNames(teamSync.nextList);
+        saveSavedTeamNames(teamSync.nextList);
+        if (cloudUser?.emailVerified) {
+          teamSync.changedTeams.forEach((tm) => {
+            void upsertCloudSavedTeam(cloudUser.uid, tm).catch((err) =>
+              console.error('Failed to sync renamed player in saved team:', err)
+            );
+          });
+        }
+      }
     }
 
     soundFx.playTap();
@@ -1637,12 +1783,13 @@ export default function App() {
     gender: PlayerGender,
     defaultAvatarId: string,
     skillLevel: BotSkillLevel = 'intermediate',
-    clearPersonalPhoto = false
+    clearPersonalPhoto = false,
+    isHumanProfile?: boolean
   ): boolean => {
     const result = updateCustomPlayerInList(
       customPlayers,
       id,
-      { name: rawName, gender, defaultAvatarId, skillLevel },
+      { name: rawName, gender, defaultAvatarId, skillLevel, isHumanProfile },
       lang
     );
     if (!result.ok || !result.updated || !result.previous) {
@@ -1653,9 +1800,29 @@ export default function App() {
     const updated = result.updated;
     setCustomPlayers(result.nextList);
     saveCustomPlayers(result.nextList);
-    if (cloudUser?.emailVerified && updated.isHumanProfile) {
+    if (cloudUser?.emailVerified) {
       void upsertCloudHumanPlayer(cloudUser.uid, updated).catch((err) =>
-        console.error('Failed to update human player in cloud:', err)
+        console.error('Failed to update custom player in cloud:', err)
+      );
+    }
+
+    if (prev.name.trim().toLowerCase() !== updated.name.trim().toLowerCase()) {
+      const teamSync = renamePlayerInSavedTeams(savedTeamNamesRef.current, prev.name, updated.name);
+      if (teamSync.changedTeams.length > 0) {
+        setSavedTeamNames(teamSync.nextList);
+        saveSavedTeamNames(teamSync.nextList);
+        if (cloudUser?.emailVerified) {
+          teamSync.changedTeams.forEach((tm) => {
+            void upsertCloudSavedTeam(cloudUser.uid, tm).catch((err) =>
+              console.error('Failed to sync renamed player in saved team:', err)
+            );
+          });
+        }
+      }
+      setSelectedBots((curr) =>
+        curr.map((seatName) =>
+          seatName.trim().toLowerCase() === prev.name.trim().toLowerCase() ? updated.name : seatName
+        ) as [string, string, string]
       );
     }
 
@@ -1708,11 +1875,15 @@ export default function App() {
     if (!target) return;
     soundFx.playTap();
     const nextHuman = !target.isHumanProfile;
-    const nextList = customPlayers.map((c) =>
-      c.id === id ? { ...c, isHumanProfile: nextHuman } : c
-    );
+    const updatedTarget: SavedCustomPlayer = { ...target, isHumanProfile: nextHuman };
+    const nextList = customPlayers.map((c) => (c.id === id ? updatedTarget : c));
     setCustomPlayers(nextList);
     saveCustomPlayers(nextList);
+    if (cloudUser?.emailVerified) {
+      void upsertCloudHumanPlayer(cloudUser.uid, updatedTarget).catch((err) =>
+        console.error('Failed to sync player type change to cloud:', err)
+      );
+    }
     showFeedback(
       nextHuman
         ? fr
@@ -1730,10 +1901,23 @@ export default function App() {
     soundFx.playTap();
     setCustomPlayers(nextList);
     saveCustomPlayers(nextList);
-    if (cloudUser?.emailVerified && removed.isHumanProfile) {
+    if (cloudUser?.emailVerified) {
       void deleteCloudHumanPlayer(cloudUser.uid, removed.id).catch((err) =>
-        console.error('Failed to delete human player from cloud:', err)
+        console.error('Failed to delete custom player from cloud:', err)
       );
+    }
+
+    const teamSync = removePlayerFromSavedTeams(savedTeamNamesRef.current, removed.name);
+    if (teamSync.changedTeams.length > 0) {
+      setSavedTeamNames(teamSync.nextList);
+      saveSavedTeamNames(teamSync.nextList);
+      if (cloudUser?.emailVerified) {
+        teamSync.changedTeams.forEach((tm) => {
+          void upsertCloudSavedTeam(cloudUser.uid, tm).catch((err) =>
+            console.error('Failed to sync deleted player removal in saved team:', err)
+          );
+        });
+      }
     }
 
     const photoKey = normalizePlayerPhotoKey(removed.name);
@@ -1767,7 +1951,7 @@ export default function App() {
     }
 
     showFeedback(
-      fr ? `Joueur « ${removed.name} » supprimé.` : `Human player "${removed.name}" deleted.`
+      fr ? `Joueur « ${removed.name} » supprimé.` : `Player "${removed.name}" deleted.`
     );
   };
 
@@ -1877,21 +2061,51 @@ export default function App() {
 
   const handleSelectBotSeat = (seatIdx: 0 | 1 | 2, newName: string) => {
     soundFx.playTap();
-    setSelectedBots((prev) => {
-      const next: [string, string, string] = [...prev];
-      const existingIdx = next.findIndex((n) => n === newName);
-      if (existingIdx !== -1 && existingIdx !== seatIdx) {
-        // Cleanly swap seats so all 3 table players remain distinct
-        next[existingIdx] = next[seatIdx];
-      }
-      next[seatIdx] = newName;
-      return reconcileBotLineup(
-        humanSetup.name.trim(),
-        lang,
-        customPlayers,
-        next
+    setTeamNameFeedback(null);
+    const next: [string, string, string] = [...selectedBots];
+    const existingIdx = next.findIndex((n) => n === newName);
+    let swapped = false;
+    if (existingIdx !== -1 && existingIdx !== seatIdx) {
+      // Cleanly swap seats so no player (human or bot) plays on both teams at once
+      next[existingIdx] = next[seatIdx];
+      swapped = true;
+    }
+    next[seatIdx] = newName;
+    const reconciled = reconcileBotLineup(
+      humanSetup.name.trim(),
+      lang,
+      customPlayers,
+      next
+    );
+    setSelectedBots(reconciled);
+
+    if (swapped) {
+      setTeamNameFeedback(
+        fr
+          ? `${newName} a changé d’équipe avec ${next[existingIdx]} — aucun joueur ne peut jouer pour les deux équipes.`
+          : `${newName} swapped seats with ${next[existingIdx]} — a player cannot play for both teams at once.`
       );
-    });
+    }
+
+    // Keep saved team rosters associated with the newly assigned players
+    let updatedList = savedTeamNamesRef.current;
+    if (seatIdx === 1 || existingIdx === 1) {
+      updatedList = syncSavedTeamRosterIfSaved(
+        teamNamesSetup.team1,
+        'human',
+        [humanSetup.name, reconciled[1]],
+        updatedList
+      );
+    }
+    if (seatIdx === 0 || seatIdx === 2 || existingIdx === 0 || existingIdx === 2) {
+      syncSavedTeamRosterIfSaved(
+        teamNamesSetup.team2,
+        'bot',
+        [reconciled[0], reconciled[2]],
+        updatedList
+      );
+    }
+
     // When selecting or changing your Teammate (seatIdx === 1), flash-highlight and scroll right up to the top of Team Setup
     if (seatIdx === 1) {
       setPartnerHighlightFlash(true);
@@ -1903,8 +2117,22 @@ export default function App() {
     }
   };
 
+  /** Rotates the 3 table companions around You so friends can play with & against each other in 1 tap */
+  const handleCyclePartners = () => {
+    soundFx.playTap();
+    setTeamNameFeedback(null);
+    // [opp1, partner, opp2] -> [partner, opp2, opp1]
+    const rotated: [string, string, string] = [selectedBots[1], selectedBots[2], selectedBots[0]];
+    const reconciled = reconcileBotLineup(humanSetup.name.trim(), lang, customPlayers, rotated);
+    setSelectedBots(reconciled);
+    setPartnerHighlightFlash(true);
+    if (partnerFlashTimerRef.current) window.clearTimeout(partnerFlashTimerRef.current);
+    partnerFlashTimerRef.current = window.setTimeout(() => setPartnerHighlightFlash(false), 700);
+  };
+
   const handleRandomizeBots = () => {
     soundFx.playTap();
+    setTeamNameFeedback(null);
     const humanNorm = humanSetup.name.trim().toLowerCase();
     const pool = availableRoster
       .map((p) => p.name)
@@ -1914,6 +2142,23 @@ export default function App() {
   };
 
   const startNewMatch = () => {
+    const fallbackName = fr ? 'Joueur 1' : 'Player 1';
+    const cleanName = humanSetup.name.trim() || fallbackName;
+    const finalBots = reconcileBotLineup(cleanName, lang, customPlayers, selectedBots);
+    const dupCheck = validateTableLineupNoDuplicates(
+      [cleanName, finalBots[1]],
+      [finalBots[0], finalBots[2]]
+    );
+    if (!dupCheck.ok) {
+      setTeamNameFeedback(
+        fr
+          ? `Conflit d’équipe : ${dupCheck.duplicateNames.join(', ')} ne peut pas jouer dans les deux équipes en même temps.`
+          : `Team conflict: ${dupCheck.duplicateNames.join(', ')} cannot play on both teams at the same time.`
+      );
+      setTeamSetupModalOpen(true);
+      return;
+    }
+
     soundFx.playMeld();
     setSelectedIds([]);
     clearJustDrawn();
@@ -1934,8 +2179,6 @@ export default function App() {
     setActionLogOpen(false);
     setSeenActionIds([]);
     setPendingMeldChoiceRanks(null);
-    const fallbackName = fr ? 'Joueur 1' : 'Player 1';
-    const cleanName = humanSetup.name.trim() || fallbackName;
     const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, cleanName);
     const cleanSetup: HumanPlayerSetup = {
       ...humanSetup,
@@ -1943,7 +2186,6 @@ export default function App() {
       avatarId: savedPhoto ? 'custom' : humanSetup.avatarId,
       customAvatarDataUrl: savedPhoto,
     };
-    const finalBots = reconcileBotLineup(cleanName, lang, customPlayers, selectedBots);
     const resolvedTeamNames: Record<TeamId, string> = {
       team1: teamNamesSetup.team1.trim() || `${cleanName} & ${finalBots[1]}`,
       team2: teamNamesSetup.team2.trim() || BOT_TEAM_PRESETS[lang][0],
@@ -4145,13 +4387,13 @@ export default function App() {
                 {teamNameFeedback && (
                   <div
                     role="alert"
-                    className="rounded-lg bg-rose-950/60 border border-rose-400/50 px-3 py-1.5 text-[11px] font-bold text-rose-200"
+                    className="rounded-lg bg-amber-950/70 border border-amber-400/55 px-3 py-2 text-[11px] font-bold text-amber-100 leading-snug"
                   >
                     {teamNameFeedback}
                   </div>
                 )}
 
-                {/* Team Names Row: Saved Human Team Names (Light Orange) + Saved & Built-In Bot Team Names (Light Purple) */}
+                {/* Team Names Row: Saved Human Teams with Associated Players (Light Orange) + Saved & Built-In Bot Teams with Associated Players (Light Purple) */}
                 {(() => {
                   const savedHumanTeams = getSavedHumanTeamNames(savedTeamNames);
                   const savedBotTeams = getSavedBotTeamNames(savedTeamNames);
@@ -4159,10 +4401,20 @@ export default function App() {
                   const activeBotTeamValue = allBotTeamOptions.includes(teamNamesSetup.team2)
                     ? teamNamesSetup.team2
                     : allBotTeamOptions[0] ?? BOT_TEAM_PRESETS[lang][0];
+                  const activeSavedHumanTeam = findSavedTeamByName(
+                    savedTeamNames,
+                    teamNamesSetup.team1,
+                    'human'
+                  );
+                  const activeSavedBotTeam = findSavedTeamByName(
+                    savedTeamNames,
+                    activeBotTeamValue,
+                    'bot'
+                  );
 
                   return (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {/* User Custom Team Name + Saved Human Team Names */}
+                      {/* User Custom Team Name + Saved Human Teams (with Linked Players) */}
                       <div className="rounded-xl bg-orange-100/95 border-2 border-orange-400 px-2.5 py-2 space-y-1.5">
                         <label className="block text-[10px] font-extrabold uppercase tracking-wide text-orange-950">
                           {lang === 'fr'
@@ -4208,12 +4460,22 @@ export default function App() {
                             type="button"
                             onClick={() => handleSaveHumanTeamName(teamNamesSetup.team1)}
                             aria-label={
-                              fr ? 'Enregistrer le nom d’équipe humaine' : 'Save Human Team Name'
+                              fr
+                                ? 'Enregistrer l’équipe humaine et ses joueurs'
+                                : 'Save Human Team and Roster'
                             }
                             className="min-h-[34px] px-2.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
                           >
                             <Save className="w-3 h-3" />
-                            <span>{fr ? 'Sauver' : 'Save'}</span>
+                            <span>
+                              {activeSavedHumanTeam
+                                ? fr
+                                  ? 'MàJ'
+                                  : 'Update'
+                                : fr
+                                  ? 'Sauver'
+                                  : 'Save'}
+                            </span>
                           </button>
                         </div>
 
@@ -4224,7 +4486,7 @@ export default function App() {
                                 ? `Équipes Humaines Sauvegardées (${savedHumanTeams.length})`
                                 : `Saved Human Teams (${savedHumanTeams.length})`}
                             </div>
-                            <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                            <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
                               {savedHumanTeams.map((tm) => {
                                 const isActive =
                                   teamNamesSetup.team1.trim().toLowerCase() ===
@@ -4240,13 +4502,19 @@ export default function App() {
                                   >
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        soundFx.playTap();
-                                        setTeamNamesSetup((prev) => ({ ...prev, team1: tm.name }));
-                                      }}
-                                      className="px-2 py-0.5 cursor-pointer hover:opacity-90"
+                                      onClick={() => handleSelectSavedTeam(tm.name, 'human')}
+                                      className="px-2 py-0.5 cursor-pointer hover:opacity-90 text-left"
                                     >
-                                      {tm.name}
+                                      <span>{tm.name}</span>
+                                      {tm.memberNames.length > 0 && (
+                                        <span
+                                          className={`ml-1 text-[10px] font-semibold ${
+                                            isActive ? 'text-orange-100' : 'text-orange-800/80'
+                                          }`}
+                                        >
+                                          ({tm.memberNames.join(' & ')})
+                                        </span>
+                                      )}
                                     </button>
                                     <button
                                       type="button"
@@ -4254,7 +4522,7 @@ export default function App() {
                                       aria-label={
                                         fr ? `Supprimer ${tm.name}` : `Delete ${tm.name}`
                                       }
-                                      className={`px-1.5 py-0.5 border-l cursor-pointer ${
+                                      className={`px-1.5 py-0.5 border-l cursor-pointer self-stretch flex items-center ${
                                         isActive
                                           ? 'border-orange-500 hover:bg-orange-700 text-orange-100'
                                           : 'border-orange-300 hover:bg-rose-100 text-rose-700'
@@ -4268,15 +4536,15 @@ export default function App() {
                             </div>
                           </div>
                         ) : (
-                          <div className="text-[10px] text-orange-900/70">
+                          <div className="text-[10px] text-orange-900/75">
                             {fr
-                              ? 'Tapez un nom et cliquez Sauver pour le réutiliser plus tard.'
-                              : 'Type a name and tap Save to reuse it in future games.'}
+                              ? 'Tapez un nom et cliquez Sauver — vos joueurs actuels resteront associés à cette équipe.'
+                              : 'Type a name and tap Save — your current players stay linked to this team for future games.'}
                           </div>
                         )}
                       </div>
 
-                      {/* Bot Team Name Picker + Create Custom AI Bot Team Names */}
+                      {/* Bot Team Name Picker + Create Custom AI Bot Teams (with Linked Players) */}
                       <div className="rounded-xl bg-purple-100/95 border-2 border-purple-400 px-2.5 py-2 space-y-1.5">
                         <div className="flex items-center justify-between gap-1">
                           <label className="block text-[10px] font-extrabold uppercase tracking-wide text-purple-950">
@@ -4290,31 +4558,48 @@ export default function App() {
                                     ? 'Squadra Bot'
                                     : 'Bot Team Name (AI)'}
                           </label>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              soundFx.playTap();
-                              const others = allBotTeamOptions.filter(
-                                (n) => n !== activeBotTeamValue
-                              );
-                              const nextName =
-                                others[Math.floor(Math.random() * others.length)] ??
-                                allBotTeamOptions[0];
-                              setTeamNamesSetup((prev) => ({ ...prev, team2: nextName }));
-                            }}
-                            className="text-[10px] font-extrabold text-purple-900 hover:text-purple-950 inline-flex items-center gap-0.5 cursor-pointer"
-                            title={fr ? 'Autre nom' : 'Random bot team name'}
-                          >
-                            <Shuffle className="w-2.5 h-2.5" />
-                            {fr ? 'Autre' : 'Next'}
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleSaveBotTeamName(activeBotTeamValue)}
+                              className="text-[10px] font-extrabold text-purple-900 hover:text-purple-950 inline-flex items-center gap-0.5 cursor-pointer"
+                              title={
+                                fr
+                                  ? 'Associer les 2 joueurs actuels à cette équipe bot'
+                                  : 'Save current 2 players to this bot team'
+                              }
+                            >
+                              <Save className="w-2.5 h-2.5" />
+                              {activeSavedBotTeam
+                                ? fr
+                                  ? 'MàJ Joueurs'
+                                  : 'Save Roster'
+                                : fr
+                                  ? 'Lier Joueurs'
+                                  : 'Save Roster'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const others = allBotTeamOptions.filter(
+                                  (n) => n !== activeBotTeamValue
+                                );
+                                const nextName =
+                                  others[Math.floor(Math.random() * others.length)] ??
+                                  allBotTeamOptions[0];
+                                handleSelectSavedTeam(nextName, 'bot');
+                              }}
+                              className="text-[10px] font-extrabold text-purple-900 hover:text-purple-950 inline-flex items-center gap-0.5 cursor-pointer"
+                              title={fr ? 'Autre nom' : 'Random bot team name'}
+                            >
+                              <Shuffle className="w-2.5 h-2.5" />
+                              {fr ? 'Autre' : 'Next'}
+                            </button>
+                          </div>
                         </div>
                         <select
                           value={activeBotTeamValue}
-                          onChange={(e) => {
-                            soundFx.playTap();
-                            setTeamNamesSetup((prev) => ({ ...prev, team2: e.target.value }));
-                          }}
+                          onChange={(e) => handleSelectSavedTeam(e.target.value, 'bot')}
                           aria-label={fr ? 'Nom équipe adverse' : 'Bot Team Name'}
                           className="w-full min-h-[34px] px-2 rounded-lg bg-white/90 border border-purple-400/80 focus:border-purple-600 focus:outline-none text-xs font-extrabold text-purple-950 cursor-pointer"
                         >
@@ -4327,12 +4612,20 @@ export default function App() {
                                   className="bg-slate-900 text-white"
                                 >
                                   ★ {tm.name}
+                                  {tm.memberNames.length > 0
+                                    ? ` (${tm.memberNames.join(' & ')})`
+                                    : ''}
                                 </option>
                               ))}
                             </optgroup>
                           )}
                           <optgroup label={fr ? 'Équipes Bots Prédéfinies' : 'Built-In Bot Teams'}>
-                            {BUILTIN_BOT_TEAM_PRESETS.map((preset) => (
+                            {BUILTIN_BOT_TEAM_PRESETS.filter(
+                              (preset) =>
+                                !savedBotTeams.some(
+                                  (tm) => tm.name.toLowerCase() === preset.toLowerCase()
+                                )
+                            ).map((preset) => (
                               <option
                                 key={preset}
                                 value={preset}
@@ -4388,7 +4681,7 @@ export default function App() {
                                 ? `Vos Équipes Bots (${savedBotTeams.length})`
                                 : `Your Saved Bot Teams (${savedBotTeams.length})`}
                             </div>
-                            <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto">
+                            <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
                               {savedBotTeams.map((tm) => {
                                 const isActive =
                                   activeBotTeamValue.trim().toLowerCase() ===
@@ -4404,13 +4697,19 @@ export default function App() {
                                   >
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        soundFx.playTap();
-                                        setTeamNamesSetup((prev) => ({ ...prev, team2: tm.name }));
-                                      }}
-                                      className="px-2 py-0.5 cursor-pointer hover:opacity-90"
+                                      onClick={() => handleSelectSavedTeam(tm.name, 'bot')}
+                                      className="px-2 py-0.5 cursor-pointer hover:opacity-90 text-left"
                                     >
-                                      {tm.name}
+                                      <span>{tm.name}</span>
+                                      {tm.memberNames.length > 0 && (
+                                        <span
+                                          className={`ml-1 text-[10px] font-semibold ${
+                                            isActive ? 'text-purple-100' : 'text-purple-800/80'
+                                          }`}
+                                        >
+                                          ({tm.memberNames.join(' & ')})
+                                        </span>
+                                      )}
                                     </button>
                                     <button
                                       type="button"
@@ -4418,7 +4717,7 @@ export default function App() {
                                       aria-label={
                                         fr ? `Supprimer ${tm.name}` : `Delete ${tm.name}`
                                       }
-                                      className={`px-1.5 py-0.5 border-l cursor-pointer ${
+                                      className={`px-1.5 py-0.5 border-l cursor-pointer self-stretch flex items-center ${
                                         isActive
                                           ? 'border-purple-500 hover:bg-purple-800 text-purple-100'
                                           : 'border-purple-300 hover:bg-rose-100 text-rose-700'
@@ -4436,6 +4735,23 @@ export default function App() {
                     </div>
                   );
                 })()}
+
+                {/* Quick Partner Rotation Bar — easily switch players around between teams */}
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[11px] font-bold text-slate-300">
+                    {fr
+                      ? 'Composition des équipes (aucun doublon entre équipes)'
+                      : 'Table Lineup (no player can be on both teams)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCyclePartners}
+                    className="min-h-[30px] px-2.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-amber-200 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                  >
+                    <Shuffle className="w-3 h-3" />
+                    <span>{fr ? 'Échanger Partenaires' : 'Switch Partners'}</span>
+                  </button>
+                </div>
 
                 {/* 4 Table Seats: Play As (You) + Your Partner (Light Orange) vs Opponent 1 & Opponent 2 (Light Purple) */}
                 <div className="space-y-2">
@@ -4661,7 +4977,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => handleSelectBotSeat(1, chosenName)}
-                              className="min-h-[30px] px-1.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 border border-orange-600/45 text-orange-950 text-[10px] font-extrabold flex items-center gap-0.5 cursor-pointer transition-colors"
+                              className="min-h-[30px] px-2 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 border border-orange-600/45 text-orange-950 text-[10px] font-extrabold flex items-center gap-0.5 cursor-pointer transition-colors"
                               title={
                                 fr
                                   ? `Choisir ${chosenName} comme partenaire`
@@ -4673,8 +4989,8 @@ export default function App() {
                                   : `Make ${chosenName} your teammate`
                               }
                             >
-                              <ArrowUp className="w-3 h-3" />
-                              <span className="hidden sm:inline">{fr ? 'Part.' : 'Team'}</span>
+                              <ArrowUp className="w-3 h-3 shrink-0" />
+                              <span>{fr ? 'Éq. 1' : 'Team 1'}</span>
                             </button>
                           )}
                           <label
@@ -4773,6 +5089,14 @@ export default function App() {
           defaultGender={humanSetup.gender}
           defaultAvatarId={humanSetup.avatarId}
           savedHumanPlayers={customPlayers}
+          savedTeamNames={savedTeamNames}
+          availableRoster={availableRoster}
+          onSaveTeamWithMembers={(name, category, members) => {
+            handleSaveTeamWithMembers(name, category, members, true);
+          }}
+          onSavePlayerProfile={(name, genderVal, avatarIdVal) => {
+            handleAddCustomPlayer(name, genderVal, avatarIdVal, 'intermediate', true);
+          }}
           defaultTeam1Name={teamNamesSetup.team1}
           defaultTeam2Name={teamNamesSetup.team2}
           initialJoinCode={mpInitialJoinCode ?? undefined}

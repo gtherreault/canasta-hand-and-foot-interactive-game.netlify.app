@@ -36,6 +36,7 @@ import {
   getDefaultProfilesForLanguage,
   normalizeSkillAvatarId,
 } from './players';
+import { validateTableLineupNoDuplicates } from './savedTeams';
 import { OperationType, auth, db, handleFirestoreError } from '../firebase';
 import { TableReactionKey } from '../components/TableReactionsBar';
 
@@ -266,13 +267,26 @@ export function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
+export interface InitialBotSeatPreference {
+  name: string;
+  gender: PlayerGender;
+  avatarId: string;
+  botSkill: BotSkillLevel;
+}
+
 export function getFallbackBotSeat(
   seatIndex: 0 | 1 | 2 | 3,
   lang: Language = 'en',
-  botSkill: BotSkillLevel = 'intermediate'
+  botSkill: BotSkillLevel = 'intermediate',
+  excludeNames: readonly string[] = []
 ): MultiplayerSeat {
   const defaults = getDefaultProfilesForLanguage(lang);
-  const pick = defaults[(seatIndex + 4) % defaults.length];
+  const excluded = new Set(excludeNames.map((n) => n.trim().toLowerCase()).filter(Boolean));
+  let pick = defaults[(seatIndex + 4) % defaults.length];
+  if (pick && excluded.has(pick.name.trim().toLowerCase())) {
+    const alternative = defaults.find((d) => !excluded.has(d.name.trim().toLowerCase()));
+    if (alternative) pick = alternative;
+  }
   const gender: PlayerGender = pick?.gender === 'female' ? 'female' : 'male';
   const skill: BotSkillLevel = pick?.skillLevel ?? botSkill;
   return {
@@ -293,10 +307,38 @@ export function createInitialRoomSeats(
   hostName: string,
   hostGender: PlayerGender,
   hostAvatarId: string,
-  lang: Language = 'en'
+  lang: Language = 'en',
+  initialBotPreferences?: Partial<Record<1 | 2 | 3, InitialBotSeatPreference>>
 ): MultiplayerSeat[] {
   const cleanName = hostName.trim().slice(0, 18) || 'Host';
   const safeAvatar = normalizeSkillAvatarId(hostAvatarId, hostGender, 'intermediate');
+  const usedNames: string[] = [cleanName];
+
+  const buildBotSeat = (seatIndex: 1 | 2 | 3): MultiplayerSeat => {
+    const pref = initialBotPreferences?.[seatIndex];
+    if (pref && pref.name.trim()) {
+      const prefName = pref.name.trim().slice(0, 18);
+      if (!usedNames.some((u) => u.toLowerCase() === prefName.toLowerCase())) {
+        usedNames.push(prefName);
+        const prefGender: PlayerGender = pref.gender === 'female' ? 'female' : 'male';
+        return {
+          seatIndex,
+          teamId: seatIndex % 2 === 0 ? 'team1' : 'team2',
+          uid: '',
+          name: prefName,
+          gender: prefGender,
+          avatarId: normalizeSkillAvatarId(pref.avatarId, prefGender, pref.botSkill),
+          isBot: true,
+          botSkill: pref.botSkill,
+          ready: true,
+        };
+      }
+    }
+    const fallback = getFallbackBotSeat(seatIndex, lang, 'intermediate', usedNames);
+    usedNames.push(fallback.name);
+    return fallback;
+  };
+
   return [
     {
       seatIndex: 0,
@@ -309,10 +351,23 @@ export function createInitialRoomSeats(
       botSkill: 'intermediate',
       ready: true,
     },
-    getFallbackBotSeat(1, lang),
-    getFallbackBotSeat(2, lang),
-    getFallbackBotSeat(3, lang),
+    buildBotSeat(1),
+    buildBotSeat(2),
+    buildBotSeat(3),
   ];
+}
+
+/**
+ * Rotates seats 1, 2, 3 around seat 0 so players at the table switch partners and teams in 1 tap.
+ * (Team 1 = seats 0 & 2; Team 2 = seats 1 & 3)
+ */
+export function rotateLobbyPartnerSeats(seats: readonly MultiplayerSeat[]): MultiplayerSeat[] {
+  if (seats.length !== 4) return seats.map((s) => ({ ...s }));
+  const s0 = { ...seats[0], seatIndex: 0 as const, teamId: 'team1' as TeamId };
+  const s1 = { ...seats[2], seatIndex: 1 as const, teamId: 'team2' as TeamId };
+  const s2 = { ...seats[3], seatIndex: 2 as const, teamId: 'team1' as TeamId };
+  const s3 = { ...seats[1], seatIndex: 3 as const, teamId: 'team2' as TeamId };
+  return [s0, s1, s2, s3];
 }
 
 export function computeMemberUids(hostUid: string, seats: readonly MultiplayerSeat[]): string[] {
@@ -337,8 +392,17 @@ export function claimSeatInRoom(
   lang: Language = 'en'
 ): { seats: MultiplayerSeat[]; memberUids: string[]; seatIndex: 0 | 1 | 2 | 3 } | null {
   const cleanName = playerName.trim().slice(0, 18) || 'Player';
+  const cleanNorm = cleanName.toLowerCase();
   const safeAvatar = normalizeSkillAvatarId(avatarId, gender, 'intermediate');
   const nextSeats: MultiplayerSeat[] = seats.map((s) => ({ ...s }));
+
+  // Prevent two different human players from sitting with the exact same name (especially across teams)
+  const dupHuman = nextSeats.find(
+    (s) => !s.isBot && s.uid !== uid && s.name.trim().toLowerCase() === cleanNorm
+  );
+  if (dupHuman) {
+    throw new Error('DUPLICATE_PLAYER_NAME');
+  }
 
   const currentIdx = nextSeats.findIndex((s) => !s.isBot && s.uid === uid);
 
@@ -367,8 +431,16 @@ export function claimSeatInRoom(
   if (targetIdx < 0) return null;
 
   if (currentIdx >= 0 && currentIdx !== targetIdx) {
-    // Host cannot leave seat 0 completely unoccupied by host unless moving to another seat
-    nextSeats[currentIdx] = getFallbackBotSeat(currentIdx as 0 | 1 | 2 | 3, lang);
+    const usedByOthers = nextSeats
+      .filter((_, i) => i !== currentIdx)
+      .map((s) => s.name)
+      .concat([cleanName]);
+    nextSeats[currentIdx] = getFallbackBotSeat(
+      currentIdx as 0 | 1 | 2 | 3,
+      lang,
+      'intermediate',
+      usedByOthers
+    );
   }
 
   nextSeats[targetIdx] = {
@@ -382,6 +454,14 @@ export function claimSeatInRoom(
     botSkill: 'intermediate',
     ready: true,
   };
+
+  // Ensure no bot seat at the table shares the joining human's name
+  for (let i = 0; i < nextSeats.length; i++) {
+    if (i !== targetIdx && nextSeats[i].isBot && nextSeats[i].name.trim().toLowerCase() === cleanNorm) {
+      const usedNames = nextSeats.filter((_, idx) => idx !== i).map((s) => s.name);
+      nextSeats[i] = getFallbackBotSeat(i as 0 | 1 | 2 | 3, lang, nextSeats[i].botSkill, usedNames);
+    }
+  }
 
   return {
     seats: nextSeats,
@@ -591,6 +671,7 @@ export async function createMultiplayerRoom(params: {
   team1Name: string;
   team2Name: string;
   tournamentName?: string;
+  initialBotPreferences?: Partial<Record<1 | 2 | 3, InitialBotSeatPreference>>;
   lang: Language;
 }): Promise<{ room: MultiplayerRoomDoc; session: ActiveMultiplayerSession }> {
   const hostUid = await ensureMultiplayerAuth();
@@ -603,7 +684,8 @@ export async function createMultiplayerRoom(params: {
     params.hostName,
     params.hostGender,
     params.hostAvatarId,
-    params.lang
+    params.lang,
+    params.initialBotPreferences
   );
   const memberUids = [hostUid];
 
@@ -790,7 +872,8 @@ export async function joinMultiplayerRoom(params: {
         error.message === 'ROOM_ALREADY_STARTED' ||
         error.message === 'ROOM_FULL' ||
         error.message === 'ROOM_CANCELLED' ||
-        error.message === 'WAITING_FOR_HOST_RESUME')
+        error.message === 'WAITING_FOR_HOST_RESUME' ||
+        error.message === 'DUPLICATE_PLAYER_NAME')
     ) {
       throw error;
     }
@@ -924,6 +1007,13 @@ export async function startMultiplayerMatch(
   room: MultiplayerRoomDoc,
   lang: Language
 ): Promise<GameState> {
+  const dupCheck = validateTableLineupNoDuplicates(
+    [room.seats[0]?.name ?? '', room.seats[2]?.name ?? ''],
+    [room.seats[1]?.name ?? '', room.seats[3]?.name ?? '']
+  );
+  if (!dupCheck.ok) {
+    throw new Error('DUPLICATE_PLAYER_NAME');
+  }
   const path = `rooms/${room.roomCode}`;
   const initialState = buildMultiplayerRoundState(room, lang, 1);
   try {

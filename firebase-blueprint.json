@@ -61,7 +61,7 @@
         },
         "isHumanProfile": {
           "type": "boolean",
-          "description": "Always true for created human player profiles."
+          "description": "True for saved Human player profiles, false for user-created custom AI Bot players."
         },
         "createdAt": {
           "type": "string",
@@ -107,6 +107,10 @@
           "type": "string",
           "enum": ["human", "bot"],
           "description": "Whether this saved team name is for a Human team or an AI Bot team."
+        },
+        "memberNames": {
+          "type": "array",
+          "description": "Optional bounded list (0-2) of associated player names (human or bot) remembered with this team."
         },
         "createdAt": {
           "type": "string",

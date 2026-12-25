@@ -87,5 +87,6 @@ test('firestore.rules enforces Dirty Dozen schema bounds synchronized with fireb
   assert.match(rulesSource, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rulesSource, /incoming\(\)\.updatedAt == request\.time/);
   assert.match(rulesSource, /incoming\(\)\.createdAt == existing\(\)\.createdAt/);
+  assert.match(rulesSource, /data\.memberNames\.size\(\)\s*<=\s*2/);
   assert.match(rulesSource, /affectedKeys\(\)\.hasOnly\(/);
 });

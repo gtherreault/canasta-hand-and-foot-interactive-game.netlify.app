@@ -5,29 +5,38 @@ import {
   MAX_TEAM_NAME_LENGTH,
   SavedTeamName,
   addSavedTeamName,
+  findSavedTeamByName,
   getAllBotTeamNameOptions,
   getSavedBotTeamNames,
   getSavedHumanTeamNames,
+  removePlayerFromSavedTeams,
   removeSavedTeamName,
+  renamePlayerInSavedTeams,
+  resolveSavedTeamLineupSelection,
   sanitizeFirestoreSafeId,
+  sanitizeTeamMemberNames,
+  upsertSavedTeamWithMembers,
+  validateTableLineupNoDuplicates,
 } from './savedTeams';
 
-test('addSavedTeamName adds trimmed human and bot teams and enforces max length', () => {
+test('addSavedTeamName adds trimmed human and bot teams with associated players and enforces max length', () => {
   const initial: SavedTeamName[] = [];
 
-  const resHuman = addSavedTeamName(initial, '   Team Gilles   ', 'human');
+  const resHuman = addSavedTeamName(initial, '   Team Gilles   ', 'human', ['Gilles', 'Janis']);
   assert.equal(resHuman.ok, true);
   assert.ok(resHuman.entry);
   assert.equal(resHuman.entry.name, 'Team Gilles');
   assert.equal(resHuman.entry.category, 'human');
+  assert.deepEqual(resHuman.entry.memberNames, ['Gilles', 'Janis']);
   assert.equal(resHuman.nextList.length, 1);
 
   const longName = 'A Very Very Long Team Name Exceeding Limit';
-  const resBot = addSavedTeamName(resHuman.nextList, longName, 'bot');
+  const resBot = addSavedTeamName(resHuman.nextList, longName, 'bot', ['Freddie', 'Dolly', 'Extra']);
   assert.equal(resBot.ok, true);
   assert.ok(resBot.entry);
   assert.equal(resBot.entry.name.length, MAX_TEAM_NAME_LENGTH);
   assert.equal(resBot.entry.category, 'bot');
+  assert.deepEqual(resBot.entry.memberNames, ['Freddie', 'Dolly']);
   assert.equal(resBot.nextList.length, 2);
 
   assert.equal(getSavedHumanTeamNames(resBot.nextList).length, 1);
@@ -55,6 +64,110 @@ test('addSavedTeamName rejects empty names, case-insensitive duplicates, and bui
   const resBuiltinDup = addSavedTeamName(resOtherCat.nextList, builtinSample.toUpperCase(), 'bot');
   assert.equal(resBuiltinDup.ok, false);
   assert.equal(resBuiltinDup.reason, 'duplicate_name');
+});
+
+test('upsertSavedTeamWithMembers creates new teams and updates associated players on existing teams', () => {
+  const r1 = upsertSavedTeamWithMembers([], 'Rimouski Oceanics', 'human', ['Gilles', 'Janis']);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.created, true);
+  assert.deepEqual(r1.entry?.memberNames, ['Gilles', 'Janis']);
+
+  // Updating the same team remembers the new player pairing without duplicating the team
+  const r2 = upsertSavedTeamWithMembers(r1.nextList, 'rimouski oceanics', 'human', ['Gilles', 'Dolly']);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.created, false);
+  assert.equal(r2.nextList.length, 1);
+  assert.deepEqual(r2.nextList[0].memberNames, ['Gilles', 'Dolly']);
+
+  const found = findSavedTeamByName(r2.nextList, 'Rimouski Oceanics', 'human');
+  assert.ok(found);
+  assert.deepEqual(found.memberNames, ['Gilles', 'Dolly']);
+});
+
+test('sanitizeTeamMemberNames deduplicates case-insensitively and caps at 2 members', () => {
+  assert.deepEqual(sanitizeTeamMemberNames(['  Gilles ', 'gilles', 'Janis', 'Freddie']), [
+    'Gilles',
+    'Janis',
+  ]);
+});
+
+test('renamePlayerInSavedTeams and removePlayerFromSavedTeams keep team rosters synchronized', () => {
+  const r1 = upsertSavedTeamWithMembers([], 'Team A', 'human', ['Gilles', 'Freddie']);
+  const r2 = upsertSavedTeamWithMembers(r1.nextList, 'Team B', 'bot', ['Freddie', 'Dolly']);
+
+  const renamed = renamePlayerInSavedTeams(r2.nextList, 'Freddie', 'Fred');
+  assert.equal(renamed.changedTeams.length, 2);
+  assert.deepEqual(
+    findSavedTeamByName(renamed.nextList, 'Team A', 'human')?.memberNames,
+    ['Gilles', 'Fred']
+  );
+  assert.deepEqual(
+    findSavedTeamByName(renamed.nextList, 'Team B', 'bot')?.memberNames,
+    ['Fred', 'Dolly']
+  );
+
+  const removed = removePlayerFromSavedTeams(renamed.nextList, 'Fred');
+  assert.equal(removed.changedTeams.length, 2);
+  assert.deepEqual(findSavedTeamByName(removed.nextList, 'Team A', 'human')?.memberNames, ['Gilles']);
+  assert.deepEqual(findSavedTeamByName(removed.nextList, 'Team B', 'bot')?.memberNames, ['Dolly']);
+});
+
+test('validateTableLineupNoDuplicates flags any human or bot player on both teams', () => {
+  const okRes = validateTableLineupNoDuplicates(['Gilles', 'Janis'], ['Freddie', 'Dolly']);
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(okRes.crossTeamConflicts, []);
+
+  const badRes = validateTableLineupNoDuplicates(['Gilles', 'Dolly'], ['Freddie', 'dolly']);
+  assert.equal(badRes.ok, false);
+  assert.deepEqual(badRes.crossTeamConflicts, ['Dolly']);
+});
+
+test('resolveSavedTeamLineupSelection prevents any player from being on both teams at once', () => {
+  const roster = ['Gilles', 'Diane', 'Jimmy', 'Freddie', 'Dolly', 'Janis', 'Prince'];
+
+  // Scenario 1: Selecting a saved Team 1 whose partner (Dolly) is currently on Team 2
+  // Dolly moves to Team 1 and displaced partner (Janis) swaps cleanly to Team 2.
+  const res1 = resolveSavedTeamLineupSelection({
+    targetTeam: 'team1',
+    savedMembers: ['Gilles', 'Dolly'],
+    currentHumanName: 'Gilles',
+    currentBots: ['Freddie', 'Janis', 'Dolly'], // [opp1, partner, opp2]
+    availableRosterNames: roster,
+    humanProfileNames: ['Gilles', 'Diane'],
+  });
+  assert.equal(res1.nextHumanName, 'Gilles');
+  assert.equal(res1.nextBots[1], 'Dolly'); // Partner is now Dolly
+  assert.equal(res1.nextBots[0], 'Freddie');
+  assert.equal(res1.nextBots[2], 'Janis'); // Displaced Janis swapped cleanly into Team 2
+  assert.equal(res1.conflictNotices.length, 1);
+  assert.equal(res1.conflictNotices[0].playerName, 'Dolly');
+  assert.equal(res1.conflictNotices[0].action, 'moved_from_team2');
+  assert.equal(
+    validateTableLineupNoDuplicates([res1.nextHumanName, res1.nextBots[1]], [res1.nextBots[0], res1.nextBots[2]]).ok,
+    true
+  );
+
+  // Scenario 2: Selecting a saved Team 2 whose saved roster includes Janis (currently Team 1 partner)
+  // Team 1 stays intact and Team 2 substitutes a non-conflicting player.
+  const res2 = resolveSavedTeamLineupSelection({
+    targetTeam: 'team2',
+    savedMembers: ['Janis', 'Freddie'],
+    currentHumanName: 'Gilles',
+    currentBots: ['Jimmy', 'Janis', 'Dolly'], // [opp1, partner, opp2]
+    availableRosterNames: roster,
+    humanProfileNames: ['Gilles', 'Diane'],
+  });
+  assert.equal(res2.nextHumanName, 'Gilles');
+  assert.equal(res2.nextBots[1], 'Janis'); // Team 1 untouched
+  assert.ok(res2.nextBots[0] !== 'Janis' && res2.nextBots[2] !== 'Janis');
+  assert.ok(res2.nextBots[0] === 'Freddie' || res2.nextBots[2] === 'Freddie');
+  assert.equal(res2.conflictNotices.length, 1);
+  assert.equal(res2.conflictNotices[0].playerName, 'Janis');
+  assert.equal(res2.conflictNotices[0].action, 'skipped_already_on_team1');
+  assert.equal(
+    validateTableLineupNoDuplicates([res2.nextHumanName, res2.nextBots[1]], [res2.nextBots[0], res2.nextBots[2]]).ok,
+    true
+  );
 });
 
 test('removeSavedTeamName removes matching id cleanly and preserves others', () => {

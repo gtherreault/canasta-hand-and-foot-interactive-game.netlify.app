@@ -18,6 +18,7 @@ import {
   SavedTeamCategory,
   SavedTeamName,
   sanitizeFirestoreSafeId,
+  sanitizeTeamMemberNames,
 } from './savedTeams';
 import { MatchLogEntry, mergeMatchLogs, sanitizeMatchLogEntry } from './matchLog';
 import { OperationType, db, handleFirestoreError } from '../firebase';
@@ -72,6 +73,8 @@ export async function upsertCloudHumanPlayer(
     MAX_AVATAR_ID_LENGTH
   );
 
+  const isHumanProfile = player.isHumanProfile === true;
+
   try {
     await ensureUserProfileDoc(uid);
     const ref = doc(db, 'users', uid, 'humanPlayers', safeId);
@@ -82,6 +85,7 @@ export async function upsertCloudHumanPlayer(
         gender,
         skillLevel,
         defaultAvatarId,
+        isHumanProfile,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -91,7 +95,7 @@ export async function upsertCloudHumanPlayer(
         gender,
         skillLevel,
         defaultAvatarId,
-        isHumanProfile: true,
+        isHumanProfile,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -118,6 +122,7 @@ export async function upsertCloudSavedTeam(uid: string, team: SavedTeamName): Pr
   const cleanName = team.name.trim().slice(0, MAX_TEAM_NAME_LENGTH);
   if (!cleanName) return;
   const category: SavedTeamCategory = team.category === 'bot' ? 'bot' : 'human';
+  const memberNames = sanitizeTeamMemberNames(team.memberNames);
 
   try {
     await ensureUserProfileDoc(uid);
@@ -126,6 +131,7 @@ export async function upsertCloudSavedTeam(uid: string, team: SavedTeamName): Pr
     if (snap.exists()) {
       await updateDoc(ref, {
         name: cleanName,
+        memberNames,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -133,6 +139,7 @@ export async function upsertCloudSavedTeam(uid: string, team: SavedTeamName): Pr
         ownerId: uid,
         name: cleanName,
         category,
+        memberNames,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -249,7 +256,7 @@ export async function loadAndMergeCloudRoster(
             gender,
             skillLevel
           ),
-          isHumanProfile: true,
+          isHumanProfile: data.isHumanProfile !== false,
         } as SavedCustomPlayer;
       })
       .filter((p): p is SavedCustomPlayer => p !== null);
@@ -257,24 +264,23 @@ export async function loadAndMergeCloudRoster(
     handleFirestoreError(error, OperationType.LIST, playersPath);
   }
 
-  // Merge local human players not yet in cloud
+  // Merge local custom players (both Human and Custom Bot) not yet in cloud
   const mergedPlayers: SavedCustomPlayer[] = [...cloudPlayers];
   const seenPlayerNames = new Set(mergedPlayers.map((p) => p.name.trim().toLowerCase()));
   for (const local of localHumanPlayers) {
-    if (!local.isHumanProfile) continue;
     const norm = local.name.trim().toLowerCase();
     if (!norm || seenPlayerNames.has(norm)) continue;
     const normalized: SavedCustomPlayer = {
       ...local,
       id: sanitizePlayerDocId(local.id),
-      isHumanProfile: true,
+      isHumanProfile: local.isHumanProfile === true,
     };
     seenPlayerNames.add(norm);
     mergedPlayers.push(normalized);
     await upsertCloudHumanPlayer(uid, normalized);
   }
 
-  // 2. Load Saved Teams (Human + Bot)
+  // 2. Load Saved Teams (Human + Bot) including associated memberNames
   const teamsPath = `users/${uid}/savedTeams`;
   let cloudTeams: SavedTeamName[] = [];
   try {
@@ -287,10 +293,14 @@ export async function loadAndMergeCloudRoster(
         const name = typeof data.name === 'string' ? data.name.trim().slice(0, MAX_TEAM_NAME_LENGTH) : '';
         if (!name) return null;
         const category: SavedTeamCategory = data.category === 'bot' ? 'bot' : 'human';
+        const memberNames = sanitizeTeamMemberNames(
+          Array.isArray(data.memberNames) ? data.memberNames : []
+        );
         return {
           id: d.id,
           name,
           category,
+          memberNames,
         } as SavedTeamName;
       })
       .filter((t): t is SavedTeamName => t !== null);
@@ -299,17 +309,30 @@ export async function loadAndMergeCloudRoster(
   }
 
   const mergedTeams: SavedTeamName[] = [...cloudTeams];
-  const seenTeamKeys = new Set(
-    mergedTeams.map((t) => `${t.category}__${t.name.trim().toLowerCase()}`)
-  );
+  const teamIndexByKey = new Map<string, number>();
+  mergedTeams.forEach((t, idx) => {
+    teamIndexByKey.set(`${t.category}__${t.name.trim().toLowerCase()}`, idx);
+  });
   for (const local of localSavedTeams) {
     const key = `${local.category}__${local.name.trim().toLowerCase()}`;
-    if (seenTeamKeys.has(key)) continue;
+    const existingIdx = teamIndexByKey.get(key);
+    const cleanMembers = sanitizeTeamMemberNames(local.memberNames);
+    if (existingIdx !== undefined) {
+      // Backfill local memberNames to cloud if cloud team has none saved yet
+      const existingTeam = mergedTeams[existingIdx];
+      if (existingTeam.memberNames.length === 0 && cleanMembers.length > 0) {
+        const updatedTeam: SavedTeamName = { ...existingTeam, memberNames: cleanMembers };
+        mergedTeams[existingIdx] = updatedTeam;
+        await upsertCloudSavedTeam(uid, updatedTeam);
+      }
+      continue;
+    }
     const normalized: SavedTeamName = {
       ...local,
       id: sanitizeTeamDocId(local.id, local.category),
+      memberNames: cleanMembers,
     };
-    seenTeamKeys.add(key);
+    teamIndexByKey.set(key, mergedTeams.length);
     mergedTeams.push(normalized);
     await upsertCloudSavedTeam(uid, normalized);
   }

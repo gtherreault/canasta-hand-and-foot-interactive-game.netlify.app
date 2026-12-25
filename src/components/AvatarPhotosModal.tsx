@@ -52,7 +52,8 @@ interface AvatarPhotosModalProps {
     gender: PlayerGender,
     defaultAvatarId: string,
     skillLevel: BotSkillLevel,
-    clearPersonalPhoto?: boolean
+    clearPersonalPhoto?: boolean,
+    isHumanProfile?: boolean
   ) => boolean;
   onToggleCustomPlayerHuman?: (id: string) => void;
   onSelectHumanPlayer: (name: string) => void;
@@ -101,6 +102,7 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
   const [selectedSkill, setSelectedSkill] = useState<BotSkillLevel>(
     () => defaultProfiles[0]?.skillLevel ?? 'guru'
   );
+  const [newIsHuman, setNewIsHuman] = useState<boolean>(true);
   const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
   const [avatarChangedInEdit, setAvatarChangedInEdit] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -145,7 +147,8 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
     trimmedHuman.length > 0 && !getDefaultProfileByName(trimmedHuman, customPlayers);
 
   const humanCustomPlayers = customPlayers.filter((cp) => cp.isHumanProfile);
-  const humanCustomEntries = humanCustomPlayers.map((cp) => {
+  const botCustomPlayers = customPlayers.filter((cp) => !cp.isHumanProfile);
+  const mapCustomEntry = (cp: SavedCustomPlayer) => {
     const skill: BotSkillLevel = cp.skillLevel ?? 'intermediate';
     return {
       key: `cp_${cp.id}`,
@@ -154,11 +157,14 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
       gender: cp.gender,
       skillLevel: skill,
       defaultAvatarId: normalizeSkillAvatarId(cp.defaultAvatarId, cp.gender, skill),
-      isActivePlayer: trimmedHuman.toLowerCase() === cp.name.toLowerCase(),
-      isHumanProfile: true,
+      isActivePlayer:
+        cp.isHumanProfile === true && trimmedHuman.toLowerCase() === cp.name.toLowerCase(),
+      isHumanProfile: Boolean(cp.isHumanProfile),
       isCustom: true,
     };
-  });
+  };
+  const humanCustomEntries = humanCustomPlayers.map(mapCustomEntry);
+  const botCustomEntries = botCustomPlayers.map(mapCustomEntry);
 
   const botEntries = defaultProfiles.map((dp) => ({
     key: `db_${dp.id}`,
@@ -192,7 +198,7 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
     defaultProfiles.find((dp) => dp.defaultAvatarId === selectedAvatarUrl) ?? defaultProfiles[0];
 
   const editingPlayer = editingPlayerId
-    ? humanCustomPlayers.find((cp) => cp.id === editingPlayerId) ?? null
+    ? customPlayers.find((cp) => cp.id === editingPlayerId) ?? null
     : null;
 
   const resetFormToCreate = () => {
@@ -202,6 +208,7 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
     setNewGender(defaultProfiles[0]?.gender ?? 'male');
     setSelectedAvatarUrl(defaultProfiles[0]?.defaultAvatarId ?? '/assets/aistudio/IMG_1188_f59a820d.png');
     setSelectedSkill(defaultProfiles[0]?.skillLevel ?? 'guru');
+    setNewIsHuman(true);
     setFormError(null);
   };
 
@@ -213,6 +220,7 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
     setNewGender(entry.gender);
     setSelectedAvatarUrl(entry.defaultAvatarId);
     setSelectedSkill(entry.skillLevel);
+    setNewIsHuman(entry.isHumanProfile);
     setFormError(null);
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     setTimeout(() => nameInputRef.current?.focus(), 60);
@@ -245,7 +253,8 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
         newGender,
         selectedAvatarUrl,
         selectedSkill,
-        avatarChangedInEdit
+        avatarChangedInEdit,
+        newIsHuman
       );
       if (!ok) {
         setFormError(
@@ -257,7 +266,7 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
       return;
     }
 
-    const ok = onAddCustomPlayer(cleaned, newGender, selectedAvatarUrl, selectedSkill, true);
+    const ok = onAddCustomPlayer(cleaned, newGender, selectedAvatarUrl, selectedSkill, newIsHuman);
     if (!ok) {
       setFormError(
         fr ? 'Ce nom existe déjà dans la liste.' : 'That player name already exists.'
@@ -422,25 +431,63 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span
                   className={`text-xs font-extrabold flex items-center gap-1.5 ${
-                    editingPlayer ? 'text-amber-300' : 'text-emerald-300'
+                    editingPlayer
+                      ? 'text-amber-300'
+                      : newIsHuman
+                        ? 'text-emerald-300'
+                        : 'text-purple-300'
                   }`}
                 >
                   {editingPlayer ? (
                     <>
                       <Pencil className="w-3.5 h-3.5" />
                       {fr
-                        ? `Modifier le joueur humain : ${editingPlayer.name}`
-                        : `Modify Human Player: ${editingPlayer.name}`}
+                        ? `Modifier le joueur : ${editingPlayer.name}`
+                        : `Modify Player: ${editingPlayer.name}`}
                     </>
                   ) : (
                     <>
                       <UserPlus className="w-3.5 h-3.5" />
-                      {fr ? 'Créer un joueur humain' : 'Create Human Player'}
+                      {newIsHuman
+                        ? fr
+                          ? 'Créer un joueur Humain'
+                          : 'Create Human Player'
+                        : fr
+                          ? 'Créer un Bot IA personnalisé'
+                          : 'Create Custom AI Bot'}
                     </>
                   )}
                 </span>
 
                 <div className="flex items-center gap-1.5 flex-wrap">
+                  {/* Human vs AI Bot Type Toggle */}
+                  <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-900 border border-white/10 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setNewIsHuman(true)}
+                      className={`px-2 py-0.5 rounded-md cursor-pointer inline-flex items-center gap-1 ${
+                        newIsHuman
+                          ? 'bg-emerald-400 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <User className="w-3 h-3" />
+                      {fr ? 'Humain' : 'Human'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewIsHuman(false)}
+                      className={`px-2 py-0.5 rounded-md cursor-pointer inline-flex items-center gap-1 ${
+                        !newIsHuman
+                          ? 'bg-purple-400 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Bot className="w-3 h-3" />
+                      {fr ? 'Bot IA' : 'AI Bot'}
+                    </button>
+                  </div>
+
                   {/* Gender toggle */}
                   <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-900 border border-white/10 text-[11px] font-bold">
                     <button
@@ -478,6 +525,30 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {!newIsHuman && (
+                <div className="flex items-center justify-between gap-2 flex-wrap rounded-lg bg-purple-950/35 border border-purple-400/30 px-2.5 py-1.5">
+                  <span className="text-[11px] font-bold text-purple-200">
+                    {fr ? 'Niveau du Bot IA :' : 'AI Bot Skill Level:'}
+                  </span>
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {SKILL_LEVEL_ORDER.map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => setSelectedSkill(lvl)}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border cursor-pointer transition-colors ${
+                          selectedSkill === lvl
+                            ? 'bg-purple-400 text-slate-950 border-purple-300'
+                            : 'bg-slate-900 text-slate-300 border-white/10 hover:text-white'
+                        }`}
+                      >
+                        {getSkillLabel(lvl)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Step 1: Large Avatar Selection Preview + Open Full Gallery Button */}
               {(() => {
@@ -646,9 +717,13 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
                     ? fr
                       ? '2. Modifier le nom et enregistrer :'
                       : '2. Update name and save changes:'
-                    : fr
-                      ? '2. Entrez le nom du joueur humain et enregistrez :'
-                      : '2. Enter human player name and save:'}
+                    : newIsHuman
+                      ? fr
+                        ? '2. Entrez le nom du joueur humain et enregistrez :'
+                        : '2. Enter human player name and save:'
+                      : fr
+                        ? '2. Entrez le nom du Bot IA et enregistrez :'
+                        : '2. Enter custom AI bot name and save:'}
                 </label>
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                   <input
@@ -670,7 +745,9 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
                     className={`min-h-[42px] px-4 rounded-xl text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors ${
                       editingPlayer
                         ? 'bg-amber-400 hover:bg-amber-300'
-                        : 'bg-emerald-400 hover:bg-emerald-300'
+                        : newIsHuman
+                          ? 'bg-emerald-400 hover:bg-emerald-300'
+                          : 'bg-purple-400 hover:bg-purple-300'
                     }`}
                   >
                     {editingPlayer ? (
@@ -681,7 +758,13 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
                     ) : (
                       <>
                         <Plus className="w-4 h-4" />
-                        {fr ? 'Enregistrer le joueur' : 'Save Human Player'}
+                        {newIsHuman
+                          ? fr
+                            ? 'Enregistrer le joueur'
+                            : 'Save Human Player'
+                          : fr
+                            ? 'Enregistrer le Bot IA'
+                            : 'Save AI Bot'}
                       </>
                     )}
                   </button>
@@ -879,6 +962,112 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Custom Created AI Bot Players Section */}
+            {botCustomEntries.length > 0 && (
+              <div className="space-y-2.5 pt-2 border-t border-white/10">
+                <div className="text-xs font-extrabold text-purple-300 flex items-center gap-1.5">
+                  <Bot className="w-3.5 h-3.5" />
+                  <span>{fr ? 'Bots IA Personnalisés Créés' : 'Created Custom AI Bots'}</span>
+                  <span className="text-[10px] text-slate-400 font-normal">
+                    ({botCustomEntries.length})
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {botCustomEntries.map((entry) => {
+                    const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, entry.name);
+                    const hasPersonalPhoto = Boolean(savedPhoto);
+                    const nameColor = getPlayerNameColorClass(entry.gender, false);
+                    const isEditingThis = editingPlayerId === entry.id;
+                    const isConfirmingDelete = confirmDeleteId === entry.id;
+
+                    return (
+                      <div
+                        key={entry.key}
+                        className={`rounded-xl p-3 border flex flex-col gap-2.5 transition-colors ${
+                          isEditingThis
+                            ? 'bg-amber-950/35 border-amber-400/75 ring-1 ring-amber-400/40'
+                            : 'bg-purple-950/25 border-purple-400/35'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <PlayerAvatar
+                            name={entry.name}
+                            gender={entry.gender}
+                            skillLevel={entry.skillLevel}
+                            avatarId={hasPersonalPhoto ? 'custom' : entry.defaultAvatarId}
+                            customAvatarDataUrl={savedPhoto}
+                            size="lg"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`text-sm font-extrabold truncate ${nameColor}`}>
+                                {entry.name}
+                              </span>
+                              <span
+                                className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded border shrink-0 ${getSkillBadgeClasses(
+                                  entry.skillLevel
+                                )}`}
+                              >
+                                {getSkillLabel(entry.skillLevel)}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] font-semibold text-slate-400">
+                              {fr ? 'Bot IA sauvegardé' : 'Saved AI Bot'} ·{' '}
+                              {entry.gender === 'female' ? t.female : t.male}
+                            </div>
+                          </div>
+                        </div>
+
+                        {isConfirmingDelete ? (
+                          <div className="rounded-lg bg-rose-950/60 border border-rose-400/50 p-2 flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-rose-200 truncate">
+                              {fr ? `Supprimer ${entry.name} ?` : `Delete ${entry.name}?`}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-bold cursor-pointer"
+                              >
+                                {fr ? 'Annuler' : 'Cancel'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmDelete(entry.id)}
+                                className="px-2.5 py-1 rounded-md bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-extrabold cursor-pointer"
+                              >
+                                {fr ? 'Confirmer' : 'Confirm Delete'}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 pt-1 border-t border-white/10">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(entry)}
+                              className="flex-1 min-h-[32px] px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              {fr ? 'Modifier' : 'Edit'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(entry.id)}
+                              className="flex-1 min-h-[32px] px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {fr ? 'Supprimer' : 'Delete'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* 16 Fixed AI Bot Players Roster — Grouped by Guru, Expert, Intermediate, Beginner */}
             {botEntries.length > 0 && (

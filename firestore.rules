@@ -107,14 +107,20 @@ service cloud.firestore {
         && data.defaultAvatarId.size() >= 1
         && data.defaultAvatarId.size() <= 200
         && data.isHumanProfile is bool
-        && data.isHumanProfile == true
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidSavedTeamName(data, userId) {
       return data.keys().hasAll(['ownerId', 'name', 'category', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'category', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'category',
+          'memberNames',
+          'createdAt',
+          'updatedAt'
+        ])
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
@@ -124,6 +130,29 @@ service cloud.firestore {
         && data.name.size() <= 24
         && data.category is string
         && (data.category == 'human' || data.category == 'bot')
+        && (
+          !('memberNames' in data)
+          || (
+            data.memberNames is list
+            && data.memberNames.size() <= 2
+            && (
+              data.memberNames.size() == 0
+              || (
+                data.memberNames[0] is string
+                && data.memberNames[0].size() >= 1
+                && data.memberNames[0].size() <= 18
+              )
+            )
+            && (
+              data.memberNames.size() <= 1
+              || (
+                data.memberNames[1] is string
+                && data.memberNames[1].size() >= 1
+                && data.memberNames[1].size() <= 18
+              )
+            )
+          )
+        )
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -560,13 +589,13 @@ service cloud.firestore {
           && isValidHumanPlayer(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
-          && incoming().isHumanProfile == existing().isHumanProfile
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
             'gender',
             'skillLevel',
             'defaultAvatarId',
+            'isHumanProfile',
             'updatedAt'
           ])
           && hasParentUserDoc(userId);
@@ -601,7 +630,11 @@ service cloud.firestore {
           && incoming().category == existing().category
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'memberNames',
+            'updatedAt'
+          ])
           && hasParentUserDoc(userId);
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)

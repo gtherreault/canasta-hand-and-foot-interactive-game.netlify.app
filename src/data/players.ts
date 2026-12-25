@@ -747,6 +747,7 @@ export function updateCustomPlayerInList(
     gender: PlayerGender;
     defaultAvatarId: string;
     skillLevel: BotSkillLevel;
+    isHumanProfile?: boolean;
   },
   lang: Language = 'en'
 ): UpdateCustomPlayerResult {
@@ -778,6 +779,8 @@ export function updateCustomPlayerInList(
       patch.gender,
       patch.skillLevel
     ),
+    isHumanProfile:
+      patch.isHumanProfile !== undefined ? patch.isHumanProfile : existing.isHumanProfile,
   };
   const nextList = players.map((p) => (p.id === id ? updated : p));
   return { ok: true, nextList, previous: existing, updated };
