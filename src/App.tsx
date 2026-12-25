@@ -404,7 +404,8 @@ export default function App() {
         if (parsed && typeof parsed.name === 'string' && parsed.name.trim()) {
           const name = parsed.name.trim();
           const prof = getDefaultProfileByName(name, savedCustom);
-          if (prof) {
+          // Only restore custom human profiles so a legacy saved bot name (e.g. Freddie) never hijacks a bot slot
+          if (prof && prof.isCustom) {
             const storedPhoto =
               getSavedPhotoForName(photos, name) ??
               (parsed.avatarId === 'custom' ? parsed.customAvatarDataUrl : undefined);
@@ -996,7 +997,7 @@ export default function App() {
   useEffect(() => {
     setSelectedBots((prev) => {
       const next = reconcileBotLineup(
-        humanSetup.name || getDefaultProfilesForLanguage(lang)[1].name,
+        humanSetup.name.trim(),
         lang,
         customPlayers,
         prev
@@ -1789,7 +1790,7 @@ export default function App() {
       }
       next[seatIdx] = newName;
       return reconcileBotLineup(
-        humanSetup.name || getDefaultProfilesForLanguage(lang)[1].name,
+        humanSetup.name.trim(),
         lang,
         customPlayers,
         next
@@ -1808,9 +1809,7 @@ export default function App() {
 
   const handleRandomizeBots = () => {
     soundFx.playTap();
-    const humanNorm = (humanSetup.name || getDefaultProfilesForLanguage(lang)[1].name)
-      .trim()
-      .toLowerCase();
+    const humanNorm = humanSetup.name.trim().toLowerCase();
     const pool = availableRoster
       .map((p) => p.name)
       .filter((n) => n.toLowerCase() !== humanNorm);
@@ -1839,7 +1838,7 @@ export default function App() {
     setActionLogOpen(false);
     setSeenActionIds([]);
     setPendingMeldChoiceRanks(null);
-    const fallbackName = getDefaultProfilesForLanguage(lang)[1].name;
+    const fallbackName = fr ? 'Joueur 1' : 'Player 1';
     const cleanName = humanSetup.name.trim() || fallbackName;
     const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, cleanName);
     const cleanSetup: HumanPlayerSetup = {
@@ -3725,7 +3724,7 @@ export default function App() {
 
                   {(() => {
                     const humanDisplayName =
-                      humanSetup.name.trim() || getDefaultProfilesForLanguage(lang)[1].name;
+                      humanSetup.name.trim() || (fr ? 'Joueur 1' : 'Player 1');
                     const partnerName = selectedBots[1];
                     const opp1Name = selectedBots[0];
                     const opp2Name = selectedBots[2];
@@ -4482,11 +4481,7 @@ export default function App() {
                           : chosenSkill === 'intermediate'
                             ? t.skillIntermediate
                             : t.skillBeginner;
-                    const humanNorm = (
-                      humanSetup.name || getDefaultProfilesForLanguage(lang)[1].name
-                    )
-                      .trim()
-                      .toLowerCase();
+                    const humanNorm = humanSetup.name.trim().toLowerCase();
                     const options = availableRoster
                       .filter((p) => p.name.toLowerCase() !== humanNorm)
                       .sort((a, b) => {
