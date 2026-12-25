@@ -65,6 +65,7 @@ import {
   resolveSavedTeamLineupSelection,
   sanitizeTeamMemberNames,
   saveSavedTeamNames,
+  updateSavedTeamById,
   upsertSavedTeamWithMembers,
   validateTableLineupNoDuplicates,
 } from './data/savedTeams';
@@ -171,6 +172,7 @@ import { StandingsModal, recordCompletedMatch } from './components/StandingsModa
 import { AdminModal } from './components/AdminModal';
 import { IntroSequenceOverlay } from './components/IntroSequenceOverlay';
 import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
+import { TeamsManagerModal } from './components/TeamsManagerModal';
 import { FeedbackModal } from './components/FeedbackModal';
 import { ThemePickerModal } from './components/ThemePickerModal';
 import { CommunityModal } from './components/CommunityModal';
@@ -349,17 +351,35 @@ function reconcileBotLineup(
 }
 
 export default function App() {
-  const initialRoomCodeFromUrl = useMemo<string | null>(() => {
-    if (typeof window === 'undefined') return null;
+  const initialInviteFromUrl = useMemo<{
+    roomCode: string | null;
+    seatIndex?: 0 | 1 | 2 | 3;
+    playerName?: string;
+  }>(() => {
+    if (typeof window === 'undefined') return { roomCode: null };
     try {
-      const raw = new URLSearchParams(window.location.search).get('room');
-      if (!raw) return null;
-      const normalized = normalizeRoomCode(raw);
-      return isValidRoomCodeClient(normalized) ? normalized : null;
+      const sp = new URLSearchParams(window.location.search);
+      const rawCode = sp.get('join') || sp.get('room');
+      if (!rawCode) return { roomCode: null };
+      const normalized = normalizeRoomCode(rawCode);
+      if (!isValidRoomCodeClient(normalized)) return { roomCode: null };
+      const rawSeat = sp.get('seat');
+      const parsedSeat = rawSeat !== null ? Number(rawSeat) : NaN;
+      const seatIndex =
+        parsedSeat === 0 || parsedSeat === 1 || parsedSeat === 2 || parsedSeat === 3
+          ? (parsedSeat as 0 | 1 | 2 | 3)
+          : undefined;
+      const rawPlayer = (sp.get('player') || '').trim().slice(0, 18);
+      return {
+        roomCode: normalized,
+        seatIndex,
+        playerName: rawPlayer || undefined,
+      };
     } catch {
-      return null;
+      return { roomCode: null };
     }
   }, []);
+  const initialRoomCodeFromUrl = initialInviteFromUrl.roomCode;
 
   const [showIntroSequence, setShowIntroSequence] = useState<boolean>(() =>
     typeof window !== 'undefined'
@@ -540,6 +560,20 @@ export default function App() {
 
   const [mpLobbyOpen, setMpLobbyOpen] = useState<boolean>(() => Boolean(initialRoomCodeFromUrl));
   const [mpInitialJoinCode, setMpInitialJoinCode] = useState<string | null>(initialRoomCodeFromUrl);
+  const [mpInitialJoinSeat, setMpInitialJoinSeat] = useState<0 | 1 | 2 | 3 | undefined>(
+    initialInviteFromUrl.seatIndex
+  );
+  const [mpInitialJoinPlayerName, setMpInitialJoinPlayerName] = useState<string | undefined>(
+    initialInviteFromUrl.playerName
+  );
+  const [mpDirectPresetMatch, setMpDirectPresetMatch] = useState<{
+    team1Name: string;
+    team2Name: string;
+    tournamentName: string;
+    team1Players?: readonly string[];
+    team2Players?: readonly string[];
+    bannerLabel?: string;
+  } | null>(null);
   const [mpSession, setMpSession] = useState<ActiveMultiplayerSession | null>(null);
   const [mpRoom, setMpRoom] = useState<MultiplayerRoomDoc | null>(null);
   const [standingsTournamentSlug, setStandingsTournamentSlug] = useState<string | null>(null);
@@ -1684,6 +1718,52 @@ export default function App() {
       );
     }
     return res.entry;
+  };
+
+  const handleUpdateSavedTeamById = (
+    teamId: string,
+    newName: string,
+    memberNames: readonly string[]
+  ): boolean => {
+    const res = updateSavedTeamById(savedTeamNamesRef.current, teamId, newName, memberNames);
+    if (!res.ok || !res.entry) {
+      setTeamNameFeedback(
+        res.reason === 'duplicate_name'
+          ? fr
+            ? `Une équipe nommée « ${newName.trim()} » existe déjà.`
+            : `A team named "${newName.trim()}" already exists.`
+          : fr
+            ? 'Entrez un nom d’équipe valide.'
+            : 'Please enter a valid team name.'
+      );
+      return false;
+    }
+    setTeamNameFeedback(null);
+    setSavedTeamNames(res.nextList);
+    saveSavedTeamNames(res.nextList);
+    if (cloudUser?.emailVerified) {
+      void upsertCloudSavedTeam(cloudUser.uid, res.entry).catch((err) =>
+        console.error('Failed to update saved team in cloud:', err)
+      );
+    }
+    return true;
+  };
+
+  const handleHostMatchWithTeams = (team1: SavedTeamName, team2: SavedTeamName) => {
+    setActiveCupMatch(null);
+    setMpDirectPresetMatch({
+      team1Name: team1.name,
+      team2Name: team2.name,
+      tournamentName: '',
+      team1Players: team1.memberNames,
+      team2Players: team2.memberNames,
+      bannerLabel: `${team1.name} (${team1.memberNames.join(' & ') || 'Team 1'}) vs ${team2.name} (${team2.memberNames.join(' & ') || 'Team 2'})`,
+    });
+    setTeamSetupModalOpen(false);
+    setMpInitialJoinCode(null);
+    setMpInitialJoinSeat(undefined);
+    setMpInitialJoinPlayerName(undefined);
+    setMpLobbyOpen(true);
   };
 
   const handleSaveHumanTeamName = (rawName: string) => {
@@ -4501,764 +4581,59 @@ export default function App() {
           onClose={() => setAvatarPhotosModalOpen(false)}
         />
 
-        {/* Team Selection Modal (matching AvatarPhotosModal with Done button) */}
-        {teamSetupModalOpen && (
-          <div
-            className="fixed inset-0 z-[55] bg-black/80 backdrop-blur-sm flex items-center justify-center px-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:px-4 sm:pt-[calc(env(safe-area-inset-top)+1rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1rem)]"
-            onClick={() => setTeamSetupModalOpen(false)}
-          >
-            <div
-              className="w-full max-w-lg max-h-full rounded-2xl bg-slate-900 border border-white/15 shadow-2xl flex flex-col overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {/* Header */}
-              <div className="px-4 py-3 border-b border-white/10 bg-slate-950/60 flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <h2 className="text-base font-extrabold text-amber-300 flex items-center gap-1.5">
-                    <Users className="w-4 h-4 text-orange-300 shrink-0" />
-                    {t.chooseThreePlayers}
-                  </h2>
-                  <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">
-                    {lang === 'fr'
-                      ? 'Nommez votre équipe, choisissez l’équipe adverse et les 4 joueurs.'
-                      : lang === 'es'
-                        ? 'Nombra tu equipo, elige el equipo rival y los 4 jugadores.'
-                        : lang === 'de'
-                          ? 'Benenne dein Team, wähle das Bot-Team und die 4 Spieler.'
-                          : lang === 'it'
-                            ? 'Nomina la tua squadra, scegli il team bot e i 4 giocatori.'
-                            : 'Name your team, pick a bot team, and assign all 4 table seats.'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleRandomizeBots}
-                    className="min-h-[38px] px-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold text-slate-100 flex items-center gap-1 cursor-pointer transition-colors"
-                    title={t.randomBtn}
-                  >
-                    <Shuffle className="w-3.5 h-3.5 text-emerald-300" />
-                    <span className="hidden sm:inline">{t.randomBtn}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFx.playTap();
-                      setTeamSetupModalOpen(false);
-                    }}
-                    className="min-w-[38px] min-h-[38px] rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center cursor-pointer"
-                    aria-label={t.closeLabel}
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Scrollable Team Names + 4 Seats Body */}
-              <div ref={teamSetupRef} className="p-3 sm:p-4 overflow-y-auto space-y-3">
-                {/* Compact Cloud Save bar for Team Names */}
-                <div
-                  className={`rounded-xl px-3 py-2 border flex items-center justify-between gap-2 flex-wrap ${
-                    cloudUser
-                      ? 'bg-emerald-950/35 border-emerald-400/35'
-                      : 'bg-sky-950/35 border-sky-400/35'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <Cloud
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        cloudUser ? 'text-emerald-300' : 'text-sky-300'
-                      }`}
-                    />
-                    <span className="text-[11px] font-semibold text-slate-200 leading-snug">
-                      {cloudUser
-                        ? fr
-                          ? `Sauvegarde Cloud active — vos noms d’équipes humains et IA sont conservés.`
-                          : `Cloud Save active — your saved Human & AI Bot team names persist across updates.`
-                        : fr
-                          ? 'Connectez-vous pour synchroniser vos noms d’équipes entre les mises à jour.'
-                          : 'Sign in with Google to keep saved team names across app updates & devices.'}
-                    </span>
-                  </div>
-                  {!cloudUser && (
-                    <button
-                      type="button"
-                      disabled={cloudSyncing}
-                      onClick={handleSignInCloud}
-                      className="min-h-[28px] px-2.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 text-[11px] font-extrabold cursor-pointer shrink-0 disabled:opacity-60"
-                    >
-                      {fr ? 'Connexion Cloud' : 'Sign in to Save'}
-                    </button>
-                  )}
-                </div>
-
-                {teamNameFeedback && (
-                  <div
-                    role="alert"
-                    className="rounded-lg bg-amber-950/70 border border-amber-400/55 px-3 py-2 text-[11px] font-bold text-amber-100 leading-snug"
-                  >
-                    {teamNameFeedback}
-                  </div>
-                )}
-
-                {/* Team Names Row: Saved Human Teams with Associated Players (Light Orange) + Saved & Built-In Bot Teams with Associated Players (Light Purple) */}
-                {(() => {
-                  const savedHumanTeams = getSavedHumanTeamNames(savedTeamNames);
-                  const savedBotTeams = getSavedBotTeamNames(savedTeamNames);
-                  const allBotTeamOptions = getAllBotTeamNameOptions(savedTeamNames);
-                  const activeBotTeamValue = allBotTeamOptions.includes(teamNamesSetup.team2)
-                    ? teamNamesSetup.team2
-                    : allBotTeamOptions[0] ?? BOT_TEAM_PRESETS[lang][0];
-                  const activeSavedHumanTeam = findSavedTeamByName(
-                    savedTeamNames,
-                    teamNamesSetup.team1,
-                    'human'
-                  );
-                  const activeSavedBotTeam = findSavedTeamByName(
-                    savedTeamNames,
-                    activeBotTeamValue,
-                    'bot'
-                  );
-
-                  return (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {/* User Custom Team Name + Saved Human Teams (with Linked Players) */}
-                      <div className="rounded-xl bg-orange-100/95 border-2 border-orange-400 px-2.5 py-2 space-y-1.5">
-                        <label className="block text-[10px] font-extrabold uppercase tracking-wide text-orange-950">
-                          {lang === 'fr'
-                            ? 'Nom de votre équipe (Humains)'
-                            : lang === 'es'
-                              ? 'Nombre de tu equipo'
-                              : lang === 'de'
-                                ? 'Dein Teamname'
-                                : lang === 'it'
-                                  ? 'Nome tua squadra'
-                                  : 'Your Team Name (Humans)'}
-                        </label>
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="text"
-                            maxLength={24}
-                            value={teamNamesSetup.team1}
-                            onChange={(e) => {
-                              setTeamNameFeedback(null);
-                              setTeamNamesSetup((prev) => ({ ...prev, team1: e.target.value }));
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                handleSaveHumanTeamName(teamNamesSetup.team1);
-                              }
-                            }}
-                            placeholder={
-                              lang === 'fr'
-                                ? 'Ex: Équipe Victoire'
-                                : lang === 'es'
-                                  ? 'Ej: Los Campeones'
-                                  : lang === 'de'
-                                    ? 'z.B. Traumteam'
-                                    : lang === 'it'
-                                      ? 'Es: Squadra Oro'
-                                      : 'e.g. Dream Team'
-                            }
-                            aria-label={fr ? 'Nom de votre équipe' : 'Your Team Name'}
-                            className="flex-1 min-w-0 min-h-[34px] px-2 rounded-lg bg-white/90 border border-orange-400/80 focus:border-orange-600 focus:outline-none text-xs font-extrabold text-orange-950 placeholder:text-orange-900/45"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleSaveHumanTeamName(teamNamesSetup.team1)}
-                            aria-label={
-                              fr
-                                ? 'Enregistrer l’équipe humaine et ses joueurs'
-                                : 'Save Human Team and Roster'
-                            }
-                            className="min-h-[34px] px-2.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-                          >
-                            <Save className="w-3 h-3" />
-                            <span>
-                              {activeSavedHumanTeam
-                                ? fr
-                                  ? 'MàJ'
-                                  : 'Update'
-                                : fr
-                                  ? 'Sauver'
-                                  : 'Save'}
-                            </span>
-                          </button>
-                        </div>
-
-                        {savedHumanTeams.length > 0 ? (
-                          <div className="space-y-1 pt-0.5">
-                            <div className="text-[9px] font-extrabold uppercase tracking-wider text-orange-900/80">
-                              {fr
-                                ? `Équipes Humaines Sauvegardées (${savedHumanTeams.length})`
-                                : `Saved Human Teams (${savedHumanTeams.length})`}
-                            </div>
-                            <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
-                              {savedHumanTeams.map((tm) => {
-                                const isActive =
-                                  teamNamesSetup.team1.trim().toLowerCase() ===
-                                  tm.name.trim().toLowerCase();
-                                return (
-                                  <div
-                                    key={tm.id}
-                                    className={`inline-flex items-center rounded-md border text-[11px] font-bold overflow-hidden ${
-                                      isActive
-                                        ? 'bg-orange-600 text-white border-orange-700'
-                                        : 'bg-white/85 text-orange-950 border-orange-400/80'
-                                    }`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSelectSavedTeam(tm.name, 'human')}
-                                      className="px-2 py-0.5 cursor-pointer hover:opacity-90 text-left"
-                                    >
-                                      <span>{tm.name}</span>
-                                      {tm.memberNames.length > 0 && (
-                                        <span
-                                          className={`ml-1 text-[10px] font-semibold ${
-                                            isActive ? 'text-orange-100' : 'text-orange-800/80'
-                                          }`}
-                                        >
-                                          ({tm.memberNames.join(' & ')})
-                                        </span>
-                                      )}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteSavedTeamName(tm.id)}
-                                      aria-label={
-                                        fr ? `Supprimer ${tm.name}` : `Delete ${tm.name}`
-                                      }
-                                      className={`px-1.5 py-0.5 border-l cursor-pointer self-stretch flex items-center ${
-                                        isActive
-                                          ? 'border-orange-500 hover:bg-orange-700 text-orange-100'
-                                          : 'border-orange-300 hover:bg-rose-100 text-rose-700'
-                                      }`}
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="text-[10px] text-orange-900/75">
-                            {fr
-                              ? 'Tapez un nom et cliquez Sauver — vos joueurs actuels resteront associés à cette équipe.'
-                              : 'Type a name and tap Save — your current players stay linked to this team for future games.'}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Bot Team Name Picker + Create Custom AI Bot Teams (with Linked Players) */}
-                      <div className="rounded-xl bg-purple-100/95 border-2 border-purple-400 px-2.5 py-2 space-y-1.5">
-                        <div className="flex items-center justify-between gap-1">
-                          <label className="block text-[10px] font-extrabold uppercase tracking-wide text-purple-950">
-                            {lang === 'fr'
-                              ? 'Équipe adverse (Bots IA)'
-                              : lang === 'es'
-                                ? 'Equipo rival (Bots)'
-                                : lang === 'de'
-                                  ? 'Bot-Teamname'
-                                  : lang === 'it'
-                                    ? 'Squadra Bot'
-                                    : 'Bot Team Name (AI)'}
-                          </label>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleSaveBotTeamName(activeBotTeamValue)}
-                              className="text-[10px] font-extrabold text-purple-900 hover:text-purple-950 inline-flex items-center gap-0.5 cursor-pointer"
-                              title={
-                                fr
-                                  ? 'Associer les 2 joueurs actuels à cette équipe bot'
-                                  : 'Save current 2 players to this bot team'
-                              }
-                            >
-                              <Save className="w-2.5 h-2.5" />
-                              {activeSavedBotTeam
-                                ? fr
-                                  ? 'MàJ Joueurs'
-                                  : 'Save Roster'
-                                : fr
-                                  ? 'Lier Joueurs'
-                                  : 'Save Roster'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const others = allBotTeamOptions.filter(
-                                  (n) => n !== activeBotTeamValue
-                                );
-                                const nextName =
-                                  others[Math.floor(Math.random() * others.length)] ??
-                                  allBotTeamOptions[0];
-                                handleSelectSavedTeam(nextName, 'bot');
-                              }}
-                              className="text-[10px] font-extrabold text-purple-900 hover:text-purple-950 inline-flex items-center gap-0.5 cursor-pointer"
-                              title={fr ? 'Autre nom' : 'Random bot team name'}
-                            >
-                              <Shuffle className="w-2.5 h-2.5" />
-                              {fr ? 'Autre' : 'Next'}
-                            </button>
-                          </div>
-                        </div>
-                        <select
-                          value={activeBotTeamValue}
-                          onChange={(e) => handleSelectSavedTeam(e.target.value, 'bot')}
-                          aria-label={fr ? 'Nom équipe adverse' : 'Bot Team Name'}
-                          className="w-full min-h-[34px] px-2 rounded-lg bg-white/90 border border-purple-400/80 focus:border-purple-600 focus:outline-none text-xs font-extrabold text-purple-950 cursor-pointer"
-                        >
-                          {savedBotTeams.length > 0 && (
-                            <optgroup label={fr ? 'Vos Équipes Bots' : 'Your Saved Bot Teams'}>
-                              {savedBotTeams.map((tm) => (
-                                <option
-                                  key={tm.id}
-                                  value={tm.name}
-                                  className="bg-slate-900 text-white"
-                                >
-                                  ★ {tm.name}
-                                  {tm.memberNames.length > 0
-                                    ? ` (${tm.memberNames.join(' & ')})`
-                                    : ''}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                          <optgroup label={fr ? 'Équipes Bots Prédéfinies' : 'Built-In Bot Teams'}>
-                            {BUILTIN_BOT_TEAM_PRESETS.filter(
-                              (preset) =>
-                                !savedBotTeams.some(
-                                  (tm) => tm.name.toLowerCase() === preset.toLowerCase()
-                                )
-                            ).map((preset) => (
-                              <option
-                                key={preset}
-                                value={preset}
-                                className="bg-slate-900 text-white"
-                              >
-                                {preset}
-                              </option>
-                            ))}
-                          </optgroup>
-                        </select>
-
-                        {/* Create New Custom Bot Team Name */}
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="text"
-                            maxLength={24}
-                            value={newBotTeamDraft}
-                            onChange={(e) => {
-                              setTeamNameFeedback(null);
-                              setNewBotTeamDraft(e.target.value);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                handleSaveBotTeamName(newBotTeamDraft);
-                              }
-                            }}
-                            placeholder={
-                              fr ? 'Nouveau nom d’équipe IA...' : 'New AI bot team name...'
-                            }
-                            aria-label={
-                              fr ? 'Créer un nom d’équipe bot IA' : 'Create AI Bot Team Name'
-                            }
-                            className="flex-1 min-w-0 min-h-[30px] px-2 rounded-lg bg-white/90 border border-purple-400/80 focus:border-purple-600 focus:outline-none text-[11px] font-bold text-purple-950 placeholder:text-purple-900/45"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleSaveBotTeamName(newBotTeamDraft)}
-                            aria-label={
-                              fr ? 'Ajouter nom d’équipe bot IA' : 'Save AI Bot Team Name'
-                            }
-                            className="min-h-[30px] px-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-extrabold inline-flex items-center gap-0.5 cursor-pointer shrink-0 transition-colors"
-                          >
-                            <Plus className="w-3 h-3" />
-                            <span>{fr ? 'Ajouter' : 'Add'}</span>
-                          </button>
-                        </div>
-
-                        {savedBotTeams.length > 0 && (
-                          <div className="space-y-1">
-                            <div className="text-[9px] font-extrabold uppercase tracking-wider text-purple-900/80">
-                              {fr
-                                ? `Vos Équipes Bots (${savedBotTeams.length})`
-                                : `Your Saved Bot Teams (${savedBotTeams.length})`}
-                            </div>
-                            <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
-                              {savedBotTeams.map((tm) => {
-                                const isActive =
-                                  activeBotTeamValue.trim().toLowerCase() ===
-                                  tm.name.trim().toLowerCase();
-                                return (
-                                  <div
-                                    key={tm.id}
-                                    className={`inline-flex items-center rounded-md border text-[11px] font-bold overflow-hidden ${
-                                      isActive
-                                        ? 'bg-purple-700 text-white border-purple-800'
-                                        : 'bg-white/85 text-purple-950 border-purple-400/80'
-                                    }`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSelectSavedTeam(tm.name, 'bot')}
-                                      className="px-2 py-0.5 cursor-pointer hover:opacity-90 text-left"
-                                    >
-                                      <span>{tm.name}</span>
-                                      {tm.memberNames.length > 0 && (
-                                        <span
-                                          className={`ml-1 text-[10px] font-semibold ${
-                                            isActive ? 'text-purple-100' : 'text-purple-800/80'
-                                          }`}
-                                        >
-                                          ({tm.memberNames.join(' & ')})
-                                        </span>
-                                      )}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteSavedTeamName(tm.id)}
-                                      aria-label={
-                                        fr ? `Supprimer ${tm.name}` : `Delete ${tm.name}`
-                                      }
-                                      className={`px-1.5 py-0.5 border-l cursor-pointer self-stretch flex items-center ${
-                                        isActive
-                                          ? 'border-purple-500 hover:bg-purple-800 text-purple-100'
-                                          : 'border-purple-300 hover:bg-rose-100 text-rose-700'
-                                      }`}
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {/* Quick Partner Rotation Bar — easily switch players around between teams */}
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="text-[11px] font-bold text-slate-300">
-                    {fr
-                      ? 'Composition des équipes (aucun doublon entre équipes)'
-                      : 'Table Lineup (no player can be on both teams)'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCyclePartners}
-                    className="min-h-[30px] px-2.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-amber-200 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-                  >
-                    <Shuffle className="w-3 h-3" />
-                    <span>{fr ? 'Échanger Partenaires' : 'Switch Partners'}</span>
-                  </button>
-                </div>
-
-                {/* 4 Table Seats: Play As (You) + Your Partner (Light Orange) vs Opponent 1 & Opponent 2 (Light Purple) */}
-                <div className="space-y-2">
-                  {(() => {
-                    const humanCustomPlayers = customPlayers.filter((cp) => cp.isHumanProfile);
-                    const humanDisplayName = humanSetup.name.trim();
-                    const humanPhoto = humanDisplayName
-                      ? getSavedPhotoForName(savedPlayerPhotos, humanDisplayName) ??
-                        (humanSetup.avatarId === 'custom' ? humanSetup.customAvatarDataUrl : undefined)
-                      : undefined;
-                    const isInHumanCustom = humanCustomPlayers.some(
-                      (p) => p.name.toLowerCase() === humanDisplayName.toLowerCase()
-                    );
-                    const playAsOptions = humanCustomPlayers;
-                    return (
-                      <div className="rounded-xl bg-orange-200/95 border-2 border-orange-500 px-2.5 py-2 flex items-center justify-between gap-2 shadow-sm">
-                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                          <PlayerAvatar
-                            name={humanDisplayName || (fr ? 'Joueur' : 'Player')}
-                            gender={humanSetup.gender}
-                            avatarId={humanPhoto ? 'custom' : humanSetup.avatarId}
-                            customAvatarDataUrl={humanPhoto}
-                            teamId="team1"
-                            size="sm"
-                            active
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[10px] font-extrabold uppercase tracking-wide text-orange-950">
-                                {fr ? 'Jouer comme (Vous)' : 'Play As (You)'}
-                              </span>
-                              <span className="text-[9px] font-extrabold px-1.5 py-0.2 rounded border bg-emerald-700/15 text-emerald-950 border-emerald-700/40 leading-tight">
-                                {fr ? 'Humain' : 'Human'}
-                              </span>
-                            </div>
-                            <select
-                              value={humanDisplayName}
-                              onChange={(e) => handleSelectRosterProfile(e.target.value)}
-                              aria-label={fr ? 'Jouer comme' : 'Play As'}
-                              className={`w-full bg-transparent text-sm font-extrabold focus:outline-none cursor-pointer pr-1 ${getPlayerNameColorOnLightClass(
-                                humanSetup.gender,
-                                true
-                              )}`}
-                            >
-                              {!humanDisplayName && (
-                                <option value="" disabled className="bg-slate-900 text-slate-400">
-                                  {fr ? 'Aucun joueur humain (créez-en un)' : 'No human players created'}
-                                </option>
-                              )}
-                              {!isInHumanCustom && humanDisplayName && (
-                                <option value={humanDisplayName} className="bg-slate-900 text-white">
-                                  {humanDisplayName} · {fr ? 'Humain' : 'Human'}
-                                </option>
-                              )}
-                              {playAsOptions.map((opt) => (
-                                <option
-                                  key={`playas_cp_${opt.id}`}
-                                  value={opt.name}
-                                  className="bg-slate-900 text-white"
-                                >
-                                  {opt.name} · {fr ? 'Humain' : 'Human'}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          <label
-                            className="min-h-[30px] min-w-[30px] rounded-lg bg-white/75 hover:bg-white border border-orange-400/80 text-orange-900 flex items-center justify-center cursor-pointer transition-colors"
-                            title={
-                              fr
-                                ? `Photo personnelle pour ${humanDisplayName}`
-                                : `Personal photo for ${humanDisplayName}`
-                            }
-                          >
-                            <Camera className="w-3.5 h-3.5" />
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={(e) => handleUploadPhotoForPlayer(humanDisplayName, e)}
-                              className="hidden"
-                            />
-                          </label>
-                          {humanPhoto && (
-                            <button
-                              type="button"
-                              onClick={() => handleResetPlayerToDefaultAvatar(humanDisplayName)}
-                              className="min-h-[30px] min-w-[30px] rounded-lg bg-white/75 hover:bg-white border border-orange-400/80 text-orange-900 flex items-center justify-center cursor-pointer transition-colors"
-                              title={
-                                fr
-                                  ? `Revenir à l'avatar par défaut pour ${humanDisplayName}`
-                                  : `Restore default avatar for ${humanDisplayName}`
-                              }
-                              aria-label={
-                                fr
-                                  ? `Avatar par défaut pour ${humanDisplayName}`
-                                  : `Default avatar for ${humanDisplayName}`
-                              }
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })()}
-
-                  {(
-                    [
-                      {
-                        seatIdx: 1 as const,
-                        label: t.yourPartner,
-                        teamId: 'team1' as TeamId,
-                      },
-                      {
-                        seatIdx: 0 as const,
-                        label: t.opponent1,
-                        teamId: 'team2' as TeamId,
-                      },
-                      {
-                        seatIdx: 2 as const,
-                        label: t.opponent2,
-                        teamId: 'team2' as TeamId,
-                      },
-                    ] as const
-                  ).map(({ seatIdx, label, teamId }) => {
-                    const isTeam1 = teamId === 'team1';
-                    const chosenName = selectedBots[seatIdx];
-                    const chosenProf = getDefaultProfileByName(chosenName, customPlayers);
-                    const chosenSkill = chosenProf?.skillLevel ?? 'intermediate';
-                    const chosenPhoto = getSavedPhotoForName(savedPlayerPhotos, chosenName);
-                    const chosenNameColor = getPlayerNameColorOnLightClass(chosenProf?.gender, false);
-                    const chosenSkillLabel =
-                      chosenSkill === 'guru'
-                        ? t.skillGuru
-                        : chosenSkill === 'expert'
-                          ? t.skillExpert
-                          : chosenSkill === 'intermediate'
-                            ? t.skillIntermediate
-                            : t.skillBeginner;
-                    const humanNorm = humanSetup.name.trim().toLowerCase();
-                    const options = availableRoster
-                      .filter((p) => p.name.toLowerCase() !== humanNorm)
-                      .sort((a, b) => {
-                        const aCur = a.name === chosenName ? 0 : 1;
-                        const bCur = b.name === chosenName ? 0 : 1;
-                        return aCur - bCur;
-                      });
-
-                    const rowBoxClass = isTeam1
-                      ? partnerHighlightFlash
-                        ? 'bg-orange-200 border-2 border-emerald-600 ring-2 ring-emerald-400 shadow-lg scale-[1.01]'
-                        : 'bg-orange-200/95 border-2 border-orange-500 shadow-sm'
-                      : 'bg-purple-200/95 border-2 border-purple-500 shadow-sm';
-                    const labelColorClass = isTeam1 ? 'text-orange-950' : 'text-purple-950';
-                    const iconBtnClass = isTeam1
-                      ? 'bg-white/75 hover:bg-white border border-orange-400/80 text-orange-900'
-                      : 'bg-white/75 hover:bg-white border border-purple-400/80 text-purple-900';
-
-                    return (
-                      <div
-                        key={seatIdx}
-                        className={`rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 transition-all ${rowBoxClass}`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                          <PlayerAvatar
-                            name={chosenName}
-                            gender={chosenProf?.gender}
-                            skillLevel={chosenSkill}
-                            avatarId={chosenPhoto ? 'custom' : chosenProf?.defaultAvatarId}
-                            customAvatarDataUrl={chosenPhoto}
-                            teamId={teamId}
-                            size="sm"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                className={`text-[10px] font-extrabold uppercase tracking-wide ${labelColorClass}`}
-                              >
-                                {label}
-                              </span>
-                              <span
-                                className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded border leading-tight ${getSkillBadgeOnLightClasses(
-                                  chosenSkill
-                                )}`}
-                              >
-                                {chosenSkillLabel}
-                              </span>
-                            </div>
-                            <select
-                              value={chosenName}
-                              onChange={(e) => handleSelectBotSeat(seatIdx, e.target.value)}
-                              aria-label={label}
-                              className={`w-full bg-transparent text-sm font-extrabold focus:outline-none cursor-pointer pr-1 ${chosenNameColor}`}
-                            >
-                              {options.map((opt) => {
-                                const optSkill =
-                                  opt.skillLevel === 'guru'
-                                    ? t.skillGuru
-                                    : opt.skillLevel === 'expert'
-                                      ? t.skillExpert
-                                      : opt.skillLevel === 'intermediate'
-                                        ? t.skillIntermediate
-                                        : t.skillBeginner;
-                                return (
-                                  <option
-                                    key={`${opt.isCustom ? 'cp' : 'def'}_${opt.name}`}
-                                    value={opt.name}
-                                    className="bg-slate-900 text-white"
-                                  >
-                                    {opt.name} · {optSkill}
-                                    {opt.isCustom ? ' ★' : ''}
-                                  </option>
-                                );
-                              })}
-                            </select>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          {!isTeam1 && (
-                            <button
-                              type="button"
-                              onClick={() => handleSelectBotSeat(1, chosenName)}
-                              className="min-h-[30px] px-2 rounded-lg bg-orange-500/20 hover:bg-orange-500/35 border border-orange-600/45 text-orange-950 text-[10px] font-extrabold flex items-center gap-0.5 cursor-pointer transition-colors"
-                              title={
-                                fr
-                                  ? `Choisir ${chosenName} comme partenaire`
-                                  : `Make ${chosenName} your teammate`
-                              }
-                              aria-label={
-                                fr
-                                  ? `Choisir ${chosenName} comme partenaire`
-                                  : `Make ${chosenName} your teammate`
-                              }
-                            >
-                              <ArrowUp className="w-3 h-3 shrink-0" />
-                              <span>{fr ? 'Éq. 1' : 'Team 1'}</span>
-                            </button>
-                          )}
-                          <label
-                            className={`min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center cursor-pointer transition-colors ${iconBtnClass}`}
-                            title={
-                              fr
-                                ? `Photo personnelle pour ${chosenName}`
-                                : `Personal photo for ${chosenName}`
-                            }
-                          >
-                            <Camera className="w-3.5 h-3.5" />
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={(e) => handleUploadPhotoForPlayer(chosenName, e)}
-                              className="hidden"
-                            />
-                          </label>
-                          {chosenPhoto && (
-                            <button
-                              type="button"
-                              onClick={() => handleResetPlayerToDefaultAvatar(chosenName)}
-                              className={`min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center cursor-pointer transition-colors ${iconBtnClass}`}
-                              title={
-                                fr
-                                  ? `Revenir à l'avatar par défaut pour ${chosenName}`
-                                  : `Restore default avatar for ${chosenName}`
-                              }
-                              aria-label={
-                                fr
-                                  ? `Avatar par défaut pour ${chosenName}`
-                                  : `Default avatar for ${chosenName}`
-                              }
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Footer with Done Button matching AvatarPhotosModal */}
-              <div className="px-4 py-3 border-t border-white/10 bg-slate-950/60 flex items-center justify-end">
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFx.playTap();
-                    setTeamSetupModalOpen(false);
-                  }}
-                  className="min-h-[40px] px-5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-sm font-extrabold cursor-pointer"
-                >
-                  {t.doneLabel}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        <TeamsManagerModal
+          open={teamSetupModalOpen}
+          lang={lang}
+          cloudUser={cloudUser}
+          cloudSyncing={cloudSyncing}
+          onSignInCloud={handleSignInCloud}
+          humanSetup={humanSetup}
+          teamNamesSetup={teamNamesSetup}
+          selectedBots={selectedBots}
+          customPlayers={customPlayers}
+          savedTeamNames={savedTeamNames}
+          availableRoster={availableRoster}
+          savedPlayerPhotos={savedPlayerPhotos}
+          teamNameFeedback={teamNameFeedback}
+          onClearFeedback={() => setTeamNameFeedback(null)}
+          onChangeTeam1Name={(name) =>
+            setTeamNamesSetup((prev) => ({ ...prev, team1: name }))
+          }
+          onSaveHumanTeamFromTable={handleSaveHumanTeamName}
+          onSaveBotTeamFromTable={handleSaveBotTeamName}
+          onSelectSavedTeamForTable={handleSelectSavedTeam}
+          onCreateTeam={(name, category, members) =>
+            Boolean(handleSaveTeamWithMembers(name, category, members, false))
+          }
+          onUpdateTeamById={handleUpdateSavedTeamById}
+          onDeleteTeam={handleDeleteSavedTeamName}
+          onAddPlayer={(name, genderVal, avatarIdVal, skillLevelVal, isHumanVal) =>
+            handleAddCustomPlayer(name, genderVal, avatarIdVal, skillLevelVal, isHumanVal)
+          }
+          onUpdatePlayer={(playerId, updates) =>
+            handleUpdateCustomPlayer(
+              playerId,
+              updates.name,
+              updates.gender,
+              updates.defaultAvatarId,
+              updates.skillLevel
+            )
+          }
+          onDeletePlayer={handleDeleteCustomPlayer}
+          onSelectHumanPlayAs={handleSelectRosterProfile}
+          onSelectSeatBot={handleSelectBotSeat}
+          onMoveBotToPartner={(slot) => handleSelectBotSeat(1, selectedBots[slot])}
+          onCyclePartners={handleCyclePartners}
+          onRandomizeBots={handleRandomizeBots}
+          onUploadPhoto={handleUploadPhotoForPlayer}
+          onResetPhoto={handleResetPlayerToDefaultAvatar}
+          onOpenAvatarManager={() => setAvatarPhotosModalOpen(true)}
+          onHostMatchWithTeams={handleHostMatchWithTeams}
+          onClose={() => {
+            soundFx.playTap();
+            setTeamSetupModalOpen(false);
+          }}
+        />
 
         <RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)} lang={lang} />
         <StandingsModal
@@ -5316,6 +4691,8 @@ export default function App() {
           defaultTeam1Name={teamNamesSetup.team1}
           defaultTeam2Name={teamNamesSetup.team2}
           initialJoinCode={mpInitialJoinCode ?? undefined}
+          initialJoinSeat={mpInitialJoinSeat}
+          initialJoinPlayerName={mpInitialJoinPlayerName}
           presetMatch={
             activeCupMatch
               ? {
@@ -5326,10 +4703,20 @@ export default function App() {
                   team2Players: activeCupMatch.awayPlayers,
                   bannerLabel: `${activeCupMatch.label} · ${activeCupMatch.homeTeamName} vs ${activeCupMatch.awayTeamName}`,
                 }
-              : null
+              : mpDirectPresetMatch
           }
           activeSession={mpSession}
           activeRoom={mpRoom}
+          onJoinedAsPlayer={(joinedName, joinedGender, joinedAvatarId) => {
+            const clean = joinedName.trim().slice(0, 18);
+            if (!clean) return;
+            setHumanSetup((prev) => ({
+              ...prev,
+              name: clean,
+              gender: joinedGender,
+              avatarId: prev.customAvatarDataUrl ? prev.avatarId : joinedAvatarId,
+            }));
+          }}
           onSessionChange={(session, room) => {
             setMpSession(session);
             if (!session) {
@@ -5340,6 +4727,9 @@ export default function App() {
                 setGame(room.state);
                 setMpLobbyOpen(false);
                 setMpInitialJoinCode(null);
+                setMpInitialJoinSeat(undefined);
+                setMpInitialJoinPlayerName(undefined);
+                setMpDirectPresetMatch(null);
               }
             }
           }}
@@ -5352,6 +4742,9 @@ export default function App() {
           onClose={() => {
             setMpLobbyOpen(false);
             setMpInitialJoinCode(null);
+            setMpInitialJoinSeat(undefined);
+            setMpInitialJoinPlayerName(undefined);
+            setMpDirectPresetMatch(null);
             if (!mpSession) {
               setActiveCupMatch(null);
             }

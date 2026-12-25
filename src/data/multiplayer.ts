@@ -58,6 +58,10 @@ export interface MultiplayerSeat {
   isBot: boolean;
   botSkill: BotSkillLevel;
   ready: boolean;
+  /** Optional host-assigned human player name waiting to claim this seat on their phone */
+  expectedPlayerName?: string;
+  /** True when the host designated this seat for a real human friend (Bot fills in only if started early) */
+  expectedHuman?: boolean;
 }
 
 export interface PendingGoOutRequest {
@@ -171,6 +175,41 @@ export function slugifyTournamentName(raw: string): string {
   return clean.length >= 2 ? clean : '';
 }
 
+/**
+ * Accent- and case-insensitive normalization used to match a friend's phone
+ * against a host-reserved human seat (e.g. "Jolène" matches "Jolene").
+ */
+export function normalizePlayerNameForMatch(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+export function buildPlayerInviteUrl(
+  roomCode: string,
+  seatIndex?: 0 | 1 | 2 | 3,
+  playerName?: string
+): string {
+  const code = normalizeRoomCode(roomCode);
+  const base =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}`
+      : 'https://canasta-hand-foot.app/';
+  const params = new URLSearchParams();
+  params.set('join', code);
+  if (seatIndex !== undefined) {
+    params.set('seat', String(seatIndex));
+  }
+  const cleanPlayer = (playerName || '').trim().slice(0, 18);
+  if (cleanPlayer) {
+    params.set('player', cleanPlayer);
+  }
+  return `${base}?${params.toString()}`;
+}
+
 export function getSeatPerspective(seatIndex: 0 | 1 | 2 | 3): SeatPerspective {
   const partnerSeatIndex = ((seatIndex + 2) % 4) as 0 | 1 | 2 | 3;
   const leftOppSeatIndex = ((seatIndex + 1) % 4) as 0 | 1 | 2 | 3;
@@ -272,6 +311,8 @@ export interface InitialBotSeatPreference {
   gender: PlayerGender;
   avatarId: string;
   botSkill: BotSkillLevel;
+  /** When true, marks this seat as reserved for a real human friend with this exact roster name */
+  expectedHuman?: boolean;
 }
 
 export function getFallbackBotSeat(
@@ -318,7 +359,7 @@ export function createInitialRoomSeats(
     const pref = initialBotPreferences?.[seatIndex];
     if (pref && pref.name.trim()) {
       const prefName = pref.name.trim().slice(0, 18);
-      if (!usedNames.some((u) => u.toLowerCase() === prefName.toLowerCase())) {
+      if (!usedNames.some((u) => normalizePlayerNameForMatch(u) === normalizePlayerNameForMatch(prefName))) {
         usedNames.push(prefName);
         const prefGender: PlayerGender = pref.gender === 'female' ? 'female' : 'male';
         return {
@@ -331,6 +372,9 @@ export function createInitialRoomSeats(
           isBot: true,
           botSkill: pref.botSkill,
           ready: true,
+          ...(pref.expectedHuman
+            ? { expectedPlayerName: prefName, expectedHuman: true }
+            : {}),
         };
       }
     }
@@ -350,6 +394,8 @@ export function createInitialRoomSeats(
       isBot: false,
       botSkill: 'intermediate',
       ready: true,
+      expectedPlayerName: cleanName,
+      expectedHuman: true,
     },
     buildBotSeat(1),
     buildBotSeat(2),
@@ -389,20 +435,13 @@ export function claimSeatInRoom(
   gender: PlayerGender,
   avatarId: string,
   preferredSeatIndex?: 0 | 1 | 2 | 3,
-  lang: Language = 'en'
+  lang: Language = 'en',
+  options?: { useExpectedIdentity?: boolean }
 ): { seats: MultiplayerSeat[]; memberUids: string[]; seatIndex: 0 | 1 | 2 | 3 } | null {
   const cleanName = playerName.trim().slice(0, 18) || 'Player';
-  const cleanNorm = cleanName.toLowerCase();
+  const cleanNorm = normalizePlayerNameForMatch(cleanName);
   const safeAvatar = normalizeSkillAvatarId(avatarId, gender, 'intermediate');
   const nextSeats: MultiplayerSeat[] = seats.map((s) => ({ ...s }));
-
-  // Prevent two different human players from sitting with the exact same name (especially across teams)
-  const dupHuman = nextSeats.find(
-    (s) => !s.isBot && s.uid !== uid && s.name.trim().toLowerCase() === cleanNorm
-  );
-  if (dupHuman) {
-    throw new Error('DUPLICATE_PLAYER_NAME');
-  }
 
   const currentIdx = nextSeats.findIndex((s) => !s.isBot && s.uid === uid);
 
@@ -418,46 +457,109 @@ export function claimSeatInRoom(
   } else if (currentIdx >= 0) {
     targetIdx = currentIdx;
   } else {
-    // Prefer partner seat (2) then opponents (1, 3)
-    const joinOrder: (0 | 1 | 2 | 3)[] = [2, 1, 3, 0];
-    for (const candidate of joinOrder) {
-      if (nextSeats[candidate]?.isBot) {
-        targetIdx = candidate;
-        break;
+    // 1. First, automatically match an open reserved human seat whose expected name matches the joining friend
+    const expectedMatchIdx = nextSeats.findIndex(
+      (s) =>
+        s.isBot &&
+        s.expectedPlayerName &&
+        normalizePlayerNameForMatch(s.expectedPlayerName) === cleanNorm
+    );
+    if (expectedMatchIdx >= 0) {
+      targetIdx = expectedMatchIdx;
+    } else {
+      // 2. Next, check any open bot seat whose roster name matches the joining friend
+      const rosterMatchIdx = nextSeats.findIndex(
+        (s) => s.isBot && normalizePlayerNameForMatch(s.name) === cleanNorm
+      );
+      if (rosterMatchIdx >= 0) {
+        targetIdx = rosterMatchIdx;
+      } else {
+        // 3. Fallback: prefer partner seat (2) then opponents (1, 3)
+        const joinOrder: (0 | 1 | 2 | 3)[] = [2, 1, 3, 0];
+        for (const candidate of joinOrder) {
+          if (nextSeats[candidate]?.isBot) {
+            targetIdx = candidate;
+            break;
+          }
+        }
       }
     }
   }
 
   if (targetIdx < 0) return null;
 
+  const targetSeat = nextSeats[targetIdx];
+  const matchedExpected =
+    Boolean(targetSeat.expectedPlayerName) &&
+    (options?.useExpectedIdentity === true ||
+      normalizePlayerNameForMatch(targetSeat.expectedPlayerName!) === cleanNorm);
+  const finalName = matchedExpected ? targetSeat.expectedPlayerName! : cleanName;
+  const finalNorm = normalizePlayerNameForMatch(finalName);
+
+  // Prevent two different human players from sitting with the exact same name (especially across teams)
+  const dupHuman = nextSeats.find(
+    (s) => !s.isBot && s.uid !== uid && normalizePlayerNameForMatch(s.name) === finalNorm
+  );
+  if (dupHuman) {
+    throw new Error('DUPLICATE_PLAYER_NAME');
+  }
+
   if (currentIdx >= 0 && currentIdx !== targetIdx) {
+    const prevSeat = nextSeats[currentIdx];
     const usedByOthers = nextSeats
       .filter((_, i) => i !== currentIdx)
       .map((s) => s.name)
-      .concat([cleanName]);
-    nextSeats[currentIdx] = getFallbackBotSeat(
-      currentIdx as 0 | 1 | 2 | 3,
-      lang,
-      'intermediate',
-      usedByOthers
-    );
+      .concat([finalName]);
+    if (
+      prevSeat.expectedHuman &&
+      prevSeat.expectedPlayerName &&
+      normalizePlayerNameForMatch(prevSeat.expectedPlayerName) !== finalNorm
+    ) {
+      nextSeats[currentIdx] = {
+        ...prevSeat,
+        uid: '',
+        name: prevSeat.expectedPlayerName,
+        isBot: true,
+        ready: true,
+      };
+    } else {
+      nextSeats[currentIdx] = getFallbackBotSeat(
+        currentIdx as 0 | 1 | 2 | 3,
+        lang,
+        'intermediate',
+        usedByOthers
+      );
+    }
   }
 
   nextSeats[targetIdx] = {
     seatIndex: targetIdx as 0 | 1 | 2 | 3,
     teamId: targetIdx % 2 === 0 ? 'team1' : 'team2',
     uid,
-    name: cleanName,
-    gender,
-    avatarId: safeAvatar,
+    name: finalName,
+    gender: matchedExpected && options?.useExpectedIdentity ? targetSeat.gender : gender,
+    avatarId:
+      matchedExpected && options?.useExpectedIdentity
+        ? normalizeSkillAvatarId(targetSeat.avatarId, targetSeat.gender, 'intermediate')
+        : safeAvatar,
     isBot: false,
     botSkill: 'intermediate',
     ready: true,
+    ...(targetSeat.expectedPlayerName
+      ? {
+          expectedPlayerName: targetSeat.expectedPlayerName,
+          expectedHuman: Boolean(targetSeat.expectedHuman),
+        }
+      : {}),
   };
 
   // Ensure no bot seat at the table shares the joining human's name
   for (let i = 0; i < nextSeats.length; i++) {
-    if (i !== targetIdx && nextSeats[i].isBot && nextSeats[i].name.trim().toLowerCase() === cleanNorm) {
+    if (
+      i !== targetIdx &&
+      nextSeats[i].isBot &&
+      normalizePlayerNameForMatch(nextSeats[i].name) === finalNorm
+    ) {
       const usedNames = nextSeats.filter((_, idx) => idx !== i).map((s) => s.name);
       nextSeats[i] = getFallbackBotSeat(i as 0 | 1 | 2 | 3, lang, nextSeats[i].botSkill, usedNames);
     }
@@ -478,6 +580,15 @@ export function releaseSeatInRoom(
 ): { seats: MultiplayerSeat[]; memberUids: string[] } {
   const nextSeats = seats.map((s) => {
     if (!s.isBot && s.uid === uid && uid !== hostUid) {
+      if (s.expectedHuman && s.expectedPlayerName) {
+        return {
+          ...s,
+          uid: '',
+          name: s.expectedPlayerName,
+          isBot: true,
+          ready: true,
+        };
+      }
       return getFallbackBotSeat(s.seatIndex, lang);
     }
     return { ...s };
@@ -742,12 +853,43 @@ export async function createMultiplayerRoom(params: {
   throw new Error('Unable to generate an available room code. Please try again.');
 }
 
+export async function previewMultiplayerRoom(roomCode: string): Promise<MultiplayerRoomDoc> {
+  await ensureMultiplayerAuth();
+  const code = normalizeRoomCode(roomCode);
+  if (!isValidRoomCodeClient(code)) {
+    throw new Error('INVALID_ROOM_CODE');
+  }
+  const path = `rooms/${code}`;
+  try {
+    const snap = await getDoc(doc(db, 'rooms', code));
+    if (!snap.exists()) {
+      throw new Error('ROOM_NOT_FOUND');
+    }
+    const data = snap.data() as MultiplayerRoomDoc;
+    if (data.status === 'CANCELLED') {
+      throw new Error('ROOM_CANCELLED');
+    }
+    return data;
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === 'INVALID_ROOM_CODE' ||
+        error.message === 'ROOM_NOT_FOUND' ||
+        error.message === 'ROOM_CANCELLED')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 export async function joinMultiplayerRoom(params: {
   roomCode: string;
   playerName: string;
   gender: PlayerGender;
   avatarId: string;
   preferredSeatIndex?: 0 | 1 | 2 | 3;
+  useExpectedIdentity?: boolean;
   lang: Language;
 }): Promise<{ room: MultiplayerRoomDoc; session: ActiveMultiplayerSession }> {
   const uid = await ensureMultiplayerAuth();
@@ -825,7 +967,8 @@ export async function joinMultiplayerRoom(params: {
         params.gender,
         params.avatarId,
         params.preferredSeatIndex,
-        params.lang
+        params.lang,
+        { useExpectedIdentity: params.useExpectedIdentity }
       );
       if (!claimed) {
         throw new Error('ROOM_FULL');

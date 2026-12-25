@@ -26,7 +26,9 @@ import {
   AnonymousAuthDisabledError,
   InitialBotSeatPreference,
   MultiplayerRoomDoc,
+  MultiplayerSeat,
   RecentTournamentEntry,
+  buildPlayerInviteUrl,
   cancelMultiplayerRoom,
   createMultiplayerRoom,
   getRoomTimestampMs,
@@ -35,7 +37,9 @@ import {
   joinMultiplayerRoom,
   leaveMultiplayerRoom,
   loadRecentTournaments,
+  normalizePlayerNameForMatch,
   normalizeRoomCode,
+  previewMultiplayerRoom,
   resumeMultiplayerRoom,
   rotateLobbyPartnerSeats,
   slugifyTournamentName,
@@ -72,6 +76,8 @@ interface MultiplayerLobbyModalProps {
   defaultTeam1Name: string;
   defaultTeam2Name: string;
   initialJoinCode?: string;
+  initialJoinSeat?: 0 | 1 | 2 | 3;
+  initialJoinPlayerName?: string;
   presetMatch?: {
     team1Name: string;
     team2Name: string;
@@ -83,6 +89,7 @@ interface MultiplayerLobbyModalProps {
   activeRoom: MultiplayerRoomDoc | null;
   activeSession: ActiveMultiplayerSession | null;
   onSessionChange: (session: ActiveMultiplayerSession | null, room?: MultiplayerRoomDoc | null) => void;
+  onJoinedAsPlayer?: (playerName: string, gender: PlayerGender, avatarId: string) => void;
   onOpenTournamentStandings?: (tournamentSlugOrName: string) => void;
   onClose: () => void;
 }
@@ -151,10 +158,13 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   defaultTeam1Name,
   defaultTeam2Name,
   initialJoinCode,
+  initialJoinSeat,
+  initialJoinPlayerName,
   presetMatch = null,
   activeRoom,
   activeSession,
   onSessionChange,
+  onJoinedAsPlayer,
   onOpenTournamentStandings,
   onClose,
 }) => {
@@ -181,11 +191,15 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   const [lobbyNotice, setLobbyNotice] = useState<string | null>(null);
   const [anonAuthBlocked, setAnonAuthBlocked] = useState(false);
   const [copiedKind, setCopiedKind] = useState<'code' | 'link' | 'share' | null>(null);
+  const [copiedSeatInvite, setCopiedSeatInvite] = useState<number | null>(null);
   const [sharedRoomCode, setSharedRoomCode] = useState<string | null>(null);
   const [recentTournaments, setRecentTournaments] = useState<RecentTournamentEntry[]>([]);
   const [inProgressRooms, setInProgressRooms] = useState<MultiplayerRoomDoc[]>([]);
   const [roomsLoading, setRoomsLoading] = useState(false);
   const [viewerUid, setViewerUid] = useState<string>('');
+  const [joinPreviewRoom, setJoinPreviewRoom] = useState<MultiplayerRoomDoc | null>(null);
+  const [joinPreviewLoading, setJoinPreviewLoading] = useState(false);
+  const [joinPreviewError, setJoinPreviewError] = useState<string | null>(null);
   const userPickedTabRef = useRef(false);
 
   // Sync player identity & setup defaults every time the modal opens
@@ -217,6 +231,9 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     if (initialJoinCode) {
       setTab('join');
       setJoinCode(normalizeRoomCode(initialJoinCode));
+      if (initialJoinPlayerName && initialJoinPlayerName.trim()) {
+        setPlayerName(initialJoinPlayerName.trim().slice(0, 18));
+      }
     } else if (presetMatch) {
       setTab('host');
     }
@@ -228,9 +245,66 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     defaultTeam1Name,
     defaultTeam2Name,
     initialJoinCode,
+    initialJoinPlayerName,
     presetMatch,
     savedHumanPlayers,
   ]);
+
+  // Live preview of the room roster when a friend enters a 4-char code on the Join tab
+  useEffect(() => {
+    if (!open || activeRoom || tab !== 'join') {
+      setJoinPreviewRoom(null);
+      setJoinPreviewError(null);
+      setJoinPreviewLoading(false);
+      return;
+    }
+    const normalized = normalizeRoomCode(joinCode);
+    if (!isValidRoomCodeClient(normalized)) {
+      setJoinPreviewRoom(null);
+      setJoinPreviewError(null);
+      setJoinPreviewLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setJoinPreviewLoading(true);
+    setJoinPreviewError(null);
+    const timer = window.setTimeout(() => {
+      void previewMultiplayerRoom(normalized)
+        .then((roomDoc) => {
+          if (cancelled) return;
+          setJoinPreviewRoom(roomDoc);
+          setJoinPreviewError(null);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setJoinPreviewRoom(null);
+          if (err instanceof AnonymousAuthDisabledError) {
+            setAnonAuthBlocked(true);
+            return;
+          }
+          const msg = err instanceof Error ? err.message : '';
+          if (msg === 'ROOM_NOT_FOUND') {
+            setJoinPreviewError(
+              fr ? 'Aucune table trouvée avec ce code.' : 'No table found with that room code.'
+            );
+          } else if (msg === 'ROOM_CANCELLED') {
+            setJoinPreviewError(
+              fr ? 'Cette table a été annulée par l’hôte.' : 'This table was cancelled by the host.'
+            );
+          } else {
+            setJoinPreviewError(null);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setJoinPreviewLoading(false);
+        });
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, activeRoom, tab, joinCode, fr]);
 
   // Live subscription to this player's in-progress multiplayer rooms while modal is open (and not inside an active lobby)
   useEffect(() => {
@@ -341,21 +415,34 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     t2Name: string
   ): Partial<Record<1 | 2 | 3, InitialBotSeatPreference>> => {
     const prefs: Partial<Record<1 | 2 | 3, InitialBotSeatPreference>> = {};
-    const usedNorms = new Set<string>([hostName.trim().toLowerCase()]);
+    const usedNorms = new Set<string>([normalizePlayerNameForMatch(hostName)]);
+    const humanProfileNorms = new Set(
+      humanProfiles.map((hp) => normalizePlayerNameForMatch(hp.name))
+    );
 
-    const lookupRosterPref = (memberName: string): InitialBotSeatPreference | null => {
+    const lookupRosterPref = (
+      memberName: string,
+      teamCategoryHint?: SavedTeamCategory
+    ): InitialBotSeatPreference | null => {
       const clean = memberName.trim().slice(0, 18);
       if (!clean) return null;
-      const norm = clean.toLowerCase();
+      const norm = normalizePlayerNameForMatch(clean);
       if (usedNorms.has(norm)) return null;
-      const match = availableRoster.find((r) => r.name.trim().toLowerCase() === norm);
+      const match = availableRoster.find(
+        (r) => normalizePlayerNameForMatch(r.name) === norm
+      );
       usedNorms.add(norm);
+      const isExpectedHuman =
+        humanProfileNorms.has(norm) ||
+        Boolean(match?.isHumanProfile) ||
+        (teamCategoryHint === 'human' && !match);
       if (match) {
         return {
           name: match.name,
           gender: match.gender,
           avatarId: match.defaultAvatarId,
           botSkill: match.skillLevel,
+          expectedHuman: isExpectedHuman,
         };
       }
       return {
@@ -363,6 +450,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         gender: 'male',
         avatarId: 'inter_male',
         botSkill: 'intermediate',
+        expectedHuman: isExpectedHuman,
       };
     };
 
@@ -378,7 +466,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         : savedT1?.memberNames ?? [];
     if (t1Members.length > 0) {
       for (const member of t1Members) {
-        const pref = lookupRosterPref(member);
+        const pref = lookupRosterPref(member, savedT1?.category ?? 'human');
         if (pref) {
           prefs[2] = pref;
           break;
@@ -401,7 +489,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       let slot = 0;
       for (const member of t2Members) {
         if (slot >= targetSeats.length) break;
-        const pref = lookupRosterPref(member);
+        const pref = lookupRosterPref(member, savedT2?.category);
         if (pref) {
           prefs[targetSeats[slot]] = pref;
           slot += 1;
@@ -486,8 +574,23 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     }
   };
 
-  const handleJoinRoom = async (codeOverride?: string) => {
-    const cleanName = playerName.trim().slice(0, 18);
+  const handleJoinRoom = async (
+    codeOverride?: string,
+    seatOverride?: {
+      seatIndex: 0 | 1 | 2 | 3;
+      expectedName?: string;
+      expectedGender?: PlayerGender;
+      expectedAvatarId?: string;
+      useExpectedIdentity?: boolean;
+    }
+  ) => {
+    const cleanName = (seatOverride?.expectedName || playerName).trim().slice(0, 18);
+    const effectiveGender = seatOverride?.useExpectedIdentity
+      ? seatOverride.expectedGender ?? gender
+      : gender;
+    const effectiveAvatar = seatOverride?.useExpectedIdentity
+      ? seatOverride.expectedAvatarId || selectedAvatarId
+      : selectedAvatarId;
     const code = normalizeRoomCode(codeOverride ?? joinCode);
     if (!cleanName) {
       setErrorMsg(fr ? 'Entrez votre nom de joueur.' : 'Enter your player name.');
@@ -502,20 +605,66 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     setErrorMsg(null);
     setAnonAuthBlocked(false);
     try {
-      savePlayerIfNew(cleanName, gender, selectedAvatarId);
       const { room, session } = await joinMultiplayerRoom({
         roomCode: code,
         playerName: cleanName,
-        gender,
-        avatarId: selectedAvatarId,
+        gender: effectiveGender,
+        avatarId: effectiveAvatar,
+        preferredSeatIndex: seatOverride?.seatIndex,
+        useExpectedIdentity: seatOverride?.useExpectedIdentity,
         lang,
       });
+      const joinedSeat = room.seats[session.seatIndex];
+      const canonicalName = joinedSeat?.name || cleanName;
+      const canonicalGender = joinedSeat?.gender || effectiveGender;
+      const canonicalAvatar = joinedSeat?.avatarId || effectiveAvatar;
+      setPlayerName(canonicalName);
+      setGender(canonicalGender);
+      setSelectedAvatarId(canonicalAvatar);
+      savePlayerIfNew(canonicalName, canonicalGender, canonicalAvatar);
+      onJoinedAsPlayer?.(canonicalName, canonicalGender, canonicalAvatar);
       onSessionChange(session, room);
     } catch (err) {
       handleFriendlyError(err);
     } finally {
       setBusy(false);
       setBusyRoomCode(null);
+    }
+  };
+
+  const handleSharePersonalSeatInvite = async (
+    seatIndex: 0 | 1 | 2 | 3,
+    targetPlayerName: string
+  ) => {
+    if (!activeRoom) return;
+    const personalUrl = buildPlayerInviteUrl(activeRoom.roomCode, seatIndex, targetPlayerName);
+    const teamName = seatIndex % 2 === 0 ? activeRoom.team1Name : activeRoom.team2Name;
+    const text = fr
+      ? `Salut ${targetPlayerName} ! Rejoins ma table Canasta (${teamName}) · Code ${activeRoom.roomCode} : ${personalUrl}`
+      : `Hi ${targetPlayerName}! Join my Canasta table (${teamName}) · Code ${activeRoom.roomCode}: ${personalUrl}`;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({
+          title: fr
+            ? `Invitation Canasta pour ${targetPlayerName}`
+            : `Canasta Invite for ${targetPlayerName}`,
+          text,
+          url: personalUrl,
+        });
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(personalUrl);
+      }
+      setCopiedSeatInvite(seatIndex);
+      showTransientNotice(
+        fr
+          ? `Lien d’invitation personnel copié pour ${targetPlayerName} !`
+          : `Personal invite link ready for ${targetPlayerName}!`
+      );
+      window.setTimeout(() => {
+        setCopiedSeatInvite((prev) => (prev === seatIndex ? null : prev));
+      }, 2500);
+    } catch {
+      // User dismissed native share sheet
     }
   };
 
@@ -868,21 +1017,32 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               </div>
               <div className="text-[10px] text-slate-300 flex items-center gap-1">
                 {seat.isBot ? (
-                  <>
-                    <Bot className="w-3 h-3 text-slate-400" />
-                    <span>{fr ? 'Place ouverte (Bot IA)' : 'Open Seat (AI Bot)'}</span>
-                  </>
+                  seat.expectedHuman && seat.expectedPlayerName ? (
+                    <>
+                      <Clock className="w-3 h-3 text-amber-300 shrink-0" />
+                      <span className="text-amber-200 font-bold truncate">
+                        {fr
+                          ? `En attente de ${seat.expectedPlayerName}`
+                          : `Waiting for ${seat.expectedPlayerName}`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Bot className="w-3 h-3 text-slate-400" />
+                      <span>{fr ? 'Place ouverte (Bot IA)' : 'Open Seat (AI Bot)'}</span>
+                    </>
+                  )
                 ) : (
                   <>
                     <UserCheck className="w-3 h-3 text-emerald-300" />
-                    <span>
+                    <span className="text-emerald-200 font-bold">
                       {isHostSeat
                         ? fr
-                          ? 'Hôte · Humain'
-                          : 'Host · Human'
+                          ? 'Hôte · Connecté'
+                          : 'Host · Connected'
                         : fr
-                          ? 'Joueur connecté'
-                          : 'Joined Player'}
+                          ? 'Connecté'
+                          : 'Connected'}
                     </span>
                   </>
                 )}
@@ -900,6 +1060,34 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
             </button>
           )}
         </div>
+
+        {seat.isBot && isHost && seat.expectedHuman && seat.expectedPlayerName && (
+          <div className="pt-1.5 border-t border-white/10 flex items-center justify-between gap-2">
+            <span className="text-[10px] text-slate-400 truncate">
+              {fr ? 'Lien 1-clic pour son téléphone :' : '1-tap link for their phone:'}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSharePersonalSeatInvite(seatIndex, seat.expectedPlayerName!)}
+              className="min-h-[30px] px-2.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/45 text-amber-100 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              {copiedSeatInvite === seatIndex ? (
+                <Check className="w-3 h-3 text-emerald-300" />
+              ) : (
+                <Share2 className="w-3 h-3 text-amber-300" />
+              )}
+              <span>
+                {copiedSeatInvite === seatIndex
+                  ? fr
+                    ? 'Copié !'
+                    : 'Copied!'
+                  : fr
+                    ? `Inviter ${seat.expectedPlayerName}`
+                    : `Invite ${seat.expectedPlayerName}`}
+              </span>
+            </button>
+          </div>
+        )}
 
         {seat.isBot && isHost && (
           <div className="space-y-1.5 pt-1.5 border-t border-white/10">
@@ -1853,6 +2041,77 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                         )}
                       </div>
 
+                      {/* Live 4-Seat Lineup Preview before creating the room */}
+                      {(() => {
+                        const previewPrefs = buildInitialBotPreferencesForRoom(
+                          playerName.trim() || (fr ? 'Hôte' : 'Host'),
+                          team1Name.trim() || 'Team 1',
+                          team2Name.trim() || 'Team 2'
+                        );
+                        const t1Partner = previewPrefs[2];
+                        const t2P1 = previewPrefs[1];
+                        const t2P2 = previewPrefs[3];
+                        const expectedFriends = [t1Partner, t2P1, t2P2].filter(
+                          (p): p is InitialBotSeatPreference => Boolean(p?.expectedHuman)
+                        );
+                        return (
+                          <div className="rounded-xl bg-slate-950/75 border border-white/12 p-3 space-y-2">
+                            <div className="text-[11px] font-extrabold text-slate-200">
+                              {fr ? 'Aperçu des 4 places de la table :' : 'Table Lineup Preview:'}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                              <div className="rounded-lg bg-orange-950/25 border border-orange-400/30 px-2.5 py-2">
+                                <div className="font-extrabold text-orange-300 truncate">
+                                  {team1Name.trim() || 'Team 1'}
+                                </div>
+                                <div className="text-[11px] text-slate-200 mt-0.5 truncate">
+                                  {playerName.trim() || (fr ? 'Vous' : 'You')} ({fr ? 'Hôte' : 'Host'}) &{' '}
+                                  {t1Partner ? (
+                                    <span className={t1Partner.expectedHuman ? 'text-amber-200 font-bold' : ''}>
+                                      {t1Partner.name}
+                                      {t1Partner.expectedHuman ? (fr ? ' (Ami)' : ' (Friend)') : ' (AI)'}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">{fr ? 'Place ouverte' : 'Open seat'}</span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="rounded-lg bg-purple-950/25 border border-purple-400/30 px-2.5 py-2">
+                                <div className="font-extrabold text-purple-300 truncate">
+                                  {team2Name.trim() || 'Team 2'}
+                                </div>
+                                <div className="text-[11px] text-slate-200 mt-0.5 truncate">
+                                  {t2P1 ? (
+                                    <span className={t2P1.expectedHuman ? 'text-amber-200 font-bold' : ''}>
+                                      {t2P1.name}
+                                      {t2P1.expectedHuman ? (fr ? ' (Ami)' : ' (Friend)') : ' (AI)'}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">{fr ? 'Place ouverte' : 'Open'}</span>
+                                  )}
+                                  {' & '}
+                                  {t2P2 ? (
+                                    <span className={t2P2.expectedHuman ? 'text-amber-200 font-bold' : ''}>
+                                      {t2P2.name}
+                                      {t2P2.expectedHuman ? (fr ? ' (Ami)' : ' (Friend)') : ' (AI)'}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">{fr ? 'Place ouverte' : 'Open'}</span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                            {expectedFriends.length > 0 && (
+                              <p className="text-[11px] text-emerald-200/90 leading-snug">
+                                {fr
+                                  ? `Places réservées pour ${expectedFriends.map((f) => f.name).join(', ')} — ils toucheront leur nom en 1 clic en rejoignant avec le code (ou leur lien personnel).`
+                                  : `Reserved seats ready for ${expectedFriends.map((f) => f.name).join(', ')} — they tap their name in 1 click when joining (or open their personal invite link).`}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       <button
                         type="button"
                         disabled={busy}
@@ -1888,10 +2147,161 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                           className="w-full min-h-[52px] px-4 rounded-xl bg-slate-950 border-2 border-sky-400/50 text-center font-mono-num text-2xl font-black tracking-[0.25em] text-amber-300 uppercase focus:outline-none focus:border-sky-300"
                         />
                       </div>
+
+                      {/* Live 1-Tap Seat Picker ("Who are you at this table?") */}
+                      {joinPreviewLoading && (
+                        <div className="rounded-xl bg-slate-950/75 border border-white/10 p-3 text-xs text-slate-300 flex items-center justify-center gap-2">
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-300" />
+                          <span>{fr ? 'Recherche de la table...' : 'Looking up table roster...'}</span>
+                        </div>
+                      )}
+
+                      {joinPreviewError && !joinPreviewLoading && (
+                        <div className="rounded-xl bg-rose-500/15 border border-rose-400/40 px-3 py-2 text-xs font-bold text-rose-200">
+                          {joinPreviewError}
+                        </div>
+                      )}
+
+                      {joinPreviewRoom && !joinPreviewLoading && (
+                        <div className="rounded-2xl bg-slate-950/85 border border-emerald-400/45 p-3.5 space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold text-emerald-300">
+                                {joinPreviewRoom.team1Name} vs {joinPreviewRoom.team2Name}
+                              </div>
+                              {joinPreviewRoom.tournamentName && (
+                                <div className="text-[11px] text-amber-200 font-bold mt-0.5 truncate">
+                                  {joinPreviewRoom.tournamentName}
+                                </div>
+                              )}
+                            </div>
+                            <span className="font-mono-num text-xs font-black text-amber-300 shrink-0">
+                              {joinPreviewRoom.roomCode}
+                            </span>
+                          </div>
+
+                          {joinPreviewRoom.status === 'LOBBY' ? (
+                            <div className="space-y-2">
+                              <div className="text-xs font-bold text-slate-200">
+                                {fr
+                                  ? 'Qui êtes-vous à cette table ? Touchez votre nom :'
+                                  : 'Who are you at this table? Tap your name to sit down:'}
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                {([0, 2, 1, 3] as const).map((sIdx) => {
+                                  const seat: MultiplayerSeat | undefined = joinPreviewRoom.seats[sIdx];
+                                  if (!seat) return null;
+                                  const teamLabel =
+                                    sIdx % 2 === 0
+                                      ? joinPreviewRoom.team1Name
+                                      : joinPreviewRoom.team2Name;
+                                  const isHighlighted =
+                                    seat.isBot &&
+                                    (initialJoinSeat === sIdx ||
+                                      (initialJoinPlayerName &&
+                                        seat.expectedPlayerName &&
+                                        normalizePlayerNameForMatch(initialJoinPlayerName) ===
+                                          normalizePlayerNameForMatch(seat.expectedPlayerName)) ||
+                                      (playerName.trim() &&
+                                        seat.expectedPlayerName &&
+                                        normalizePlayerNameForMatch(playerName) ===
+                                          normalizePlayerNameForMatch(seat.expectedPlayerName)));
+
+                                  if (!seat.isBot) {
+                                    return (
+                                      <div
+                                        key={`preview_seat_${sIdx}`}
+                                        className="rounded-xl bg-slate-900/70 border border-white/10 px-3 py-2 flex items-center gap-2 opacity-75"
+                                      >
+                                        <PlayerAvatar
+                                          name={seat.name}
+                                          gender={seat.gender}
+                                          avatarId={seat.avatarId}
+                                          teamId={seat.teamId}
+                                          size="xs"
+                                        />
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-extrabold text-white truncate">
+                                            {seat.name}
+                                          </div>
+                                          <div className="text-[10px] text-emerald-300 truncate">
+                                            {teamLabel} · {fr ? 'Connecté' : 'Connected'}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  }
+
+                                  const isExpected = Boolean(seat.expectedHuman && seat.expectedPlayerName);
+                                  const displayTarget = seat.expectedPlayerName || seat.name;
+
+                                  return (
+                                    <button
+                                      key={`preview_seat_${sIdx}`}
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        void handleJoinRoom(joinPreviewRoom.roomCode, {
+                                          seatIndex: sIdx,
+                                          expectedName: isExpected ? seat.expectedPlayerName : undefined,
+                                          expectedGender: seat.gender,
+                                          expectedAvatarId: seat.avatarId,
+                                          useExpectedIdentity: isExpected,
+                                        })
+                                      }
+                                      className={`rounded-xl border-2 px-3 py-2.5 flex items-center gap-2.5 text-left transition-all cursor-pointer disabled:opacity-50 ${
+                                        isHighlighted
+                                          ? 'bg-emerald-400/20 border-emerald-400 shadow-lg shadow-emerald-950/60'
+                                          : isExpected
+                                            ? 'bg-amber-400/12 hover:bg-amber-400/20 border-amber-400/55'
+                                            : 'bg-slate-900/90 hover:bg-slate-800 border-white/15'
+                                      }`}
+                                    >
+                                      <PlayerAvatar
+                                        name={displayTarget}
+                                        gender={seat.gender}
+                                        avatarId={seat.avatarId}
+                                        teamId={seat.teamId}
+                                        size="xs"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-xs font-extrabold text-white truncate">
+                                          {isExpected
+                                            ? fr
+                                              ? `Je suis ${displayTarget}`
+                                              : `I'm ${displayTarget}`
+                                            : fr
+                                              ? `Prendre cette place`
+                                              : `Take open seat`}
+                                        </div>
+                                        <div className="text-[10px] text-slate-300 truncate">
+                                          {teamLabel}
+                                          {isExpected
+                                            ? fr
+                                              ? ' · Place réservée'
+                                              : ' · Reserved for you'
+                                            : ` · ${fr ? 'Remplacer' : 'Replace'} ${seat.name}`}
+                                        </div>
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="text-xs text-amber-200 font-bold">
+                              {fr
+                                ? 'Cette partie est déjà en cours — touchez Rejoindre si vous étiez déjà assis à cette table.'
+                                : 'This match is already underway — tap Join Table if you were already seated here.'}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       <button
                         type="button"
                         disabled={busy || joinCode.length < 4}
-                        onClick={() => handleJoinRoom()}
+                        onClick={() => void handleJoinRoom()}
                         className="w-full min-h-[46px] px-4 rounded-xl bg-sky-400 hover:bg-sky-300 disabled:opacity-50 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer"
                       >
                         <Wifi className="w-4 h-4" />
@@ -1901,8 +2311,8 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                               ? 'Connexion à la table...'
                               : 'Joining Table...'
                             : fr
-                              ? 'Rejoindre la Table'
-                              : 'Join Table'}
+                              ? 'Rejoindre avec mon nom ci-dessus'
+                              : 'Join Table with My Name Above'}
                         </span>
                       </button>
                     </div>

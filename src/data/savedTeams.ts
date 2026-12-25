@@ -198,6 +198,46 @@ export function upsertSavedTeamWithMembers(
   };
 }
 
+export interface UpdateSavedTeamResult {
+  ok: boolean;
+  reason?: 'empty_name' | 'not_found' | 'duplicate_name';
+  entry?: SavedTeamName;
+  nextList: SavedTeamName[];
+}
+
+export function updateSavedTeamById(
+  list: readonly SavedTeamName[],
+  teamId: string,
+  rawName: string,
+  memberNames: readonly string[]
+): UpdateSavedTeamResult {
+  const existing = list.find((t) => t.id === teamId);
+  if (!existing) {
+    return { ok: false, reason: 'not_found', nextList: [...list] };
+  }
+  const cleanName = rawName.trim().slice(0, MAX_TEAM_NAME_LENGTH);
+  if (!cleanName) {
+    return { ok: false, reason: 'empty_name', nextList: [...list] };
+  }
+  const norm = cleanName.toLowerCase();
+  const conflict = list.find(
+    (t) => t.id !== teamId && t.category === existing.category && t.name.trim().toLowerCase() === norm
+  );
+  if (conflict) {
+    return { ok: false, reason: 'duplicate_name', nextList: [...list] };
+  }
+  const updated: SavedTeamName = {
+    ...existing,
+    name: cleanName,
+    memberNames: sanitizeTeamMemberNames(memberNames),
+  };
+  return {
+    ok: true,
+    entry: updated,
+    nextList: list.map((t) => (t.id === teamId ? updated : t)),
+  };
+}
+
 export function findSavedTeamByName(
   list: readonly SavedTeamName[],
   name: string,

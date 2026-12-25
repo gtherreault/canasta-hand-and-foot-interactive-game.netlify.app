@@ -441,5 +441,86 @@ test('rotateLobbyPartnerSeats cycles partners across teams around seat 0 in 3 st
   );
 });
 
+test('host-reserved human teams match real friends by name, accent-insensitively, or via 1-tap expected identity', () => {
+  // Gilles hosts Rimouski Oceanic (Gilles & Johanne) vs Sherbrooke (Alain & Jolene)
+  const seats = createInitialRoomSeats('uid_gilles', 'Gilles', 'male', 'expert_male', 'en', {
+    2: {
+      name: 'Johanne',
+      gender: 'female',
+      avatarId: 'inter_female',
+      botSkill: 'intermediate',
+      expectedHuman: true,
+    },
+    1: {
+      name: 'Alain',
+      gender: 'male',
+      avatarId: 'inter_male',
+      botSkill: 'intermediate',
+      expectedHuman: true,
+    },
+    3: {
+      name: 'Jolene',
+      gender: 'female',
+      avatarId: 'inter_female',
+      botSkill: 'intermediate',
+      expectedHuman: true,
+    },
+  });
+
+  assert.equal(seats[2].expectedPlayerName, 'Johanne');
+  assert.equal(seats[2].expectedHuman, true);
+  assert.equal(seats[1].expectedPlayerName, 'Alain');
+  assert.equal(seats[3].expectedPlayerName, 'Jolene');
+
+  // 1. Alain joins by typing "alain" (no seat specified) -> automatically lands on Seat 1 (Sherbrooke) with canonical "Alain"
+  const afterAlain = claimSeatInRoom(seats, 'uid_gilles', 'uid_alain', 'alain', 'male', 'inter_male');
+  assert.ok(afterAlain);
+  assert.equal(afterAlain.seatIndex, 1);
+  assert.equal(afterAlain.seats[1].name, 'Alain');
+  assert.equal(afterAlain.seats[1].teamId, 'team2');
+  assert.equal(afterAlain.seats[1].isBot, false);
+
+  // 2. Jolene joins typing "Jolène" (with accent) -> automatically lands on Seat 3 (Sherbrooke) with host's canonical "Jolene"
+  const afterJolene = claimSeatInRoom(
+    afterAlain.seats,
+    'uid_gilles',
+    'uid_jolene',
+    'Jolène',
+    'female',
+    'inter_female'
+  );
+  assert.ok(afterJolene);
+  assert.equal(afterJolene.seatIndex, 3);
+  assert.equal(afterJolene.seats[3].name, 'Jolene');
+  assert.equal(afterJolene.seats[3].teamId, 'team2');
+  assert.equal(afterJolene.seats[3].isBot, false);
+
+  // 3. Johanne taps "I'm Johanne" on her phone (even if her phone previously said "Player") -> claims Seat 2 with canonical "Johanne"
+  const afterJohanne = claimSeatInRoom(
+    afterJolene.seats,
+    'uid_gilles',
+    'uid_johanne',
+    'Player',
+    'male',
+    'inter_male',
+    2,
+    'en',
+    { useExpectedIdentity: true }
+  );
+  assert.ok(afterJohanne);
+  assert.equal(afterJohanne.seatIndex, 2);
+  assert.equal(afterJohanne.seats[2].name, 'Johanne');
+  assert.equal(afterJohanne.seats[2].gender, 'female');
+  assert.equal(afterJohanne.seats[2].teamId, 'team1');
+  assert.equal(afterJohanne.seats[2].isBot, false);
+
+  // 4. If Alain leaves before start, Seat 1 restores "Waiting for Alain" so he can rejoin cleanly
+  const afterAlainLeaves = releaseSeatInRoom(afterJohanne.seats, 'uid_gilles', 'uid_alain', 'en');
+  assert.equal(afterAlainLeaves.seats[1].isBot, true);
+  assert.equal(afterAlainLeaves.seats[1].name, 'Alain');
+  assert.equal(afterAlainLeaves.seats[1].expectedPlayerName, 'Alain');
+  assert.equal(afterAlainLeaves.seats[1].expectedHuman, true);
+});
+
 
 
