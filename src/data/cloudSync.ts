@@ -21,6 +21,11 @@ import {
   sanitizeTeamMemberNames,
 } from './savedTeams';
 import { MatchLogEntry, mergeMatchLogs, sanitizeMatchLogEntry } from './matchLog';
+import {
+  CupLeagueSeason,
+  mergeCupLeagues,
+  sanitizeCupLeagueSeason,
+} from './cupLeague';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 
 const MAX_PLAYER_NAME_LENGTH = 18;
@@ -487,3 +492,105 @@ export async function loadAndMergeCloudMatchLogs(
     cloudOnlyLogs,
   };
 }
+
+function sanitizeCupLeagueDocId(id: string): string {
+  return sanitizeFirestoreSafeId(id, 'cup');
+}
+
+export async function upsertCloudCupLeague(
+  uid: string,
+  league: CupLeagueSeason
+): Promise<void> {
+  const clean = sanitizeCupLeagueSeason(league);
+  if (!clean) return;
+  const safeId = sanitizeCupLeagueDocId(clean.id);
+  const path = `users/${uid}/cupLeagues/${safeId}`;
+
+  try {
+    await ensureUserProfileDoc(uid);
+    const ref = doc(db, 'users', uid, 'cupLeagues', safeId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const existingData = snap.data();
+      if (existingData?.status === 'COMPLETED') {
+        return; // Terminal completed season is locked in Firestore
+      }
+      await updateDoc(ref, {
+        name: clean.name,
+        status: clean.status,
+        updatedAtMs: clean.updatedAtMs,
+        regularFixtures: clean.regularFixtures,
+        playoffSeries: clean.playoffSeries,
+        championTeamId: clean.championTeamId,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ownerId: uid,
+        leagueId: safeId,
+        name: clean.name,
+        status: clean.status,
+        createdAtMs: clean.createdAtMs,
+        updatedAtMs: clean.updatedAtMs,
+        matchesPerTeam: clean.matchesPerTeam,
+        playoffTeamCount: clean.playoffTeamCount,
+        playoffBestOf: clean.playoffBestOf,
+        teams: clean.teams,
+        regularFixtures: clean.regularFixtures,
+        playoffSeries: clean.playoffSeries,
+        championTeamId: clean.championTeamId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudCupLeague(uid: string, leagueId: string): Promise<void> {
+  const safeId = sanitizeCupLeagueDocId(leagueId);
+  const path = `users/${uid}/cupLeagues/${safeId}`;
+  try {
+    await ensureUserProfileDoc(uid);
+    await deleteDoc(doc(db, 'users', uid, 'cupLeagues', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function loadAndMergeCloudCupLeagues(
+  uid: string,
+  localLeagues: readonly CupLeagueSeason[]
+): Promise<CupLeagueSeason[]> {
+  await ensureUserProfileDoc(uid);
+  const path = `users/${uid}/cupLeagues`;
+  let cloudLeagues: CupLeagueSeason[] = [];
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'cupLeagues'), where('ownerId', '==', uid), limit(30))
+    );
+    cloudLeagues = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return sanitizeCupLeagueSeason({
+          ...data,
+          id: typeof data.leagueId === 'string' && data.leagueId ? data.leagueId : d.id,
+        });
+      })
+      .filter((item): item is CupLeagueSeason => item !== null);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+
+  const cloudById = new Map(cloudLeagues.map((c) => [c.id, c]));
+  for (const local of localLeagues) {
+    const remote = cloudById.get(local.id);
+    if (!remote || (local.updatedAtMs > remote.updatedAtMs && remote.status !== 'COMPLETED')) {
+      await upsertCloudCupLeague(uid, local);
+    }
+  }
+
+  return mergeCupLeagues(localLeagues, cloudLeagues);
+}
+

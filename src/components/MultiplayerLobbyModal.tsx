@@ -72,6 +72,14 @@ interface MultiplayerLobbyModalProps {
   defaultTeam1Name: string;
   defaultTeam2Name: string;
   initialJoinCode?: string;
+  presetMatch?: {
+    team1Name: string;
+    team2Name: string;
+    tournamentName: string;
+    team1Players?: readonly string[];
+    team2Players?: readonly string[];
+    bannerLabel?: string;
+  } | null;
   activeRoom: MultiplayerRoomDoc | null;
   activeSession: ActiveMultiplayerSession | null;
   onSessionChange: (session: ActiveMultiplayerSession | null, room?: MultiplayerRoomDoc | null) => void;
@@ -143,6 +151,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   defaultTeam1Name,
   defaultTeam2Name,
   initialJoinCode,
+  presetMatch = null,
   activeRoom,
   activeSession,
   onSessionChange,
@@ -182,7 +191,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   // Sync player identity & setup defaults every time the modal opens
   useEffect(() => {
     if (!open) return;
-    userPickedTabRef.current = false;
+    userPickedTabRef.current = Boolean(presetMatch);
     const identity = resolveInitialPlayerIdentity(
       defaultPlayerName,
       defaultGender,
@@ -192,8 +201,14 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     setPlayerName(identity.name);
     setGender(identity.gender);
     setSelectedAvatarId(identity.avatarId);
-    setTeam1Name((prev) => (prev.trim() ? prev : defaultTeam1Name || 'Team 1'));
-    setTeam2Name((prev) => (prev.trim() ? prev : defaultTeam2Name || 'Team 2'));
+    if (presetMatch) {
+      setTeam1Name(presetMatch.team1Name);
+      setTeam2Name(presetMatch.team2Name);
+      setTournamentName(presetMatch.tournamentName.slice(0, 32));
+    } else {
+      setTeam1Name((prev) => (prev.trim() ? prev : defaultTeam1Name || 'Team 1'));
+      setTeam2Name((prev) => (prev.trim() ? prev : defaultTeam2Name || 'Team 2'));
+    }
     setRecentTournaments(loadRecentTournaments());
     setConfirmCancelCode(null);
     setErrorMsg(null);
@@ -202,6 +217,8 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     if (initialJoinCode) {
       setTab('join');
       setJoinCode(normalizeRoomCode(initialJoinCode));
+    } else if (presetMatch) {
+      setTab('host');
     }
   }, [
     open,
@@ -211,6 +228,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     defaultTeam1Name,
     defaultTeam2Name,
     initialJoinCode,
+    presetMatch,
     savedHumanPlayers,
   ]);
 
@@ -223,7 +241,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         setInProgressRooms(rooms);
         setViewerUid(uid);
         setRoomsLoading(false);
-        if (!initialJoinCode && !userPickedTabRef.current && rooms.length > 0) {
+        if (!initialJoinCode && !presetMatch && !userPickedTabRef.current && rooms.length > 0) {
           setTab('inProgress');
         }
       },
@@ -235,7 +253,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       }
     );
     return unsub;
-  }, [open, activeRoom, initialJoinCode]);
+  }, [open, activeRoom, initialJoinCode, presetMatch]);
 
   if (!open) return null;
 
@@ -348,9 +366,18 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       };
     };
 
+    const t1PresetMembers =
+      presetMatch?.team1Players &&
+      t1Name.trim().toLowerCase() === presetMatch.team1Name.trim().toLowerCase()
+        ? presetMatch.team1Players
+        : null;
     const savedT1 = findSavedTeamByName(savedTeamNames, t1Name);
-    if (savedT1?.memberNames?.length) {
-      for (const member of savedT1.memberNames) {
+    const t1Members =
+      t1PresetMembers && t1PresetMembers.length > 0
+        ? t1PresetMembers
+        : savedT1?.memberNames ?? [];
+    if (t1Members.length > 0) {
+      for (const member of t1Members) {
         const pref = lookupRosterPref(member);
         if (pref) {
           prefs[2] = pref;
@@ -359,11 +386,20 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       }
     }
 
+    const t2PresetMembers =
+      presetMatch?.team2Players &&
+      t2Name.trim().toLowerCase() === presetMatch.team2Name.trim().toLowerCase()
+        ? presetMatch.team2Players
+        : null;
     const savedT2 = findSavedTeamByName(savedTeamNames, t2Name);
-    if (savedT2?.memberNames?.length) {
+    const t2Members =
+      t2PresetMembers && t2PresetMembers.length > 0
+        ? t2PresetMembers
+        : savedT2?.memberNames ?? [];
+    if (t2Members.length > 0) {
       const targetSeats: (1 | 3)[] = [1, 3];
       let slot = 0;
-      for (const member of savedT2.memberNames) {
+      for (const member of t2Members) {
         if (slot >= targetSeats.length) break;
         const pref = lookupRosterPref(member);
         if (pref) {
@@ -1585,6 +1621,18 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 </div>
               ) : (
                 <>
+                  {presetMatch?.bannerLabel && tab === 'host' && (
+                    <div className="rounded-xl bg-amber-400/15 border border-amber-400/45 px-3 py-2 flex items-center gap-2 text-xs text-amber-100">
+                      <Trophy className="w-4 h-4 text-amber-300 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                          {fr ? 'Match de Ligue Coupe Canasta' : 'Canasta Cup League Match'}
+                        </div>
+                        <div className="font-bold truncate">{presetMatch.bannerLabel}</div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Player Name + Gender + Quick Saved Profiles */}
                   <div className="space-y-2">
                     <label className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">

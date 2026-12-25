@@ -71,16 +71,27 @@ import {
 import {
   clearAllCloudMatchLogs,
   deleteCloudBotOverride,
+  deleteCloudCupLeague,
   deleteCloudHumanPlayer,
   deleteCloudMatchLog,
   deleteCloudSavedTeam,
+  loadAndMergeCloudCupLeagues,
   loadAndMergeCloudMatchLogs,
   loadAndMergeCloudRoster,
   upsertCloudBotOverride,
+  upsertCloudCupLeague,
   upsertCloudHumanPlayer,
   upsertCloudMatchLog,
   upsertCloudSavedTeam,
 } from './data/cloudSync';
+import {
+  ActiveCupMatchContext,
+  CupLeagueSeason,
+  loadCupLeagues,
+  recordPlayoffGameResult,
+  recordRegularFixtureResult,
+  saveCupLeagues,
+} from './data/cupLeague';
 import {
   buildMatchLogEntryFromGame,
   clearMatchLogsLocal,
@@ -577,6 +588,11 @@ export default function App() {
   const [roundStatsModalOpen, setRoundStatsModalOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [showStandingsModal, setShowStandingsModal] = useState(false);
+  const [standingsInitialTab, setStandingsInitialTab] = useState<
+    'standings' | 'cupLeague' | 'log'
+  >('cupLeague');
+  const [cupLeagues, setCupLeagues] = useState<CupLeagueSeason[]>(() => loadCupLeagues());
+  const [activeCupMatch, setActiveCupMatch] = useState<ActiveCupMatchContext | null>(null);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const isAppAdmin = isAdminFeedbackEmail(cloudUser?.email, cloudUser?.emailVerified);
@@ -947,6 +963,12 @@ export default function App() {
                   });
                 }
               }
+              return loadAndMergeCloudCupLeagues(googleUser.uid, loadCupLeagues()).then(
+                (mergedCupLeagues) => {
+                  setCupLeagues(mergedCupLeagues);
+                  saveCupLeagues(mergedCupLeagues);
+                }
+              );
             }
           );
         })
@@ -1148,7 +1170,107 @@ export default function App() {
         });
       }
     }
-  }, [game, customPlayers, isMultiplayer, myTeamId, oppTeamId, mpSession, mpRoom, cloudUser]);
+
+    if (activeCupMatch) {
+      const currentLeagues = cupLeagues.length > 0 ? cupLeagues : loadCupLeagues();
+      const targetLeague = currentLeagues.find((l) => l.id === activeCupMatch.leagueId);
+      if (targetLeague) {
+        const homeScore = isMultiplayer
+          ? game.teamScores.team1
+          : activeCupMatch.localUserOnHome
+            ? game.teamScores.team1
+            : game.teamScores.team2;
+        const awayScore = isMultiplayer
+          ? game.teamScores.team2
+          : activeCupMatch.localUserOnHome
+            ? game.teamScores.team2
+            : game.teamScores.team1;
+        const updatedLeague =
+          activeCupMatch.stage === 'REGULAR'
+            ? recordRegularFixtureResult(
+                targetLeague,
+                activeCupMatch.fixtureOrSeriesId,
+                homeScore,
+                awayScore,
+                { simulated: false }
+              )
+            : recordPlayoffGameResult(
+                targetLeague,
+                activeCupMatch.fixtureOrSeriesId,
+                homeScore,
+                awayScore,
+                { simulated: false }
+              );
+        const nextLeagues = [
+          updatedLeague,
+          ...currentLeagues.filter((l) => l.id !== updatedLeague.id),
+        ].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+        setCupLeagues(nextLeagues);
+        saveCupLeagues(nextLeagues);
+        if (cloudUser?.emailVerified) {
+          void upsertCloudCupLeague(cloudUser.uid, updatedLeague).catch((err) => {
+            console.error('Failed to sync cup league match result to cloud:', err);
+          });
+        }
+        setStandingsInitialTab('cupLeague');
+        showFeedback(
+          fr
+            ? 'Résultat enregistré dans le classement Coupe Canasta !'
+            : 'Canasta Cup League result saved to standings!'
+        );
+      }
+      setActiveCupMatch(null);
+    }
+  }, [
+    game,
+    customPlayers,
+    isMultiplayer,
+    myTeamId,
+    oppTeamId,
+    mpSession,
+    mpRoom,
+    cloudUser,
+    activeCupMatch,
+    cupLeagues,
+    fr,
+  ]);
+
+  const handleSaveCupLeague = useCallback(
+    (league: CupLeagueSeason) => {
+      setCupLeagues((prev) => {
+        const next = [league, ...prev.filter((item) => item.id !== league.id)].sort(
+          (a, b) => b.updatedAtMs - a.updatedAtMs
+        );
+        saveCupLeagues(next);
+        return next;
+      });
+      if (cloudUser?.emailVerified) {
+        void upsertCloudCupLeague(cloudUser.uid, league).catch((err) => {
+          console.error('Failed to sync cup league to cloud:', err);
+        });
+      }
+    },
+    [cloudUser]
+  );
+
+  const handleDeleteCupLeague = useCallback(
+    (leagueId: string) => {
+      setCupLeagues((prev) => {
+        const next = prev.filter((item) => item.id !== leagueId);
+        saveCupLeagues(next);
+        return next;
+      });
+      if (activeCupMatch?.leagueId === leagueId) {
+        setActiveCupMatch(null);
+      }
+      if (cloudUser?.emailVerified) {
+        void deleteCloudCupLeague(cloudUser.uid, leagueId).catch((err) => {
+          console.error('Failed to delete cloud cup league:', err);
+        });
+      }
+    },
+    [cloudUser, activeCupMatch]
+  );
 
   const handleClearHumanCareerStats = useCallback(() => {
     const empty: MatchStats = { gamesPlayed: 0, gamesWon: 0, bestScore: 0 };
@@ -2159,6 +2281,7 @@ export default function App() {
       return;
     }
 
+    setActiveCupMatch(null);
     soundFx.playMeld();
     setSelectedIds([]);
     clearJustDrawn();
@@ -2202,6 +2325,90 @@ export default function App() {
       resolvedTeamNames
     );
     setGame(fresh);
+  };
+
+  const handlePlaySoloCupMatch = (ctx: ActiveCupMatchContext) => {
+    const myPlayers = ctx.localUserOnHome ? ctx.homePlayers : ctx.awayPlayers;
+    const oppPlayers = ctx.localUserOnHome ? ctx.awayPlayers : ctx.homePlayers;
+    const currentHumanNorm = humanSetup.name.trim().toLowerCase();
+    const matchIdx = myPlayers.findIndex((p) => p.trim().toLowerCase() === currentHumanNorm);
+    const seat0Name = matchIdx === 1 ? myPlayers[1] : myPlayers[0];
+    const partnerName = matchIdx === 1 ? myPlayers[0] : myPlayers[1];
+    const finalBots: [string, string, string] = [oppPlayers[0], partnerName, oppPlayers[1]];
+
+    const rosterEntry = availableRoster.find(
+      (r) => r.name.trim().toLowerCase() === seat0Name.trim().toLowerCase()
+    );
+    const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, seat0Name);
+    const cleanSetup: HumanPlayerSetup = {
+      name: seat0Name,
+      gender:
+        seat0Name.trim().toLowerCase() === currentHumanNorm
+          ? humanSetup.gender
+          : rosterEntry?.gender ?? humanSetup.gender,
+      avatarId: savedPhoto
+        ? 'custom'
+        : seat0Name.trim().toLowerCase() === currentHumanNorm
+          ? humanSetup.avatarId
+          : rosterEntry?.defaultAvatarId ?? humanSetup.avatarId,
+      customAvatarDataUrl: savedPhoto,
+    };
+
+    const resolvedTeamNames: Record<TeamId, string> = {
+      team1: ctx.localUserOnHome ? ctx.homeTeamName : ctx.awayTeamName,
+      team2: ctx.localUserOnHome ? ctx.awayTeamName : ctx.homeTeamName,
+    };
+
+    setMpSession(null);
+    setMpRoom(null);
+    setActiveCupMatch(ctx);
+    setShowStandingsModal(false);
+    setStandingsTournamentSlug(null);
+
+    soundFx.playMeld();
+    setSelectedIds([]);
+    clearJustDrawn();
+    setTableViewOpen(false);
+    setBotPaused(false);
+    setRuleAlert(null);
+    setHumanGoOutApproved(null);
+    setActiveHint(null);
+    setWildPairings({});
+    setImpureBuilderOpen(false);
+    setQuitConfirmOpen(false);
+    setPartnerAskModal(null);
+    setTurnMeldHistory([]);
+    setMeldTab('both');
+    setRoundStatsModalOpen(false);
+    setStatusStripCollapsed(false);
+    setFootPopup(null);
+    setActionLogOpen(false);
+    setSeenActionIds([]);
+    setPendingMeldChoiceRanks(null);
+
+    const fresh = createInitialRoundState(
+      1,
+      { team1: 0, team2: 0 },
+      [],
+      0,
+      finalBots,
+      cleanSetup,
+      savedPlayerPhotos,
+      customPlayers,
+      resolvedTeamNames
+    );
+    setGame(fresh);
+  };
+
+  const handlePlayMultiplayerCupMatch = (ctx: ActiveCupMatchContext) => {
+    setActiveCupMatch(ctx);
+    setShowStandingsModal(false);
+    setStandingsTournamentSlug(null);
+    setMpSession(null);
+    setMpRoom(null);
+    setGame(null);
+    setMpInitialJoinCode(null);
+    setMpLobbyOpen(true);
   };
 
   const resumeSavedMatch = () => {
@@ -2340,6 +2547,7 @@ export default function App() {
     setFootPopup(null);
     setActionLogOpen(false);
     setPendingMeldChoiceRanks(null);
+    setActiveCupMatch(null);
     setGame(null);
   };
 
@@ -5057,9 +5265,17 @@ export default function App() {
           open={showStandingsModal}
           lang={lang}
           currentHumanName={humanSetup.name}
+          initialTab={standingsInitialTab}
           initialTournamentSlug={standingsTournamentSlug}
           feltThemeId={feltTheme}
           isCloudSignedIn={Boolean(cloudUser?.emailVerified)}
+          cupLeagues={cupLeagues}
+          savedTeamNames={savedTeamNames}
+          availableRoster={availableRoster}
+          onSaveCupLeague={handleSaveCupLeague}
+          onDeleteCupLeague={handleDeleteCupLeague}
+          onPlaySoloCupMatch={handlePlaySoloCupMatch}
+          onPlayMultiplayerCupMatch={handlePlayMultiplayerCupMatch}
           onDeleteCloudMatchLog={handleDeleteCloudMatchLog}
           onClearHumanCareerStats={handleClearHumanCareerStats}
           onClose={() => {
@@ -5100,6 +5316,18 @@ export default function App() {
           defaultTeam1Name={teamNamesSetup.team1}
           defaultTeam2Name={teamNamesSetup.team2}
           initialJoinCode={mpInitialJoinCode ?? undefined}
+          presetMatch={
+            activeCupMatch
+              ? {
+                  team1Name: activeCupMatch.homeTeamName,
+                  team2Name: activeCupMatch.awayTeamName,
+                  tournamentName: activeCupMatch.leagueName,
+                  team1Players: activeCupMatch.homePlayers,
+                  team2Players: activeCupMatch.awayPlayers,
+                  bannerLabel: `${activeCupMatch.label} · ${activeCupMatch.homeTeamName} vs ${activeCupMatch.awayTeamName}`,
+                }
+              : null
+          }
           activeSession={mpSession}
           activeRoom={mpRoom}
           onSessionChange={(session, room) => {
@@ -5116,6 +5344,7 @@ export default function App() {
             }
           }}
           onOpenTournamentStandings={(slug) => {
+            setStandingsInitialTab('standings');
             setStandingsTournamentSlug(slug);
             setMpLobbyOpen(false);
             setShowStandingsModal(true);
@@ -5123,6 +5352,9 @@ export default function App() {
           onClose={() => {
             setMpLobbyOpen(false);
             setMpInitialJoinCode(null);
+            if (!mpSession) {
+              setActiveCupMatch(null);
+            }
           }}
         />
         <ThemePickerModal
@@ -5315,9 +5547,22 @@ export default function App() {
                     {mpSession.roomCode}
                   </span>
                 )}
+                {activeCupMatch && (
+                  <span
+                    title={`${activeCupMatch.leagueName} · ${activeCupMatch.label}`}
+                    className="px-1.5 py-0.5 rounded bg-amber-400/20 border border-amber-400/50 text-amber-200 text-[10px] font-black tracking-wider flex items-center gap-1"
+                  >
+                    <Trophy className="w-2.5 h-2.5 text-amber-300" />
+                    <span>{fr ? 'COUPE' : 'CUP'}</span>
+                  </span>
+                )}
               </div>
               <div className="text-[10px] text-slate-400 hidden md:block">
-                {mpRoom?.tournamentName ? mpRoom.tournamentName : t.targetLabel}
+                {activeCupMatch
+                  ? `${activeCupMatch.leagueName} · ${activeCupMatch.label}`
+                  : mpRoom?.tournamentName
+                    ? mpRoom.tournamentName
+                    : t.targetLabel}
               </div>
             </div>
           </div>
@@ -6915,9 +7160,17 @@ export default function App() {
         open={showStandingsModal}
         lang={lang}
         currentHumanName={humanSetup.name}
+        initialTab={standingsInitialTab}
         initialTournamentSlug={standingsTournamentSlug ?? (mpRoom?.tournamentId || null)}
         feltThemeId={feltTheme}
         isCloudSignedIn={Boolean(cloudUser?.emailVerified)}
+        cupLeagues={cupLeagues}
+        savedTeamNames={savedTeamNames}
+        availableRoster={availableRoster}
+        onSaveCupLeague={handleSaveCupLeague}
+        onDeleteCupLeague={handleDeleteCupLeague}
+        onPlaySoloCupMatch={handlePlaySoloCupMatch}
+        onPlayMultiplayerCupMatch={handlePlayMultiplayerCupMatch}
         onDeleteCloudMatchLog={handleDeleteCloudMatchLog}
         onClearHumanCareerStats={handleClearHumanCareerStats}
         onClose={() => {

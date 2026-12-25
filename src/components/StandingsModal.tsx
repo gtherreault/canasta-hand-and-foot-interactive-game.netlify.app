@@ -53,6 +53,14 @@ import {
 } from '../data/matchLog';
 import { TableFeltThemeId } from '../data/tableThemes';
 import { shareOrDownloadScorecard } from '../utils/scorecardImage';
+import { PlayerRosterEntry } from '../data/players';
+import { SavedTeamName } from '../data/savedTeams';
+import {
+  ActiveCupMatchContext,
+  CupLeagueSeason,
+  buildCupLeagueReportHtml,
+} from '../data/cupLeague';
+import { CanastaCupLeaguePanel } from './CanastaCupLeaguePanel';
 
 export function recordCompletedMatch(
   game: GameState,
@@ -69,9 +77,17 @@ export interface StandingsModalProps {
   open: boolean;
   lang: Language;
   currentHumanName?: string;
+  initialTab?: 'standings' | 'cupLeague' | 'log';
   initialTournamentSlug?: string | null;
   feltThemeId?: TableFeltThemeId;
   isCloudSignedIn?: boolean;
+  cupLeagues?: readonly CupLeagueSeason[];
+  savedTeamNames?: readonly SavedTeamName[];
+  availableRoster?: readonly PlayerRosterEntry[];
+  onSaveCupLeague?: (league: CupLeagueSeason) => void;
+  onDeleteCupLeague?: (leagueId: string) => void;
+  onPlaySoloCupMatch?: (ctx: ActiveCupMatchContext) => void;
+  onPlayMultiplayerCupMatch?: (ctx: ActiveCupMatchContext) => void;
   onDeleteCloudMatchLog?: (matchId: string) => void;
   onClearHumanCareerStats?: () => void;
   onClose: () => void;
@@ -81,14 +97,25 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
   open,
   lang,
   currentHumanName,
+  initialTab,
   initialTournamentSlug,
   feltThemeId = 'emerald',
   isCloudSignedIn = false,
+  cupLeagues = [],
+  savedTeamNames = [],
+  availableRoster = [],
+  onSaveCupLeague,
+  onDeleteCupLeague,
+  onPlaySoloCupMatch,
+  onPlayMultiplayerCupMatch,
   onDeleteCloudMatchLog,
   onClearHumanCareerStats,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<'standings' | 'log'>('standings');
+  const [activeTab, setActiveTab] = useState<'standings' | 'cupLeague' | 'log'>(
+    initialTab ?? 'standings'
+  );
+  const [selectedCupLeagueId, setSelectedCupLeagueId] = useState<string | null>(null);
   const [selectedLeague, setSelectedLeague] = useState<HumanLeagueId | null>(null);
   const [storeState, setStoreState] = useState<HumanStandingsStore>(() =>
     loadHumanStandingsStore()
@@ -180,9 +207,12 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
         void handleLoadTournament(initialTournamentSlug);
       } else {
         setActiveTournament(null);
+        if (initialTab) {
+          setActiveTab(initialTab);
+        }
       }
     }
-  }, [open, currentHumanName, initialTournamentSlug, handleLoadTournament]);
+  }, [open, currentHumanName, initialTab, initialTournamentSlug, handleLoadTournament]);
 
   const handleSortedChange = useCallback(
     (teams: TeamStatRecord[], players: PlayerStatRecord[]) => {
@@ -384,6 +414,14 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
   };
 
   const handlePrint = () => {
+    if (activeTab === 'cupLeague') {
+      const target =
+        cupLeagues.find((l) => l.id === selectedCupLeagueId) ?? cupLeagues[0] ?? null;
+      if (target) {
+        openAndPrintReportHtml(buildCupLeagueReportHtml(target, lang));
+        return;
+      }
+    }
     if (activeTab === 'log') {
       const filterLabel =
         logModeFilter === 'all'
@@ -528,21 +566,36 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
           </div>
         )}
 
-        {/* Primary View Tabs: Standings vs Match Log */}
+        {/* Primary View Tabs: Canasta Cup League | Standings | Match Log */}
         {selectedLeague === null && activeTournament === null && (
           <div className="px-4 py-2 border-b border-white/10 bg-slate-950/60 flex items-center justify-between gap-2 flex-wrap">
-            <div className="inline-flex rounded-xl bg-slate-900 border border-white/10 p-0.5">
+            <div className="inline-flex rounded-xl bg-slate-900 border border-white/10 p-0.5 flex-wrap">
               <button
                 type="button"
-                onClick={() => setActiveTab('standings')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  activeTab === 'standings'
+                onClick={() => setActiveTab('cupLeague')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                  activeTab === 'cupLeague'
                     ? 'bg-amber-400 text-slate-950 shadow-sm'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
                 <Trophy className="w-3.5 h-3.5" />
-                <span>{fr ? 'Classements' : 'Standings'}</span>
+                <span>
+                  {fr ? 'Ligue Coupe Canasta' : 'Canasta Cup League'}
+                  {cupLeagues.length > 0 ? ` (${cupLeagues.length})` : ''}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('standings')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                  activeTab === 'standings'
+                    ? 'bg-amber-400 text-slate-950 shadow-sm'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>{fr ? 'Stats Carrière' : 'Career Stats'}</span>
               </button>
               <button
                 type="button"
@@ -550,7 +603,7 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
                   setMatchLogs(loadMatchLogs());
                   setActiveTab('log');
                 }}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                   activeTab === 'log'
                     ? 'bg-amber-400 text-slate-950 shadow-sm'
                     : 'text-slate-300 hover:text-white'
@@ -558,7 +611,7 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
               >
                 <ClipboardList className="w-3.5 h-3.5" />
                 <span>
-                  {fr ? 'Journal des Parties' : 'Match Log'} ({matchLogs.length})
+                  {fr ? 'Journal' : 'Match Log'} ({matchLogs.length})
                 </span>
               </button>
             </div>
@@ -578,7 +631,22 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
         )}
 
         {/* Body */}
-        {activeTab === 'log' && selectedLeague === null && activeTournament === null ? (
+        {activeTab === 'cupLeague' && selectedLeague === null && activeTournament === null ? (
+          <CanastaCupLeaguePanel
+            lang={lang}
+            leagues={cupLeagues}
+            selectedLeagueId={selectedCupLeagueId}
+            onSelectLeagueId={setSelectedCupLeagueId}
+            savedTeamNames={savedTeamNames}
+            availableRoster={availableRoster}
+            currentHumanName={currentHumanName}
+            onSaveLeague={(lg) => onSaveCupLeague?.(lg)}
+            onDeleteLeague={(id) => onDeleteCupLeague?.(id)}
+            onPlaySoloCupMatch={(ctx) => onPlaySoloCupMatch?.(ctx)}
+            onPlayMultiplayerCupMatch={(ctx) => onPlayMultiplayerCupMatch?.(ctx)}
+            onNotify={flashNotice}
+          />
+        ) : activeTab === 'log' && selectedLeague === null && activeTournament === null ? (
           <div className="p-4 overflow-y-auto flex-1 space-y-3.5">
             {/* Mode Filter Bar */}
             <div className="flex items-center justify-between gap-2 flex-wrap">

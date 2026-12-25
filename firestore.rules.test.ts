@@ -21,6 +21,7 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
     '/users/{userId}/savedTeams/{teamId}',
     '/users/{userId}/botOverrides/{botId}',
     '/users/{userId}/matchLogs/{matchId}',
+    '/users/{userId}/cupLeagues/{leagueId}',
     '/rooms/{roomCode}',
     '/tournaments/{tournamentId}',
     '/feedback/{feedbackId}',
@@ -31,6 +32,7 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
   assert.match(rulesSource, /function isValidSavedTeamName/);
   assert.match(rulesSource, /function isValidBotNameOverride/);
   assert.match(rulesSource, /function isValidMatchLog/);
+  assert.match(rulesSource, /function isValidCupLeagueSeason/);
   assert.match(rulesSource, /function isValidRoom/);
   assert.match(rulesSource, /function isValidTournament/);
   assert.match(rulesSource, /function isValidFeedback/);
@@ -38,7 +40,7 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
 
   // Every user subcollection allow list enforces resource.data.ownerId == request.auth.uid
   const listMatches = rulesSource.match(/allow list: if isVerifiedOwner\(userId\)[\s\S]*?resource\.data\.ownerId == request\.auth\.uid/g);
-  assert.equal(listMatches?.length, 4);
+  assert.equal(listMatches?.length, 5);
 
   // /users and /tournaments forbid collection scraping via list
   const denyListMatches = rulesSource.match(/allow list: if false;/g);
@@ -87,6 +89,12 @@ test('firestore.rules enforces Dirty Dozen schema bounds synchronized with fireb
   assert.match(rulesSource, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rulesSource, /incoming\(\)\.updatedAt == request\.time/);
   assert.match(rulesSource, /incoming\(\)\.createdAt == existing\(\)\.createdAt/);
+  const clProps = blueprint.entities.CupLeagueSeason.properties;
+  assert.match(rulesSource, new RegExp(`data\\.name\\.size\\(\\)\\s*<=\\s*${clProps.name.maxLength}`));
+  assert.match(rulesSource, /match \/cupLeagues\/\{leagueId\}[\s\S]*?existing\(\)\.status != 'COMPLETED'/);
+  assert.match(rulesSource, /data\.teams\.size\(\)\s*>=\s*2[\s\S]*?data\.teams\.size\(\)\s*<=\s*8/);
+  assert.match(rulesSource, /data\.regularFixtures\.size\(\)\s*<=\s*120/);
+  assert.match(rulesSource, /data\.playoffSeries\.size\(\)\s*<=\s*8/);
   assert.match(rulesSource, /data\.memberNames\.size\(\)\s*<=\s*2/);
   assert.match(rulesSource, /affectedKeys\(\)\.hasOnly\(/);
 });

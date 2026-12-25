@@ -349,6 +349,105 @@
         "updatedAt"
       ]
     },
+    "CupLeagueSeason": {
+      "title": "CupLeagueSeason",
+      "description": "A user-managed Canasta Cup hockey-style league season with Human and Bot teams, balanced regular-season schedule, standings, and playoff bracket.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "leagueId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique Canasta Cup league ID matching the document ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36,
+          "description": "Season or league display name."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["REGULAR_SEASON", "PLAYOFFS", "COMPLETED"],
+          "description": "Current phase of the Canasta Cup season."
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp when the league was created."
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp of the latest league update."
+        },
+        "matchesPerTeam": {
+          "type": "integer",
+          "description": "Number of regular-season matches scheduled per team (1-20)."
+        },
+        "playoffTeamCount": {
+          "type": "integer",
+          "enum": [2, 4],
+          "description": "Number of top teams qualifying for Canasta Cup Playoffs (2 or 4)."
+        },
+        "playoffBestOf": {
+          "type": "integer",
+          "enum": [1, 3, 5],
+          "description": "Playoff series format (best-of-1, best-of-3, or best-of-5)."
+        },
+        "teams": {
+          "type": "array",
+          "description": "Bounded list (2-8) of Human and Bot teams with their assigned 2-player rosters."
+        },
+        "regularFixtures": {
+          "type": "array",
+          "description": "Bounded list (<=120) of regular-season scheduled and completed matches."
+        },
+        "playoffSeries": {
+          "type": "array",
+          "description": "Bounded list (<=8) of Canasta Cup playoff series and game scores."
+        },
+        "championTeamId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Team ID of the crowned Canasta Cup Champion, or null while in progress."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "leagueId",
+        "name",
+        "status",
+        "createdAtMs",
+        "updatedAtMs",
+        "matchesPerTeam",
+        "playoffTeamCount",
+        "playoffBestOf",
+        "teams",
+        "regularFixtures",
+        "playoffSeries",
+        "championTeamId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "MultiplayerRoom": {
       "title": "MultiplayerRoom",
       "description": "Live room-code Canasta Hand & Foot multiplayer table supporting 2-4 human players (with optional AI bot fill seats).",
@@ -611,6 +710,10 @@
     "/users/{userId}/matchLogs/{matchId}": {
       "schema": { "$ref": "#/entities/MatchLog" },
       "description": "Persistent completed match logs (Solo, Multiplayer, and Tournament) owned by the user."
+    },
+    "/users/{userId}/cupLeagues/{leagueId}": {
+      "schema": { "$ref": "#/entities/CupLeagueSeason" },
+      "description": "Persistent Canasta Cup hockey-style league seasons with regular season schedules and playoff brackets owned by the user."
     },
     "/rooms/{roomCode}": {
       "schema": { "$ref": "#/entities/MultiplayerRoom" },

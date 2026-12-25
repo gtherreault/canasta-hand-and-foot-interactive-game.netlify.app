@@ -324,6 +324,92 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCupLeagueSeason(data, userId, leagueId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'leagueId',
+          'name',
+          'status',
+          'createdAtMs',
+          'updatedAtMs',
+          'matchesPerTeam',
+          'playoffTeamCount',
+          'playoffBestOf',
+          'teams',
+          'regularFixtures',
+          'playoffSeries',
+          'championTeamId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'leagueId',
+          'name',
+          'status',
+          'createdAtMs',
+          'updatedAtMs',
+          'matchesPerTeam',
+          'playoffTeamCount',
+          'playoffBestOf',
+          'teams',
+          'regularFixtures',
+          'playoffSeries',
+          'championTeamId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.leagueId is string
+        && isValidId(data.leagueId)
+        && data.leagueId == leagueId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 36
+        && data.status is string
+        && (
+          data.status == 'REGULAR_SEASON'
+          || data.status == 'PLAYOFFS'
+          || data.status == 'COMPLETED'
+        )
+        && data.createdAtMs is int
+        && data.createdAtMs > 0
+        && data.updatedAtMs is int
+        && data.updatedAtMs > 0
+        && data.matchesPerTeam is int
+        && data.matchesPerTeam >= 1
+        && data.matchesPerTeam <= 20
+        && data.playoffTeamCount is int
+        && (data.playoffTeamCount == 2 || data.playoffTeamCount == 4)
+        && data.playoffBestOf is int
+        && (data.playoffBestOf == 1 || data.playoffBestOf == 3 || data.playoffBestOf == 5)
+        && data.teams is list
+        && data.teams.size() >= 2
+        && data.teams.size() <= 8
+        && data.teams[0] is map
+        && data.teams[1] is map
+        && data.regularFixtures is list
+        && data.regularFixtures.size() <= 120
+        && (data.regularFixtures.size() == 0 || data.regularFixtures[0] is map)
+        && data.playoffSeries is list
+        && data.playoffSeries.size() <= 8
+        && (data.playoffSeries.size() == 0 || data.playoffSeries[0] is map)
+        && (
+          data.championTeamId == null
+          || (
+            data.championTeamId is string
+            && data.championTeamId.size() >= 1
+            && data.championTeamId.size() <= 128
+            && isValidId(data.championTeamId)
+          )
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidRoomReaction(rx) {
       return rx is map
         && rx.keys().hasAll([
@@ -696,6 +782,49 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(matchId)
+          && hasParentUserDoc(userId);
+      }
+
+      // Canasta Cup Hockey-Style League & Playoff Seasons subcollection
+      match /cupLeagues/{leagueId} {
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(leagueId)
+          && hasParentUserDoc(userId);
+        allow list: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerId == request.auth.uid
+          && hasParentUserDoc(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(leagueId)
+          && isValidCupLeagueSeason(incoming(), userId, leagueId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentUserDoc(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(leagueId)
+          && isValidCupLeagueSeason(incoming(), userId, leagueId)
+          && existing().status != 'COMPLETED'
+          && incoming().ownerId == existing().ownerId
+          && incoming().leagueId == existing().leagueId
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'status',
+            'updatedAtMs',
+            'regularFixtures',
+            'playoffSeries',
+            'championTeamId',
+            'updatedAt'
+          ])
+          && hasParentUserDoc(userId);
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(leagueId)
           && hasParentUserDoc(userId);
       }
     }

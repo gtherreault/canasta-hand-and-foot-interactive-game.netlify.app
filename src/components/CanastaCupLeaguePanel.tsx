@@ -1,0 +1,1682 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Bot,
+  Calendar,
+  Check,
+  ChevronRight,
+  FastForward,
+  Play,
+  Plus,
+  Printer,
+  Trash2,
+  Trophy,
+  Users,
+  Wifi,
+} from 'lucide-react';
+import { Language } from '../types/canasta';
+import { PlayerRosterEntry } from '../data/players';
+import { SavedTeamName } from '../data/savedTeams';
+import {
+  ActiveCupMatchContext,
+  CupLeagueSeason,
+  CupLeagueTeam,
+  CupPlayoffSeries,
+  CupPlayoffSeriesBestOf,
+  CupRegularFixture,
+  buildCupLeagueReportHtml,
+  buildDefaultCupTeams,
+  computeHockeyStandings,
+  createCupLeagueSeason,
+  isRegularSeasonComplete,
+  recordPlayoffGameResult,
+  recordRegularFixtureResult,
+  simulateBotRegularFixtures,
+  simulateRimouskiCupMatch,
+  startPlayoffsForLeague,
+  validateCupLeagueTeams,
+} from '../data/cupLeague';
+import { openAndPrintReportHtml } from '../data/reportHtml';
+
+export interface CanastaCupLeaguePanelProps {
+  lang: Language;
+  leagues: readonly CupLeagueSeason[];
+  selectedLeagueId: string | null;
+  onSelectLeagueId: (id: string | null) => void;
+  savedTeamNames: readonly SavedTeamName[];
+  availableRoster: readonly PlayerRosterEntry[];
+  currentHumanName?: string;
+  onSaveLeague: (league: CupLeagueSeason) => void;
+  onDeleteLeague: (leagueId: string) => void;
+  onPlaySoloCupMatch: (ctx: ActiveCupMatchContext) => void;
+  onPlayMultiplayerCupMatch: (ctx: ActiveCupMatchContext) => void;
+  onNotify?: (msg: string) => void;
+}
+
+export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
+  lang,
+  leagues,
+  selectedLeagueId,
+  onSelectLeagueId,
+  savedTeamNames,
+  availableRoster,
+  currentHumanName,
+  onSaveLeague,
+  onDeleteLeague,
+  onPlaySoloCupMatch,
+  onPlayMultiplayerCupMatch,
+  onNotify,
+}) => {
+  const fr = lang === 'fr';
+  const [creating, setCreating] = useState<boolean>(leagues.length === 0);
+  const [subView, setSubView] = useState<'standings' | 'schedule' | 'playoffs'>('standings');
+  const [scheduleFilter, setScheduleFilter] = useState<'all' | 'upcoming' | 'completed'>('all');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Manual score entry state (keyed by fixtureId or seriesId)
+  const [manualScoreKey, setManualScoreKey] = useState<string | null>(null);
+  const [manualHomeScore, setManualHomeScore] = useState<string>('');
+  const [manualAwayScore, setManualAwayScore] = useState<string>('');
+
+  // League Creation Form state
+  const [draftName, setDraftName] = useState<string>(() =>
+    fr ? `Coupe Canasta ${new Date().getFullYear()}` : `Canasta Cup ${new Date().getFullYear()}`
+  );
+  const [draftTeamCount, setDraftTeamCount] = useState<2 | 4 | 6 | 8>(4);
+  const [draftMatchesPerTeam, setDraftMatchesPerTeam] = useState<number>(6);
+  const [draftPlayoffTeams, setDraftPlayoffTeams] = useState<2 | 4>(4);
+  const [draftPlayoffBestOf, setDraftPlayoffBestOf] = useState<CupPlayoffSeriesBestOf>(3);
+  const [draftTeams, setDraftTeams] = useState<CupLeagueTeam[]>(() =>
+    buildDefaultCupTeams(4, savedTeamNames, availableRoster, currentHumanName)
+  );
+  const [draftError, setDraftError] = useState<string | null>(null);
+
+  const activeLeague = useMemo(() => {
+    if (leagues.length === 0) return null;
+    if (selectedLeagueId) {
+      const found = leagues.find((l) => l.id === selectedLeagueId);
+      if (found) return found;
+    }
+    return leagues[0];
+  }, [leagues, selectedLeagueId]);
+
+  const standings = useMemo(
+    () => (activeLeague ? computeHockeyStandings(activeLeague) : []),
+    [activeLeague]
+  );
+
+  const teamById = useMemo(() => {
+    const map = new Map<string, CupLeagueTeam>();
+    if (activeLeague) {
+      for (const t of activeLeague.teams) map.set(t.id, t);
+    }
+    return map;
+  }, [activeLeague]);
+
+  const rosterNames = useMemo(
+    () => availableRoster.map((r) => r.name.trim()).filter(Boolean),
+    [availableRoster]
+  );
+
+  const openCreator = () => {
+    const count: 2 | 4 | 6 | 8 = 4;
+    setDraftName(
+      fr ? `Coupe Canasta ${new Date().getFullYear()}` : `Canasta Cup ${new Date().getFullYear()}`
+    );
+    setDraftTeamCount(count);
+    setDraftMatchesPerTeam(6);
+    setDraftPlayoffTeams(4);
+    setDraftPlayoffBestOf(3);
+    setDraftTeams(buildDefaultCupTeams(count, savedTeamNames, availableRoster, currentHumanName));
+    setDraftError(null);
+    setCreating(true);
+  };
+
+  const handleChangeDraftTeamCount = (nextCount: 2 | 4 | 6 | 8) => {
+    setDraftTeamCount(nextCount);
+    if (nextCount < 4) setDraftPlayoffTeams(2);
+    setDraftTeams(
+      buildDefaultCupTeams(nextCount, savedTeamNames, availableRoster, currentHumanName)
+    );
+    setDraftError(null);
+  };
+
+  const handleUpdateDraftTeam = (
+    idx: number,
+    patch: Partial<Pick<CupLeagueTeam, 'name' | 'type'>>
+  ) => {
+    setDraftTeams((prev) =>
+      prev.map((team, i) => (i === idx ? { ...team, ...patch } : team))
+    );
+    setDraftError(null);
+  };
+
+  const handleAssignDraftPlayer = (teamIdx: number, slot: 0 | 1, newPlayerName: string) => {
+    const clean = newPlayerName.trim();
+    if (!clean) return;
+    setDraftTeams((prev) => {
+      const next = prev.map((t) => ({
+        ...t,
+        players: [t.players[0], t.players[1]] as [string, string],
+      }));
+      const prevPlayer = next[teamIdx].players[slot];
+      const targetNorm = clean.toLowerCase();
+
+      // If chosen player is already assigned somewhere else in this league, cleanly swap them!
+      for (let ti = 0; ti < next.length; ti++) {
+        for (const sl of [0, 1] as const) {
+          if (ti === teamIdx && sl === slot) continue;
+          if (next[ti].players[sl].trim().toLowerCase() === targetNorm) {
+            next[ti].players[sl] = prevPlayer;
+          }
+        }
+      }
+      next[teamIdx].players[slot] = clean;
+      return next;
+    });
+    setDraftError(null);
+  };
+
+  const handleApplySavedTeamToDraft = (teamIdx: number, savedTeamId: string) => {
+    const found = savedTeamNames.find((st) => st.id === savedTeamId);
+    if (!found) return;
+    setDraftTeams((prev) => {
+      const next = prev.map((t) => ({
+        ...t,
+        players: [t.players[0], t.players[1]] as [string, string],
+      }));
+      next[teamIdx].name = found.name;
+      next[teamIdx].type = found.category === 'human' ? 'human' : 'bot';
+
+      // Apply up to 2 saved members, swapping cleanly if already used on another team
+      found.memberNames.slice(0, 2).forEach((member, slotIdx) => {
+        const slot = slotIdx as 0 | 1;
+        const clean = member.trim();
+        if (!clean) return;
+        const prevPlayer = next[teamIdx].players[slot];
+        const norm = clean.toLowerCase();
+        for (let ti = 0; ti < next.length; ti++) {
+          for (const sl of [0, 1] as const) {
+            if (ti === teamIdx && sl === slot) continue;
+            if (next[ti].players[sl].trim().toLowerCase() === norm) {
+              next[ti].players[sl] = prevPlayer;
+            }
+          }
+        }
+        next[teamIdx].players[slot] = clean;
+      });
+      return next;
+    });
+    setDraftError(null);
+  };
+
+  const handleCreateLeague = () => {
+    const validation = validateCupLeagueTeams(draftName, draftTeams);
+    if (!validation.ok) {
+      if (validation.reason === 'empty_league_name') {
+        setDraftError(fr ? 'Entrez un nom de ligue ou saison.' : 'Enter a league or season name.');
+      } else if (validation.reason === 'duplicate_team_name') {
+        setDraftError(
+          fr
+            ? `Nom d’équipe en double : ${validation.conflictNames?.join(', ')}.`
+            : `Duplicate team name: ${validation.conflictNames?.join(', ')}.`
+        );
+      } else if (validation.reason === 'duplicate_player_across_teams') {
+        setDraftError(
+          fr
+            ? `Chaque joueur ne peut jouer que dans une seule équipe : ${validation.conflictNames?.join(', ')}.`
+            : `Each player can only belong to one team in the league: ${validation.conflictNames?.join(', ')}.`
+        );
+      } else {
+        setDraftError(
+          fr
+            ? 'Vérifiez que chaque équipe a un nom et 2 joueurs assignés.'
+            : 'Make sure every team has a name and 2 assigned players.'
+        );
+      }
+      return;
+    }
+
+    const created = createCupLeagueSeason({
+      name: draftName,
+      teams: draftTeams,
+      matchesPerTeam: draftMatchesPerTeam,
+      playoffTeamCount: draftTeamCount >= 4 ? draftPlayoffTeams : 2,
+      playoffBestOf: draftPlayoffBestOf,
+    });
+    onSaveLeague(created);
+    onSelectLeagueId(created.id);
+    setCreating(false);
+    setSubView('standings');
+    onNotify?.(
+      fr
+        ? `Saison « ${created.name} » lancée (${created.regularFixtures.length} matchs au calendrier) !`
+        : `Season "${created.name}" created (${created.regularFixtures.length} scheduled matches)!`
+    );
+  };
+
+  const buildMatchContext = (
+    league: CupLeagueSeason,
+    stage: 'REGULAR' | 'PLAYOFF',
+    fixtureOrSeriesId: string,
+    home: CupLeagueTeam,
+    away: CupLeagueTeam,
+    label: string
+  ): ActiveCupMatchContext => {
+    const humanNorm = currentHumanName?.trim().toLowerCase() ?? '';
+    const userOnAway =
+      home.type === 'bot' && away.type === 'human'
+        ? true
+        : Boolean(
+            humanNorm &&
+              away.players.some((p) => p.trim().toLowerCase() === humanNorm) &&
+              !home.players.some((p) => p.trim().toLowerCase() === humanNorm)
+          );
+
+    return {
+      leagueId: league.id,
+      leagueName: league.name,
+      stage,
+      fixtureOrSeriesId,
+      homeTeamId: home.id,
+      awayTeamId: away.id,
+      homeTeamName: home.name,
+      awayTeamName: away.name,
+      homeTeamType: home.type,
+      awayTeamType: away.type,
+      homePlayers: [home.players[0], home.players[1]],
+      awayPlayers: [away.players[0], away.players[1]],
+      label,
+      localUserOnHome: !userOnAway,
+    };
+  };
+
+  const handleSimSingleRegularFixture = (fixture: CupRegularFixture) => {
+    if (!activeLeague) return;
+    const home = teamById.get(fixture.homeTeamId);
+    const away = teamById.get(fixture.awayTeamId);
+    if (!home || !away) return;
+    const { homeScore, awayScore } = simulateRimouskiCupMatch(home, away, availableRoster, {
+      allowTie: true,
+    });
+    const next = recordRegularFixtureResult(activeLeague, fixture.id, homeScore, awayScore, {
+      simulated: true,
+    });
+    onSaveLeague(next);
+    onNotify?.(
+      fr
+        ? `Simulé : ${home.name} ${homeScore.toLocaleString()} – ${awayScore.toLocaleString()} ${away.name}`
+        : `Simulated: ${home.name} ${homeScore.toLocaleString()} – ${awayScore.toLocaleString()} ${away.name}`
+    );
+  };
+
+  const handleSimAllBotGames = () => {
+    if (!activeLeague) return;
+    const { league: next, simulatedCount } = simulateBotRegularFixtures(
+      activeLeague,
+      availableRoster
+    );
+    if (simulatedCount === 0) {
+      onNotify?.(
+        fr
+          ? 'Aucun match Bot vs Bot restant à simuler.'
+          : 'No remaining Bot vs Bot games to simulate.'
+      );
+      return;
+    }
+    onSaveLeague(next);
+    onNotify?.(
+      fr
+        ? `${simulatedCount} match(s) Bot vs Bot simulé(s) !`
+        : `Simulated ${simulatedCount} Bot vs Bot match(es)!`
+    );
+  };
+
+  const handleSubmitManualRegularScore = (fixture: CupRegularFixture) => {
+    if (!activeLeague) return;
+    const hs = Number(manualHomeScore);
+    const as = Number(manualAwayScore);
+    if (!Number.isFinite(hs) || !Number.isFinite(as) || manualHomeScore.trim() === '' || manualAwayScore.trim() === '') {
+      return;
+    }
+    const next = recordRegularFixtureResult(activeLeague, fixture.id, hs, as, { simulated: false });
+    onSaveLeague(next);
+    setManualScoreKey(null);
+    setManualHomeScore('');
+    setManualAwayScore('');
+    onNotify?.(fr ? 'Pointage enregistré au classement !' : 'Score recorded to league standings!');
+  };
+
+  const handleStartPlayoffs = () => {
+    if (!activeLeague) return;
+    const next = startPlayoffsForLeague(activeLeague);
+    onSaveLeague(next);
+    setSubView('playoffs');
+    onNotify?.(
+      fr
+        ? 'Séries éliminatoires de la Coupe Canasta lancées !'
+        : 'Canasta Cup Playoffs are underway!'
+    );
+  };
+
+  const handleSimPlayoffGame = (series: CupPlayoffSeries) => {
+    if (!activeLeague || !series.highSeedTeamId || !series.lowSeedTeamId) return;
+    const high = teamById.get(series.highSeedTeamId);
+    const low = teamById.get(series.lowSeedTeamId);
+    if (!high || !low) return;
+    const { homeScore, awayScore } = simulateRimouskiCupMatch(high, low, availableRoster, {
+      allowTie: false,
+    });
+    const next = recordPlayoffGameResult(activeLeague, series.id, homeScore, awayScore, {
+      simulated: true,
+    });
+    onSaveLeague(next);
+    onNotify?.(
+      fr
+        ? `Match #${series.games.length + 1} simulé : ${high.name} ${homeScore.toLocaleString()} – ${awayScore.toLocaleString()} ${low.name}`
+        : `Game ${series.games.length + 1} simulated: ${high.name} ${homeScore.toLocaleString()} – ${awayScore.toLocaleString()} ${low.name}`
+    );
+  };
+
+  const handleSubmitManualPlayoffScore = (series: CupPlayoffSeries) => {
+    if (!activeLeague) return;
+    const hs = Number(manualHomeScore);
+    const as = Number(manualAwayScore);
+    if (!Number.isFinite(hs) || !Number.isFinite(as) || manualHomeScore.trim() === '' || manualAwayScore.trim() === '') {
+      return;
+    }
+    const next = recordPlayoffGameResult(activeLeague, series.id, hs, as, { simulated: false });
+    onSaveLeague(next);
+    setManualScoreKey(null);
+    setManualHomeScore('');
+    setManualAwayScore('');
+    onNotify?.(fr ? 'Match de série enregistré !' : 'Playoff game recorded!');
+  };
+
+  // Show Creator Form
+  if (creating || !activeLeague) {
+    const totalScheduled = (draftTeamCount * draftMatchesPerTeam) / 2;
+    return (
+      <div className="p-4 overflow-y-auto flex-1 space-y-4">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+              <Trophy className="w-4 h-4 text-amber-300" />
+              <span>{fr ? 'Nouvelle Ligue Coupe Canasta' : 'New Canasta Cup League'}</span>
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              {fr
+                ? 'Créez un classement de style hockey avec saison régulière et séries éliminatoires.'
+                : 'Build a hockey-style standings league with regular season schedule and Canasta Cup playoffs.'}
+            </p>
+          </div>
+          {leagues.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCreating(false)}
+              className="min-h-[36px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-200 cursor-pointer"
+            >
+              {fr ? 'Retour aux Ligues' : 'Back to Leagues'}
+            </button>
+          )}
+        </div>
+
+        {draftError && (
+          <div className="rounded-xl bg-rose-500/15 border border-rose-400/45 px-3.5 py-2.5 text-xs font-bold text-rose-200">
+            {draftError}
+          </div>
+        )}
+
+        {/* Season Settings */}
+        <div className="rounded-xl bg-slate-950/75 border border-white/10 p-4 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-300">
+                {fr ? 'Nom de la Ligue / Saison' : 'League / Season Name'}
+              </label>
+              <input
+                type="text"
+                maxLength={36}
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                placeholder={fr ? 'ex. Coupe Canasta 2026' : 'e.g. Canasta Cup 2026'}
+                className="w-full min-h-[40px] px-3 rounded-lg bg-slate-900 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-300">
+                {fr ? 'Nombre d’Équipes' : 'Number of Teams'}
+              </label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {([2, 4, 6, 8] as const).map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    onClick={() => handleChangeDraftTeamCount(cnt)}
+                    className={`min-h-[40px] rounded-lg text-xs font-extrabold border cursor-pointer transition-colors ${
+                      draftTeamCount === cnt
+                        ? 'bg-amber-400 border-amber-300 text-slate-950'
+                        : 'bg-slate-900 border-white/15 text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    {cnt} {fr ? 'Éq.' : 'Teams'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-1 border-t border-white/10">
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-300">
+                {fr ? 'Matchs par Équipe (Saison)' : 'Regular Season Matches / Team'}
+              </label>
+              <div className="flex items-center gap-1.5">
+                {[3, 6, 9, 12].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setDraftMatchesPerTeam(m)}
+                    className={`min-h-[36px] px-2.5 rounded-lg text-xs font-extrabold border cursor-pointer ${
+                      draftMatchesPerTeam === m
+                        ? 'bg-emerald-400 border-emerald-300 text-slate-950'
+                        : 'bg-slate-900 border-white/15 text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={draftMatchesPerTeam}
+                  onChange={(e) =>
+                    setDraftMatchesPerTeam(
+                      Math.max(1, Math.min(20, Number(e.target.value) || 1))
+                    )
+                  }
+                  aria-label={fr ? 'Nombre personnalisé de matchs' : 'Custom matches per team'}
+                  className="w-16 min-h-[36px] px-2 rounded-lg bg-slate-900 border border-white/15 text-xs font-mono-num font-bold text-white text-center"
+                />
+              </div>
+              <div className="text-[11px] text-slate-400 font-mono-num">
+                {fr
+                  ? `${totalScheduled} matchs au total en saison régulière`
+                  : `${totalScheduled} total regular-season matches`}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-300">
+                {fr ? 'Équipes en Séries' : 'Playoff Qualifiers'}
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDraftPlayoffTeams(2)}
+                  className={`min-h-[36px] px-2 rounded-lg text-xs font-extrabold border cursor-pointer ${
+                    draftPlayoffTeams === 2 || draftTeamCount < 4
+                      ? 'bg-amber-400 border-amber-300 text-slate-950'
+                      : 'bg-slate-900 border-white/15 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {fr ? 'Top 2 (Finale)' : 'Top 2 (Final)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={draftTeamCount < 4}
+                  onClick={() => setDraftPlayoffTeams(4)}
+                  className={`min-h-[36px] px-2 rounded-lg text-xs font-extrabold border cursor-pointer disabled:opacity-40 ${
+                    draftPlayoffTeams === 4 && draftTeamCount >= 4
+                      ? 'bg-amber-400 border-amber-300 text-slate-950'
+                      : 'bg-slate-900 border-white/15 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {fr ? 'Top 4 (Demi + Fin.)' : 'Top 4 (Semis)'}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-300">
+                {fr ? 'Format des Séries' : 'Playoff Series Length'}
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {([1, 3, 5] as const).map((bo) => (
+                  <button
+                    key={bo}
+                    type="button"
+                    onClick={() => setDraftPlayoffBestOf(bo)}
+                    className={`min-h-[36px] px-2 rounded-lg text-xs font-extrabold border cursor-pointer ${
+                      draftPlayoffBestOf === bo
+                        ? 'bg-amber-400 border-amber-300 text-slate-950'
+                        : 'bg-slate-900 border-white/15 text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    {bo === 1 ? (fr ? '1 Match' : '1 Game') : fr ? `3 de ${bo}` : `Best of ${bo}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Team Roster Assignment */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h4 className="text-xs font-extrabold text-amber-300">
+              {fr
+                ? `Équipes & Joueurs Assignés (${draftTeams.length} équipes · aucun doublon entre équipes)`
+                : `Teams & Assigned Players (${draftTeams.length} teams · no player on two teams)`}
+            </h4>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {draftTeams.map((team, idx) => (
+              <div
+                key={team.id}
+                className="rounded-xl bg-slate-950/75 border border-white/10 p-3 space-y-2.5"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-mono-num font-extrabold text-slate-400 w-5 shrink-0">
+                    #{idx + 1}
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={24}
+                    value={team.name}
+                    onChange={(e) => handleUpdateDraftTeam(idx, { name: e.target.value })}
+                    className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg bg-slate-900 border border-white/15 text-xs font-extrabold text-white focus:outline-none focus:border-amber-400"
+                  />
+                  <div className="inline-flex rounded-lg bg-slate-900 border border-white/15 p-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateDraftTeam(idx, { type: 'human' })}
+                      className={`min-h-[30px] px-2 rounded-md text-[11px] font-extrabold cursor-pointer ${
+                        team.type === 'human'
+                          ? 'bg-orange-400 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {fr ? 'Humain' : 'Human'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateDraftTeam(idx, { type: 'bot' })}
+                      className={`min-h-[30px] px-2 rounded-md text-[11px] font-extrabold cursor-pointer ${
+                        team.type === 'bot'
+                          ? 'bg-purple-400 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Bot
+                    </button>
+                  </div>
+                </div>
+
+                {savedTeamNames.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-400 shrink-0">
+                      {fr ? 'Équipe sauvée :' : 'Saved team:'}
+                    </span>
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        if (e.target.value) handleApplySavedTeamToDraft(idx, e.target.value);
+                      }}
+                      className="flex-1 min-w-0 min-h-[30px] px-2 rounded-lg bg-slate-900 border border-white/10 text-[11px] font-semibold text-slate-200 cursor-pointer"
+                    >
+                      <option value="">
+                        {fr ? '— Charger une équipe sauvegardée —' : '— Load a saved team —'}
+                      </option>
+                      {savedTeamNames.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.name}
+                          {st.memberNames.length > 0 ? ` (${st.memberNames.join(' & ')})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  {([0, 1] as const).map((slot) => {
+                    const currentVal = team.players[slot];
+                    return (
+                      <div key={slot} className="space-y-1">
+                        <span className="text-[10px] font-semibold text-slate-400">
+                          {fr ? `Joueur ${slot + 1}` : `Player ${slot + 1}`}
+                        </span>
+                        <select
+                          value={currentVal}
+                          onChange={(e) => handleAssignDraftPlayer(idx, slot, e.target.value)}
+                          className="w-full min-h-[34px] px-2 rounded-lg bg-slate-900 border border-white/15 text-xs font-bold text-white cursor-pointer"
+                        >
+                          {!rosterNames.some(
+                            (r) => r.toLowerCase() === currentVal.trim().toLowerCase()
+                          ) && <option value={currentVal}>{currentVal}</option>}
+                          {rosterNames.map((name) => {
+                            const assignedTeam = draftTeams.find(
+                              (other, oi) =>
+                                oi !== idx &&
+                                other.players.some(
+                                  (p) => p.trim().toLowerCase() === name.toLowerCase()
+                                )
+                            );
+                            return (
+                              <option key={name} value={name}>
+                                {name}
+                                {assignedTeam ? ` (${fr ? 'Éch.' : 'Swap'})` : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-2">
+          {leagues.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setCreating(false)}
+              className="min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-200 cursor-pointer"
+            >
+              {fr ? 'Annuler' : 'Cancel'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleCreateLeague}
+            className="min-h-[42px] px-5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-sm flex items-center gap-2 shadow cursor-pointer"
+          >
+            <Trophy className="w-4 h-4" />
+            <span>{fr ? 'Lancer la Saison Coupe Canasta' : 'Start Canasta Cup Season'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Active League Dashboard
+  const completedRegularCount = activeLeague.regularFixtures.filter(
+    (f) => f.status === 'COMPLETED'
+  ).length;
+  const totalRegularCount = activeLeague.regularFixtures.length;
+  const regularDone = isRegularSeasonComplete(activeLeague);
+  const championTeam = activeLeague.championTeamId
+    ? teamById.get(activeLeague.championTeamId)
+    : null;
+  const remainingBotVsBot = activeLeague.regularFixtures.filter((f) => {
+    if (f.status !== 'SCHEDULED') return false;
+    const h = teamById.get(f.homeTeamId);
+    const a = teamById.get(f.awayTeamId);
+    return h?.type === 'bot' && a?.type === 'bot';
+  }).length;
+
+  const filteredFixtures = activeLeague.regularFixtures.filter((f) => {
+    if (scheduleFilter === 'upcoming') return f.status === 'SCHEDULED';
+    if (scheduleFilter === 'completed') return f.status === 'COMPLETED';
+    return true;
+  });
+
+  const matchdays = Array.from(new Set(filteredFixtures.map((f) => f.matchday))).sort(
+    (a, b) => a - b
+  );
+
+  const renderSeriesCard = (series: CupPlayoffSeries) => {
+    const high = series.highSeedTeamId ? teamById.get(series.highSeedTeamId) ?? null : null;
+    const low = series.lowSeedTeamId ? teamById.get(series.lowSeedTeamId) ?? null : null;
+    const isFinal = series.round === 'FINAL';
+    const canPlayGame = Boolean(high && low && !series.winnerTeamId);
+    const nextGameNumber = series.games.length + 1;
+    const winsNeeded = Math.ceil(series.bestOf / 2);
+    const manualKey = `po_${series.id}`;
+    const isManualOpen = manualScoreKey === manualKey;
+
+    return (
+      <div
+        key={series.id}
+        className={`rounded-xl border p-3.5 space-y-3 ${
+          isFinal
+            ? 'bg-amber-950/25 border-amber-400/50'
+            : 'bg-slate-950/80 border-white/12'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className={`font-extrabold ${isFinal ? 'text-amber-300' : 'text-slate-200'}`}>
+            {series.label}
+          </span>
+          <span className="text-[11px] font-mono-num text-slate-400">
+            {series.bestOf === 1
+              ? fr
+                ? '1 match'
+                : 'Single game'
+              : fr
+                ? `Premier à ${winsNeeded}`
+                : `First to ${winsNeeded}`}
+          </span>
+        </div>
+
+        {/* Two Seed Rows */}
+        <div className="space-y-1.5">
+          {[
+            { team: high, rank: series.highSeedRank, wins: series.highSeedWins },
+            { team: low, rank: series.lowSeedRank, wins: series.lowSeedWins },
+          ].map((slot, si) => {
+            const isWinner = Boolean(slot.team && series.winnerTeamId === slot.team.id);
+            return (
+              <div
+                key={si}
+                className={`rounded-lg px-3 py-2 border flex items-center justify-between gap-2 ${
+                  isWinner
+                    ? 'bg-emerald-500/15 border-emerald-400/50'
+                    : 'bg-slate-900/80 border-white/10'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-white truncate">
+                    <span className="font-mono-num text-amber-300">
+                      {slot.rank ? `#${slot.rank}` : '—'}
+                    </span>
+                    <span className="truncate">
+                      {slot.team ? slot.team.name : fr ? 'À déterminer' : 'TBD'}
+                    </span>
+                    {isWinner && <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />}
+                  </div>
+                  {slot.team && (
+                    <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                      {slot.team.players.join(' & ')} ·{' '}
+                      {slot.team.type === 'human' ? (fr ? 'Humain' : 'Human') : 'Bot'}
+                    </div>
+                  )}
+                </div>
+                <div className="font-mono-num text-lg font-black text-white shrink-0 w-7 text-right">
+                  {slot.wins}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Individual Playoff Game Scores */}
+        {series.games.length > 0 && (
+          <div className="pt-1 border-t border-white/10 space-y-1">
+            {series.games.map((g) => (
+              <div
+                key={g.gameNumber}
+                className="flex items-center justify-between text-[11px] font-mono-num text-slate-300"
+              >
+                <span className="font-sans text-slate-400">
+                  {fr ? `Match ${g.gameNumber}` : `Game ${g.gameNumber}`}
+                  {g.simulated ? ` · ${fr ? 'Sim.' : 'Sim'}` : ''}
+                </span>
+                <span>
+                  {g.homeScore.toLocaleString()} – {g.awayScore.toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Active Series Controls */}
+        {canPlayGame && high && low && (
+          <div className="pt-1.5 border-t border-white/10 space-y-2">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(high.type === 'human' || low.type === 'human') && (
+                <>
+                  {high.type === 'human' && low.type === 'human' ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPlayMultiplayerCupMatch(
+                          buildMatchContext(
+                            activeLeague,
+                            'PLAYOFF',
+                            series.id,
+                            high,
+                            low,
+                            `${series.label} · ${fr ? 'Match' : 'Game'} ${nextGameNumber}`
+                          )
+                        )
+                      }
+                      className="min-h-[36px] px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Wifi className="w-3.5 h-3.5" />
+                      <span>
+                        {fr ? `Jouer Match ${nextGameNumber} (Amis)` : `Play Game ${nextGameNumber} (Friends)`}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPlaySoloCupMatch(
+                          buildMatchContext(
+                            activeLeague,
+                            'PLAYOFF',
+                            series.id,
+                            high,
+                            low,
+                            `${series.label} · ${fr ? 'Match' : 'Game'} ${nextGameNumber}`
+                          )
+                        )
+                      }
+                      className="min-h-[36px] px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>
+                        {fr ? `Jouer Match ${nextGameNumber}` : `Play Game ${nextGameNumber}`}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPlayMultiplayerCupMatch(
+                        buildMatchContext(
+                          activeLeague,
+                          'PLAYOFF',
+                          series.id,
+                          high,
+                          low,
+                          `${series.label} · ${fr ? 'Match' : 'Game'} ${nextGameNumber}`
+                        )
+                      )
+                    }
+                    className="min-h-[36px] px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Wifi className="w-3.5 h-3.5" />
+                    <span>{fr ? 'En ligne' : 'Online'}</span>
+                  </button>
+                </>
+              )}
+
+              {high.type === 'bot' && low.type === 'bot' && (
+                <button
+                  type="button"
+                  onClick={() => handleSimPlayoffGame(series)}
+                  className="min-h-[36px] px-3 rounded-lg bg-purple-500/25 hover:bg-purple-500/35 border border-purple-400/45 text-purple-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FastForward className="w-3.5 h-3.5" />
+                  <span>
+                    {fr ? `Simuler Match ${nextGameNumber}` : `Sim Game ${nextGameNumber}`}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setManualScoreKey(isManualOpen ? null : manualKey);
+                  setManualHomeScore('');
+                  setManualAwayScore('');
+                }}
+                className="min-h-[36px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                {fr ? 'Saisir Pointage' : 'Enter Score'}
+              </button>
+            </div>
+
+            {isManualOpen && (
+              <div className="rounded-lg bg-slate-900 border border-white/15 p-2.5 flex items-center gap-2 flex-wrap">
+                <input
+                  type="number"
+                  placeholder={high.name}
+                  value={manualHomeScore}
+                  onChange={(e) => setManualHomeScore(e.target.value)}
+                  className="w-28 min-h-[34px] px-2 rounded-lg bg-slate-950 border border-white/15 text-xs font-mono-num text-white"
+                />
+                <span className="text-xs text-slate-400">–</span>
+                <input
+                  type="number"
+                  placeholder={low.name}
+                  value={manualAwayScore}
+                  onChange={(e) => setManualAwayScore(e.target.value)}
+                  className="w-28 min-h-[34px] px-2 rounded-lg bg-slate-950 border border-white/15 text-xs font-mono-num text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSubmitManualPlayoffScore(series)}
+                  className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer"
+                >
+                  {fr ? 'Enregistrer' : 'Save'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="p-4 overflow-y-auto flex-1 space-y-4">
+      {/* League Switcher & Action Bar */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <select
+            value={activeLeague.id}
+            onChange={(e) => {
+              onSelectLeagueId(e.target.value);
+              setConfirmDeleteId(null);
+            }}
+            aria-label={fr ? 'Choisir une ligue Coupe Canasta' : 'Select Canasta Cup League'}
+            className="min-h-[38px] max-w-[260px] px-3 rounded-xl bg-slate-950 border border-amber-400/40 text-sm font-extrabold text-amber-200 cursor-pointer"
+          >
+            {leagues.map((lg) => (
+              <option key={lg.id} value={lg.id} className="bg-slate-950 text-white">
+                {lg.name}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={openCreator}
+            className="min-h-[38px] px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/45 text-emerald-200 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{fr ? 'Nouvelle Ligue' : 'New League'}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => openAndPrintReportHtml(buildCupLeagueReportHtml(activeLeague, lang))}
+            className="min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5 text-amber-300" />
+            <span>{fr ? 'Imprimer' : 'Print'}</span>
+          </button>
+          {confirmDeleteId === activeLeague.id ? (
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteLeague(activeLeague.id);
+                setConfirmDeleteId(null);
+              }}
+              className="min-h-[36px] px-3 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+            >
+              {fr ? 'Confirmer Suppression' : 'Confirm Delete'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteId(activeLeague.id)}
+              className="min-h-[36px] px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
+              aria-label={fr ? 'Supprimer cette ligue' : 'Delete this league'}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{fr ? 'Supprimer' : 'Delete'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Season Summary Strip (unboxed clean metadata) */}
+      <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-slate-300 border-b border-white/10 pb-3">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="font-extrabold text-white">
+            {activeLeague.status === 'COMPLETED'
+              ? fr
+                ? 'Saison Terminée'
+                : 'Season Complete'
+              : activeLeague.status === 'PLAYOFFS'
+                ? fr
+                  ? 'Séries Éliminatoires — Coupe Canasta'
+                  : 'Canasta Cup Playoffs'
+                : fr
+                  ? 'Saison Régulière'
+                  : 'Regular Season'}
+          </span>
+          <span aria-hidden="true" className="text-slate-600">
+            ·
+          </span>
+          <span className="font-mono-num">
+            {activeLeague.teams.length} {fr ? 'équipes' : 'teams'}
+          </span>
+          <span aria-hidden="true" className="text-slate-600">
+            ·
+          </span>
+          <span className="font-mono-num">
+            {completedRegularCount}/{totalRegularCount} {fr ? 'matchs joués' : 'games played'}
+          </span>
+          <span aria-hidden="true" className="text-slate-600">
+            ·
+          </span>
+          <span>
+            {fr
+              ? `Top ${activeLeague.playoffTeamCount} en séries (${activeLeague.playoffBestOf === 1 ? '1 match' : `3 de ${activeLeague.playoffBestOf}`})`
+              : `Top ${activeLeague.playoffTeamCount} make Playoffs (${activeLeague.playoffBestOf === 1 ? '1-game' : `Best of ${activeLeague.playoffBestOf}`})`}
+          </span>
+        </div>
+
+        {/* Sub-view Segmented Control */}
+        <div className="inline-flex rounded-xl bg-slate-950 border border-white/10 p-0.5">
+          <button
+            type="button"
+            onClick={() => setSubView('standings')}
+            className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+              subView === 'standings'
+                ? 'bg-amber-400 text-slate-950'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            {fr ? 'Classement' : 'Standings'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubView('schedule')}
+            className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+              subView === 'schedule'
+                ? 'bg-amber-400 text-slate-950'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            {fr ? 'Calendrier' : 'Schedule'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubView('playoffs')}
+            className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+              subView === 'playoffs'
+                ? 'bg-amber-400 text-slate-950'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            {fr ? 'Séries Coupe' : 'Cup Playoffs'}
+          </button>
+        </div>
+      </div>
+
+      {/* Canasta Cup Champion Celebration Banner */}
+      {championTeam && (
+        <div className="rounded-2xl bg-gradient-to-r from-amber-500/20 via-amber-400/10 to-emerald-500/15 border border-amber-400/60 p-4 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
+              <Trophy className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                {fr ? 'Champions de la Coupe Canasta' : 'Canasta Cup Champions'}
+              </div>
+              <div className="text-lg font-black text-white leading-tight">
+                {championTeam.name}
+              </div>
+              <div className="text-xs text-amber-100/90">
+                {championTeam.players.join(' & ')}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={openCreator}
+            className="min-h-[38px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer"
+          >
+            {fr ? 'Nouvelle Saison' : 'Start Next Season'}
+          </button>
+        </div>
+      )}
+
+      {/* Ready for Playoffs Callout */}
+      {activeLeague.status === 'REGULAR_SEASON' && regularDone && (
+        <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/45 p-3.5 flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <div className="text-sm font-extrabold text-emerald-200">
+              {fr
+                ? 'Saison régulière terminée ! Les séries de la Coupe Canasta sont prêtes.'
+                : 'Regular Season Complete! Canasta Cup Playoffs are ready.'}
+            </div>
+            <div className="text-xs text-emerald-100/80 mt-0.5">
+              {fr
+                ? `Les ${activeLeague.playoffTeamCount} meilleures équipes au classement s’affrontent pour la Coupe.`
+                : `Top ${activeLeague.playoffTeamCount} teams in the standings advance to compete for the Canasta Cup.`}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleStartPlayoffs}
+            className="min-h-[40px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <Trophy className="w-4 h-4" />
+            <span>{fr ? 'Lancer les Séries' : 'Start Canasta Cup Playoffs'}</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* VIEW 1: HOCKEY LEAGUE STANDINGS TABLE */}
+      {subView === 'standings' && (
+        <div className="space-y-3">
+          <div className="rounded-xl bg-slate-950/85 border border-white/10 overflow-x-auto">
+            <table className="w-full text-left border-collapse min-w-[700px]">
+              <thead>
+                <tr className="border-b border-white/10 text-[11px] font-extrabold text-slate-400 bg-slate-900/70">
+                  <th className="py-2.5 px-3 text-center w-10">RK</th>
+                  <th className="py-2.5 px-3">{fr ? 'Équipe' : 'Team'}</th>
+                  <th className="py-2.5 px-2 text-right font-mono-num">GP</th>
+                  <th className="py-2.5 px-2 text-right font-mono-num">W</th>
+                  <th className="py-2.5 px-2 text-right font-mono-num">L</th>
+                  <th className="py-2.5 px-2 text-right font-mono-num">T</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono-num text-amber-300">PTS</th>
+                  <th className="py-2.5 px-2 text-right font-mono-num">PF</th>
+                  <th className="py-2.5 px-2 text-right font-mono-num">PA</th>
+                  <th className="py-2.5 px-2.5 text-right font-mono-num">DIFF</th>
+                  <th className="py-2.5 px-2 text-center font-mono-num">STRK</th>
+                  <th className="py-2.5 px-3 text-center font-mono-num">L5</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5 text-xs">
+                {standings.map((row) => {
+                  const showCutoffBelow =
+                    row.rank === activeLeague.playoffTeamCount &&
+                    standings.length > activeLeague.playoffTeamCount;
+                  const diffSign = row.diff > 0 ? '+' : '';
+                  const isChamp = activeLeague.championTeamId === row.team.id;
+                  return (
+                    <React.Fragment key={row.team.id}>
+                      <tr className="hover:bg-white/[0.03] transition-colors">
+                        <td className="py-2.5 px-3 text-center font-mono-num font-extrabold text-slate-300">
+                          {row.rank}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-1.5 font-extrabold text-white">
+                            {isChamp && <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
+                            <span>{row.team.name}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5">
+                            <span>{row.team.players.join(' & ')}</span>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={
+                                row.team.type === 'human'
+                                  ? 'text-orange-300 font-semibold'
+                                  : 'text-purple-300 font-semibold'
+                              }
+                            >
+                              {row.team.type === 'human' ? (fr ? 'Humain' : 'Human') : 'Bot'}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-slate-300">
+                          {row.gp}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-emerald-300 font-bold">
+                          {row.w}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-rose-300">
+                          {row.l}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-slate-300">
+                          {row.t}
+                        </td>
+                        <td className="py-2.5 px-2.5 text-right font-mono-num tabular-nums font-black text-amber-300 text-sm">
+                          {row.pts}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-slate-300">
+                          {row.pf.toLocaleString()}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-slate-400">
+                          {row.pa.toLocaleString()}
+                        </td>
+                        <td
+                          className={`py-2.5 px-2.5 text-right font-mono-num tabular-nums font-bold ${
+                            row.diff > 0
+                              ? 'text-emerald-300'
+                              : row.diff < 0
+                                ? 'text-rose-300'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {diffSign}
+                          {row.diff.toLocaleString()}
+                        </td>
+                        <td
+                          className={`py-2.5 px-2 text-center font-mono-num tabular-nums font-bold ${
+                            row.streak.startsWith('W')
+                              ? 'text-emerald-300'
+                              : row.streak.startsWith('L')
+                                ? 'text-rose-300'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {row.streak}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-mono-num tabular-nums text-slate-300">
+                          {row.last5}
+                        </td>
+                      </tr>
+                      {showCutoffBelow && (
+                        <tr>
+                          <td
+                            colSpan={12}
+                            className="py-1 px-3 bg-amber-500/10 border-y border-dashed border-amber-400/50 text-[10px] font-extrabold text-amber-300 text-center tracking-wide"
+                          >
+                            {fr
+                              ? `Ligne des séries — Top ${activeLeague.playoffTeamCount} qualifiés pour la Coupe Canasta`
+                              : `Playoff Cutoff Line — Top ${activeLeague.playoffTeamCount} qualify for Canasta Cup Playoffs`}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-400">
+            <span>
+              {fr
+                ? 'Barème hockey : Victoire = 2 pts · Nulle = 1 pt · Défaite = 0 pt · Bris d’égalité : PTS → V → DIFF → PF'
+                : 'Hockey scoring: Win = 2 pts · Tie = 1 pt · Loss = 0 pts · Tiebreakers: PTS → W → DIFF → PF'}
+            </span>
+            {activeLeague.status === 'REGULAR_SEASON' && (
+              <button
+                type="button"
+                onClick={() => setSubView('schedule')}
+                className="text-xs font-extrabold text-emerald-300 hover:text-emerald-200 flex items-center gap-1 cursor-pointer"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                <span>{fr ? 'Voir le Calendrier & Jouer' : 'View Schedule & Play'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* VIEW 2: REGULAR SEASON SCHEDULE */}
+      {subView === 'schedule' && (
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="inline-flex rounded-lg bg-slate-950 border border-white/10 p-0.5">
+              {(
+                [
+                  { id: 'all' as const, en: 'All', fr: 'Tous' },
+                  { id: 'upcoming' as const, en: 'Upcoming', fr: 'À jouer' },
+                  { id: 'completed' as const, en: 'Completed', fr: 'Terminés' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setScheduleFilter(f.id)}
+                  className={`min-h-[32px] px-3 rounded-md text-xs font-bold cursor-pointer ${
+                    scheduleFilter === f.id
+                      ? 'bg-white/15 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {fr ? f.fr : f.en}
+                </button>
+              ))}
+            </div>
+
+            {remainingBotVsBot > 0 && activeLeague.status === 'REGULAR_SEASON' && (
+              <button
+                type="button"
+                onClick={handleSimAllBotGames}
+                className="min-h-[36px] px-3 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/45 text-purple-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              >
+                <FastForward className="w-3.5 h-3.5" />
+                <span>
+                  {fr
+                    ? `Simuler ${remainingBotVsBot} match(s) Bot vs Bot`
+                    : `Sim ${remainingBotVsBot} Bot vs Bot Game(s)`}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {matchdays.length === 0 ? (
+            <div className="rounded-xl bg-slate-950/70 border border-white/10 p-6 text-center text-xs text-slate-400">
+              {fr ? 'Aucun match dans ce filtre.' : 'No matches in this filter.'}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {matchdays.map((day) => {
+                const dayFixtures = filteredFixtures.filter((f) => f.matchday === day);
+                return (
+                  <div key={day} className="space-y-2">
+                    <div className="text-xs font-extrabold text-amber-300">
+                      {fr ? `Journée ${day}` : `Matchday ${day}`}
+                    </div>
+                    <div className="space-y-2">
+                      {dayFixtures.map((fix) => {
+                        const home = teamById.get(fix.homeTeamId);
+                        const away = teamById.get(fix.awayTeamId);
+                        if (!home || !away) return null;
+                        const isBotVsBot = home.type === 'bot' && away.type === 'bot';
+                        const isHumanVsHuman = home.type === 'human' && away.type === 'human';
+                        const manualKey = `reg_${fix.id}`;
+                        const isManualOpen = manualScoreKey === manualKey;
+
+                        return (
+                          <div
+                            key={fix.id}
+                            className="rounded-xl bg-slate-950/80 border border-white/10 p-3 space-y-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex-1 min-w-[220px] grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                                <div className="min-w-0">
+                                  <div
+                                    className={`text-xs font-extrabold truncate ${
+                                      fix.winnerTeamId === home.id
+                                        ? 'text-emerald-300'
+                                        : 'text-white'
+                                    }`}
+                                  >
+                                    {home.name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 truncate">
+                                    {home.players.join(' & ')}
+                                  </div>
+                                </div>
+
+                                <div className="text-center px-2 font-mono-num shrink-0">
+                                  {fix.status === 'COMPLETED' ? (
+                                    <div className="text-sm font-black text-white">
+                                      {(fix.homeScore ?? 0).toLocaleString()} –{' '}
+                                      {(fix.awayScore ?? 0).toLocaleString()}
+                                    </div>
+                                  ) : (
+                                    <div className="text-xs font-bold text-slate-400">vs</div>
+                                  )}
+                                  {fix.simulated && (
+                                    <div className="text-[10px] text-purple-300 font-sans">
+                                      {fr ? 'Simulé' : 'Simulated'}
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className="min-w-0 text-right">
+                                  <div
+                                    className={`text-xs font-extrabold truncate ${
+                                      fix.winnerTeamId === away.id
+                                        ? 'text-emerald-300'
+                                        : 'text-white'
+                                    }`}
+                                  >
+                                    {away.name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 truncate">
+                                    {away.players.join(' & ')}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {fix.status === 'SCHEDULED' &&
+                                activeLeague.status === 'REGULAR_SEASON' && (
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    {isBotVsBot ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSimSingleRegularFixture(fix)}
+                                        className="min-h-[34px] px-3 rounded-lg bg-purple-500/25 hover:bg-purple-500/35 border border-purple-400/45 text-purple-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                                      >
+                                        <Bot className="w-3.5 h-3.5" />
+                                        <span>{fr ? 'Simuler' : 'Sim Match'}</span>
+                                      </button>
+                                    ) : isHumanVsHuman ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onPlayMultiplayerCupMatch(
+                                              buildMatchContext(
+                                                activeLeague,
+                                                'REGULAR',
+                                                fix.id,
+                                                home,
+                                                away,
+                                                `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
+                                              )
+                                            )
+                                          }
+                                          className="min-h-[34px] px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                          <Users className="w-3.5 h-3.5" />
+                                          <span>{fr ? 'Jouer avec Amis' : 'Play with Friends'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onPlaySoloCupMatch(
+                                              buildMatchContext(
+                                                activeLeague,
+                                                'REGULAR',
+                                                fix.id,
+                                                home,
+                                                away,
+                                                `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
+                                              )
+                                            )
+                                          }
+                                          className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
+                                        >
+                                          {fr ? 'Solo' : 'Solo'}
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onPlaySoloCupMatch(
+                                              buildMatchContext(
+                                                activeLeague,
+                                                'REGULAR',
+                                                fix.id,
+                                                home,
+                                                away,
+                                                `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
+                                              )
+                                            )
+                                          }
+                                          className="min-h-[34px] px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                          <Play className="w-3.5 h-3.5 fill-current" />
+                                          <span>{fr ? 'Jouer' : 'Play Match'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onPlayMultiplayerCupMatch(
+                                              buildMatchContext(
+                                                activeLeague,
+                                                'REGULAR',
+                                                fix.id,
+                                                home,
+                                                away,
+                                                `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
+                                              )
+                                            )
+                                          }
+                                          className="min-h-[34px] px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Wifi className="w-3.5 h-3.5" />
+                                          <span>{fr ? 'Amis' : 'Friends'}</span>
+                                        </button>
+                                      </>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setManualScoreKey(isManualOpen ? null : manualKey);
+                                        setManualHomeScore('');
+                                        setManualAwayScore('');
+                                      }}
+                                      className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
+                                    >
+                                      {fr ? 'Pointage' : 'Score'}
+                                    </button>
+                                  </div>
+                                )}
+                            </div>
+
+                            {isManualOpen && (
+                              <div className="pt-2 border-t border-white/10 flex items-center gap-2 flex-wrap">
+                                <input
+                                  type="number"
+                                  placeholder={home.name}
+                                  value={manualHomeScore}
+                                  onChange={(e) => setManualHomeScore(e.target.value)}
+                                  className="w-32 min-h-[34px] px-2.5 rounded-lg bg-slate-900 border border-white/15 text-xs font-mono-num text-white"
+                                />
+                                <span className="text-xs text-slate-400">–</span>
+                                <input
+                                  type="number"
+                                  placeholder={away.name}
+                                  value={manualAwayScore}
+                                  onChange={(e) => setManualAwayScore(e.target.value)}
+                                  className="w-32 min-h-[34px] px-2.5 rounded-lg bg-slate-900 border border-white/15 text-xs font-mono-num text-white"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleSubmitManualRegularScore(fix)}
+                                  className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer"
+                                >
+                                  {fr ? 'Enregistrer' : 'Save Score'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* VIEW 3: CANASTA CUP PLAYOFF BRACKET */}
+      {subView === 'playoffs' && (
+        <div className="space-y-4">
+          {activeLeague.status === 'REGULAR_SEASON' ? (
+            <div className="rounded-2xl bg-slate-950/75 border border-white/10 p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div>
+                  <h4 className="text-sm font-extrabold text-amber-300">
+                    {fr
+                      ? 'Tableau Projeté des Séries — Coupe Canasta'
+                      : 'Projected Canasta Cup Playoff Bracket'}
+                  </h4>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    {regularDone
+                      ? fr
+                        ? 'La saison régulière est complète. Lancez les séries éliminatoires maintenant !'
+                        : 'Regular season is complete. Launch the Canasta Cup Playoffs now!'
+                      : fr
+                        ? `Terminez la saison régulière (${completedRegularCount}/${totalRegularCount} matchs) ou démarrez les séries dès maintenant selon le classement actuel.`
+                        : `Finish the regular season (${completedRegularCount}/${totalRegularCount} games) or start playoffs early using current standings.`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStartPlayoffs}
+                  disabled={completedRegularCount === 0}
+                  className="min-h-[40px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Trophy className="w-4 h-4" />
+                  <span>
+                    {regularDone
+                      ? fr
+                        ? 'Lancer les Séries'
+                        : 'Start Playoffs'
+                      : fr
+                        ? 'Démarrer Séries Maintenant'
+                        : 'Start Playoffs Early'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Projected Seed Preview */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {activeLeague.playoffTeamCount === 4 && standings.length >= 4 ? (
+                  <>
+                    <div className="rounded-xl bg-slate-900/80 border border-white/10 p-3 space-y-1.5">
+                      <div className="text-[11px] font-extrabold text-slate-400">
+                        {fr ? 'Demi-finale 1 (#1 vs #4)' : 'Semifinal 1 (#1 vs #4)'}
+                      </div>
+                      <div className="text-xs font-extrabold text-white">
+                        #1 {standings[0].team.name}{' '}
+                        <span className="text-slate-400 font-normal">vs</span> #4{' '}
+                        {standings[3].team.name}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-slate-900/80 border border-white/10 p-3 space-y-1.5">
+                      <div className="text-[11px] font-extrabold text-slate-400">
+                        {fr ? 'Demi-finale 2 (#2 vs #3)' : 'Semifinal 2 (#2 vs #3)'}
+                      </div>
+                      <div className="text-xs font-extrabold text-white">
+                        #2 {standings[1].team.name}{' '}
+                        <span className="text-slate-400 font-normal">vs</span> #3{' '}
+                        {standings[2].team.name}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  standings.length >= 2 && (
+                    <div className="rounded-xl bg-amber-950/20 border border-amber-400/35 p-3 space-y-1.5 sm:col-span-2">
+                      <div className="text-[11px] font-extrabold text-amber-300">
+                        {fr ? 'Finale de la Coupe Canasta (#1 vs #2)' : 'Canasta Cup Final (#1 vs #2)'}
+                      </div>
+                      <div className="text-sm font-extrabold text-white">
+                        #1 {standings[0].team.name}{' '}
+                        <span className="text-slate-400 font-normal">vs</span> #2{' '}
+                        {standings[1].team.name}
+                      </div>
+                    </div>
+                  )
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+              {/* Semifinals Column */}
+              {activeLeague.playoffSeries.some((s) => s.round === 'SEMIFINAL') && (
+                <div className="space-y-3">
+                  <div className="text-xs font-extrabold text-slate-300">
+                    {fr ? 'Demi-finales' : 'Semifinals'}
+                  </div>
+                  {activeLeague.playoffSeries
+                    .filter((s) => s.round === 'SEMIFINAL')
+                    .map((s) => renderSeriesCard(s))}
+                </div>
+              )}
+
+              {/* Canasta Cup Final Column */}
+              <div
+                className={
+                  activeLeague.playoffSeries.some((s) => s.round === 'SEMIFINAL')
+                    ? 'space-y-3'
+                    : 'lg:col-span-2 max-w-xl mx-auto w-full space-y-3'
+                }
+              >
+                <div className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
+                  <Trophy className="w-3.5 h-3.5" />
+                  <span>{fr ? 'Finale — Coupe Canasta' : 'Canasta Cup Final'}</span>
+                </div>
+                {activeLeague.playoffSeries
+                  .filter((s) => s.round === 'FINAL')
+                  .map((s) => renderSeriesCard(s))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
