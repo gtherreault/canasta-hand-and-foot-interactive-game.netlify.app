@@ -747,6 +747,7 @@ export default function App() {
   const [coachMode, setCoachMode] = useState<boolean>(() => loadSavedCoachMode());
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [communityModalOpen, setCommunityModalOpen] = useState(false);
+  const [iphoneTipModalOpen, setIphoneTipModalOpen] = useState(false);
   const [reactionsPickerOpen, setReactionsPickerOpen] = useState(false);
   const [reactionCooldown, setReactionCooldown] = useState(false);
   const [activeReactionToast, setActiveReactionToast] = useState<{
@@ -4228,7 +4229,7 @@ export default function App() {
     return (
       <div
         data-felt-theme={feltTheme}
-        className="min-h-[100dvh] felt-table flex flex-col items-center justify-between px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+1rem)] sm:pt-[calc(env(safe-area-inset-top)+1.5rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1.5rem)]"
+        className="min-h-[100dvh] felt-table flex flex-col items-center justify-between px-3.5 sm:px-4 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:pt-[calc(env(safe-area-inset-top)+1rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1rem)]"
       >
         {showIntroSequence && (
           <IntroSequenceOverlay lang={lang} onComplete={handleCompleteIntro} />
@@ -4238,24 +4239,12 @@ export default function App() {
         {/* Top Bar: Rimouski Rules & Language Selector at top of page */}
         <header
           data-testid="title-top-bar"
-          className="w-full max-w-2xl mx-auto flex items-center justify-between gap-2"
+          className="w-full max-w-xl mx-auto flex items-center justify-between gap-2"
         >
           <span className="text-[11px] sm:text-xs font-bold tracking-wide text-emerald-200/85 truncate">
             Rimouski Rules · 4 {t.roundsWord}
           </span>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                soundFx.playTap();
-                setThemeModalOpen(true);
-              }}
-              aria-label={fr ? 'Thème et Coach' : 'Table Theme & Coach'}
-              title={fr ? 'Style de table & Coach débutant' : 'Table Style & Beginner Coach'}
-              className="min-h-[38px] min-w-[38px] px-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-amber-300 flex items-center justify-center gap-1 cursor-pointer transition-colors"
-            >
-              <Palette className="w-4 h-4 shrink-0" />
-            </button>
             <PWAInstallButton lang={lang} />
             {cloudUser ? (
               <button
@@ -4307,11 +4296,11 @@ export default function App() {
           </div>
         </header>
 
-        {/* Uncluttered Centered Title Screen: Logo & Credits -> Toolbar -> 4 Square Boxes */}
-        <main className="w-full max-w-2xl mx-auto flex flex-col items-center justify-center flex-1 gap-4 sm:gap-5 py-2 sm:py-4">
-          {/* App Logo & Credits at top */}
-          <div className="space-y-2 text-center">
-            <div className="mx-auto w-full max-w-[196px] sm:max-w-[232px]">
+        {/* Compact Title Screen: Logo Left + Centered Credits Right -> Toolbar -> 4x2 Square Grid */}
+        <main className="w-full max-w-xl mx-auto flex flex-col items-center justify-start sm:justify-center flex-1 gap-3 sm:gap-4 pt-5 pb-3 sm:py-4">
+          {/* App Logo on Left & Centered Credits on Right */}
+          <div className="w-full flex items-center justify-center gap-3.5 sm:gap-6 px-1 mb-4 sm:mb-5">
+            <div className="w-[140px] sm:w-[168px] shrink-0">
               <img
                 src="/assets/aistudio/IMG_1025_5beb314e.png"
                 alt="Canasta Hand and Foot Interactive Game"
@@ -4324,34 +4313,36 @@ export default function App() {
               />
             </div>
 
-            <div className="text-center space-y-1 py-0.5">
-              <div className="font-sans font-bold text-[11px] uppercase tracking-wider text-amber-300">
+            <div className="flex-1 sm:flex-initial min-w-0 text-center space-y-1">
+              <div className="font-sans font-bold text-[10px] sm:text-[11px] uppercase tracking-wider text-amber-300">
                 Designed by:
               </div>
-              <div className="font-display font-extrabold text-xs sm:text-sm text-yellow-300 leading-tight">
-                Gilles Therreault · Johanne Boudreault
+              <div className="font-display font-extrabold text-[13px] sm:text-base text-yellow-300 leading-snug">
+                <span className="block">Gilles Therreault</span>
+                <span className="block">Johanne Boudreault</span>
               </div>
-              <div className="space-y-0.5 font-mono-num text-[11px] text-amber-200/90">
-                <div>Version 1.05 · Date: 25/12/26</div>
+              <div className="font-mono-num tabular-nums text-[11px] sm:text-xs text-amber-200/90 leading-snug">
+                <span className="block">Version 1.05</span>
+                <span className="block">Date: 25/12/26</span>
               </div>
-              <div className="font-sans text-[11px] tracking-wide font-extrabold text-yellow-400 pt-0.5">
+              <div className="font-sans text-[10px] sm:text-xs tracking-wide font-extrabold text-yellow-400 pt-0.5 leading-snug">
                 Built with Google AI Studio
               </div>
             </div>
           </div>
 
-          {/* Utility Toolbar positioned directly above the 4 square action boxes */}
+          {/* Utility Toolbar positioned directly above the 4x2 square action boxes */}
           <div
             data-testid="title-toolbar"
-            className="w-full rounded-2xl bg-slate-950/60 border border-white/12 p-2 sm:p-2.5"
+            className="w-full rounded-2xl bg-slate-950/60 border border-white/12 p-1.5 sm:p-2"
           >
             <div
-              className={`grid gap-2 ${isAppAdmin ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}
+              className={`grid gap-1.5 sm:gap-2 ${isAppAdmin ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}
             >
               <button
                 type="button"
                 onClick={() => setRulesOpen(true)}
-                className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs sm:text-sm font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs sm:text-sm font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <BookOpen className="w-4 h-4 text-amber-300 shrink-0" />
                 {t.rulesBtn}
@@ -4359,7 +4350,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowStandingsModal(true)}
-                className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-xs sm:text-sm font-bold text-amber-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-xs sm:text-sm font-bold text-amber-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Trophy className="w-4 h-4 text-amber-300 shrink-0" />
                 {fr ? 'Classements' : 'Standings'}
@@ -4367,7 +4358,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setFeedbackModalOpen(true)}
-                className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/45 text-xs sm:text-sm font-bold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/45 text-xs sm:text-sm font-bold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <MessageSquare className="w-4 h-4 text-emerald-300 shrink-0" />
                 {fr ? 'Commentaires' : 'Feedback'}
@@ -4378,7 +4369,7 @@ export default function App() {
                   soundFx.playTap();
                   setCommunityModalOpen(true);
                 }}
-                className="min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Heart className="w-4 h-4 text-sky-300 shrink-0" />
                 {fr ? 'Communauté' : 'Community'}
@@ -4387,7 +4378,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowAdminModal(true)}
-                  className="col-span-2 sm:col-span-1 min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-400/20 hover:bg-sky-400/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  className="col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-400/20 hover:bg-sky-400/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <Shield className="w-4 h-4 text-sky-300 shrink-0" />
                   Admin
@@ -4396,8 +4387,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Pre-Match Flow: 4 Square Action Boxes on the same row (with Game Setup beside Start Match) */}
-          <div className="w-full space-y-3">
+          {/* Pre-Match Flow: 4x2 Square Action Boxes */}
+          <div className="w-full space-y-2 sm:space-y-3">
             <div
               data-testid="title-action-squares"
               className="grid grid-cols-4 gap-2 sm:gap-3"
@@ -4485,42 +4476,90 @@ export default function App() {
               </button>
             </div>
 
-            {/* Modular Multiplayer Entry Point — easy to keep or remove independently of Solo mode */}
-            <button
-              type="button"
-              data-testid="play-with-friends-btn"
-              onClick={() => {
-                soundFx.playTap();
-                setMpLobbyOpen(true);
-              }}
-              className="w-full min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-sky-500/25 via-emerald-500/25 to-amber-400/25 hover:from-sky-500/35 hover:via-emerald-500/35 hover:to-amber-400/35 active:scale-[0.99] border-2 border-emerald-400/60 text-white font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-lg transition-all cursor-pointer"
-            >
-              <Wifi className="w-4 h-4 text-emerald-300 shrink-0" />
-              <span>
-                {fr
-                  ? 'Jouer avec Amis · Code de salle (2–4 joueurs)'
-                  : 'Play with Friends · Room Code (2–4 Players)'}
-              </span>
-            </button>
+            {/* Row 2: 4 Matching Square Boxes — Play with Friends, Pass & Play, Table Setup, iPhone Tip */}
+            <div className="w-full grid grid-cols-4 gap-2 sm:gap-3">
+              <button
+                type="button"
+                data-testid="play-with-friends-btn"
+                onClick={() => {
+                  soundFx.playTap();
+                  setMpLobbyOpen(true);
+                }}
+                aria-label={
+                  fr
+                    ? 'Jouer avec Amis · Code de salle (2–4 joueurs)'
+                    : 'Play with Friends · Room Code (2–4 Players)'
+                }
+                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-gradient-to-br from-sky-500/20 via-emerald-500/20 to-emerald-400/20 hover:from-sky-500/30 hover:via-emerald-500/30 hover:to-emerald-400/30 active:scale-[0.97] border-2 border-emerald-400/65 text-emerald-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+              >
+                <Wifi className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-300 shrink-0" aria-hidden="true" />
+                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
+                  <span className="block">{fr ? 'Jouer' : 'Play with'}</span>
+                  <span className="block">{fr ? 'Amis' : 'Friends'}</span>
+                </span>
+              </button>
 
-            <button
-              type="button"
-              data-testid="pass-and-play-btn"
-              onClick={() => {
-                soundFx.playTap();
-                setActiveCupMatch(null);
-                setPassAndPlayPreset(null);
-                setPassAndPlaySetupOpen(true);
-              }}
-              className="w-full min-h-[46px] px-4 rounded-2xl bg-amber-400/15 hover:bg-amber-400/25 active:scale-[0.99] border border-amber-400/55 text-amber-100 font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-md transition-all cursor-pointer"
-            >
-              <Smartphone className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>
-                {fr
-                  ? 'Passer & Jouer · Hors ligne (1 appareil, 2–4 joueurs)'
-                  : 'Pass & Play · Offline (1 Device, 2–4 Players)'}
-              </span>
-            </button>
+              <button
+                type="button"
+                data-testid="pass-and-play-btn"
+                onClick={() => {
+                  soundFx.playTap();
+                  setActiveCupMatch(null);
+                  setPassAndPlayPreset(null);
+                  setPassAndPlaySetupOpen(true);
+                }}
+                aria-label={
+                  fr
+                    ? 'Passer & Jouer · Hors ligne (2–4 joueurs)'
+                    : 'Pass & Play · Offline (1 Device, 2–4 Players)'
+                }
+                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-amber-400/15 hover:bg-amber-400/25 active:scale-[0.97] border-2 border-amber-400/60 text-amber-50 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+              >
+                <Smartphone className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
+                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
+                  <span className="block">{fr ? 'Passer &' : 'Pass &'}</span>
+                  <span className="block">{fr ? 'Jouer' : 'Play'}</span>
+                </span>
+                <span className="text-[9px] sm:text-[10px] font-bold text-amber-300/90 leading-none">
+                  {fr ? 'Hors ligne' : 'Offline'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="table-setup-box-btn"
+                onClick={() => {
+                  soundFx.playTap();
+                  setThemeModalOpen(true);
+                }}
+                aria-label={fr ? 'Style de table & Coach' : 'Table Setup & Theme'}
+                title={fr ? 'Style de table & Coach débutant' : 'Table Style & Beginner Coach'}
+                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-purple-500/20 hover:bg-purple-500/30 active:scale-[0.97] border-2 border-purple-400/60 text-purple-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-300"
+              >
+                <Palette className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
+                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
+                  <span className="block">{fr ? 'Table &' : 'Table'}</span>
+                  <span className="block">{fr ? 'Style' : 'Setup'}</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="iphone-tip-box-btn"
+                onClick={() => {
+                  soundFx.playTap();
+                  setIphoneTipModalOpen(true);
+                }}
+                aria-label={fr ? 'Astuce iPhone — Ajouter à l’écran d’accueil' : 'iPhone Tip — Add to Home Screen'}
+                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-800/75 hover:bg-slate-800 active:scale-[0.97] border-2 border-teal-400/55 text-teal-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300"
+              >
+                <Lightbulb className="w-5 h-5 sm:w-6 sm:h-6 text-teal-300 shrink-0" aria-hidden="true" />
+                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
+                  <span className="block">{fr ? 'Astuce' : 'iPhone'}</span>
+                  <span className="block">{fr ? 'iPhone' : 'Tip'}</span>
+                </span>
+              </button>
+            </div>
 
             {savedGame && (
               <button
@@ -4534,18 +4573,67 @@ export default function App() {
           </div>
         </main>
 
-        <footer className="w-full max-w-2xl text-center text-xs text-emerald-200/70 space-y-1">
-          <div>{t.iphoneTip}</div>
-          <button
-            type="button"
-            onClick={() => setCommunityModalOpen(true)}
-            className="text-[11px] font-bold text-amber-300/90 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+        {/* iPhone / Home Screen Install Tip Modal */}
+        {iphoneTipModalOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center px-4 pt-[calc(env(safe-area-inset-top)+1rem)] pb-[calc(env(safe-area-inset-bottom)+1rem)]"
+            onClick={() => setIphoneTipModalOpen(false)}
           >
-            {fr
-              ? 'JG Interactive Gaming · Groupe Facebook & Soutien'
-              : 'JG Interactive Gaming · Facebook Group & Support'}
-          </button>
-        </footer>
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-label={fr ? 'Astuce iPhone' : 'iPhone Tip'}
+              className="w-full max-w-md rounded-2xl bg-slate-900 border border-teal-400/40 shadow-2xl overflow-hidden text-left"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 border-b border-white/10 bg-slate-950/75 flex items-center justify-between gap-2">
+                <h2 className="font-display text-base sm:text-lg font-extrabold text-white flex items-center gap-2">
+                  <Lightbulb className="w-4 h-4 text-teal-300 shrink-0" aria-hidden="true" />
+                  <span>{fr ? 'Astuce iPhone & Plein Écran' : 'iPhone & Full-Screen Tip'}</span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setIphoneTipModalOpen(false)}
+                  aria-label={t.closeLabel}
+                  className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-4 space-y-3 text-xs sm:text-sm text-slate-200 leading-relaxed">
+                <div className="rounded-xl bg-teal-950/50 border border-teal-400/30 p-3.5 text-teal-50 font-medium">
+                  {t.iphoneTip}
+                </div>
+                <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
+                  <li>
+                    {fr
+                      ? 'Ouvrez le jeu dans Safari sur votre iPhone ou iPad.'
+                      : 'Open the game in Safari on your iPhone or iPad.'}
+                  </li>
+                  <li>
+                    {fr
+                      ? 'Touchez le bouton Partager (carré avec flèche vers le haut) en bas de l’écran.'
+                      : 'Tap the Share button (square with upward arrow) at the bottom of Safari.'}
+                  </li>
+                  <li>
+                    {fr
+                      ? 'Choisissez « Sur l’écran d’accueil », puis « Ajouter » pour jouer en plein écran comme une vraie application, même hors ligne.'
+                      : 'Tap "Add to Home Screen", then "Add" to launch full-screen like a native app—even offline.'}
+                  </li>
+                </ol>
+              </div>
+              <div className="px-4 py-3 border-t border-white/10 bg-slate-950/70 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setIphoneTipModalOpen(false)}
+                  className="min-h-[40px] px-5 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 font-extrabold text-xs sm:text-sm cursor-pointer"
+                >
+                  {fr ? 'Compris' : 'Got it'}
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
 
         {/* Game Setup Modal: Overview Text + Team Setup (2 vs 2) + Built-In Rimouski Rules */}
         {gameSetupModalOpen && (
