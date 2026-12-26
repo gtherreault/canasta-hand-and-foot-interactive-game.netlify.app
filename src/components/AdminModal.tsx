@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Calendar,
   CheckCircle2,
   Cpu,
   Download,
@@ -10,9 +11,13 @@ import {
   Mail,
   MessageSquare,
   Play,
+  Plus,
   Printer,
   RefreshCw,
+  RotateCcw,
+  Save,
   Shield,
+  Tag,
   Trash2,
   Upload,
   X,
@@ -41,12 +46,25 @@ import {
   setFeedbackStatusAdmin,
 } from '../data/feedback';
 import { LeagueStatsViewer, printLeagueReportHtml } from './LeagueStatsViewer';
+import {
+  ReleaseInfo,
+  formatBuildCode,
+  formatTodayShortDate,
+  loadReleaseInfo,
+  resetReleaseInfoOverride,
+  saveReleaseInfoOverride,
+} from '../data/releaseInfo';
+import { forceRefreshInstalledApp } from '../utils/pwaUpdate';
 
 export interface AdminModalProps {
   open: boolean;
   lang: Language;
   adminEmail?: string | null;
   adminEmailVerified?: boolean;
+  localAdminUnlocked?: boolean;
+  onLockLocalAdmin?: () => void;
+  releaseInfo?: ReleaseInfo;
+  onReleaseInfoChange?: (next: ReleaseInfo) => void;
   onRequestAdminSignIn?: () => void;
   onClose: () => void;
 }
@@ -56,6 +74,10 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   lang,
   adminEmail,
   adminEmailVerified,
+  localAdminUnlocked,
+  onLockLocalAdmin,
+  releaseInfo,
+  onReleaseInfoChange,
   onRequestAdminSignIn,
   onClose,
 }) => {
@@ -70,6 +92,11 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [comboCycles, setComboCycles] = useState<number>(25);
   const [simulateTierSparring, setSimulateTierSparring] = useState<boolean>(false);
   const [simulating, setSimulating] = useState<boolean>(false);
+  const initialRelease = releaseInfo ?? loadReleaseInfo();
+  const [draftVersion, setDraftVersion] = useState<string>(initialRelease.version);
+  const [draftBuildNumber, setDraftBuildNumber] = useState<number>(initialRelease.buildNumber);
+  const [draftDate, setDraftDate] = useState<string>(initialRelease.date);
+  const [releaseSavedNotice, setReleaseSavedNotice] = useState<boolean>(false);
 
   const sortedTeamsRef = useRef<TeamStatRecord[]>([]);
   const sortedPlayersRef = useRef<PlayerStatRecord[]>([]);
@@ -101,13 +128,42 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   useEffect(() => {
     if (open) {
       setTrainingStore(loadAiTrainingStore());
+      const currentRelease = releaseInfo ?? loadReleaseInfo();
+      setDraftVersion(currentRelease.version);
+      setDraftBuildNumber(currentRelease.buildNumber);
+      setDraftDate(currentRelease.date);
+      setReleaseSavedNotice(false);
       if (isVerifiedAdmin) {
         void loadFeedbackInbox();
       }
     } else {
       setViewingFeedbackInbox(false);
     }
-  }, [open, isVerifiedAdmin, loadFeedbackInbox]);
+  }, [open, isVerifiedAdmin, loadFeedbackInbox, releaseInfo]);
+
+  const handleSaveReleaseInfo = () => {
+    const saved = saveReleaseInfoOverride({
+      version: draftVersion,
+      buildNumber: draftBuildNumber,
+      date: draftDate,
+    });
+    setDraftVersion(saved.version);
+    setDraftBuildNumber(saved.buildNumber);
+    setDraftDate(saved.date);
+    onReleaseInfoChange?.(saved);
+    setReleaseSavedNotice(true);
+    window.setTimeout(() => setReleaseSavedNotice(false), 2200);
+  };
+
+  const handleResetReleaseInfo = () => {
+    const defaults = resetReleaseInfoOverride();
+    setDraftVersion(defaults.version);
+    setDraftBuildNumber(defaults.buildNumber);
+    setDraftDate(defaults.date);
+    onReleaseInfoChange?.(defaults);
+    setReleaseSavedNotice(true);
+    window.setTimeout(() => setReleaseSavedNotice(false), 2200);
+  };
 
   const handleToggleFeedbackRead = async (item: PlayerFeedbackRecord) => {
     const nextStatus = item.status === 'read' ? 'new' : 'read';
@@ -518,6 +574,147 @@ export const AdminModal: React.FC<AdminModalProps> = ({
           </div>
         ) : selectedTrainingId === null ? (
           <div className="p-4 overflow-y-auto flex-1 space-y-5">
+            {/* App Version, Build & Release Date Editor */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-extrabold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <Tag className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{fr ? 'Version, Build & Date de l’Application' : 'App Version, Build & Date'}</span>
+                </div>
+                <span className="font-mono-num tabular-nums text-[11px] font-bold text-amber-200/90">
+                  {draftVersion.trim() || 'v1.05'} · Build {formatBuildCode(draftBuildNumber)} · Date:{' '}
+                  {draftDate.trim() || formatTodayShortDate()}
+                </span>
+              </div>
+
+              <div className="rounded-xl p-3.5 bg-slate-950/85 border border-amber-400/40 space-y-3 shadow-md">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <label className="space-y-1 block">
+                    <span className="text-[11px] font-bold text-slate-300">
+                      {fr ? 'Version' : 'Version'}
+                    </span>
+                    <input
+                      type="text"
+                      value={draftVersion}
+                      onChange={(e) => setDraftVersion(e.target.value)}
+                      placeholder="v1.05"
+                      maxLength={24}
+                      className="w-full min-h-[38px] px-3 rounded-lg bg-slate-900 border border-white/15 text-xs font-mono-num font-bold text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </label>
+
+                  <label className="space-y-1 block">
+                    <span className="text-[11px] font-bold text-slate-300">
+                      {fr ? 'Numéro de Build' : 'Build #'} ({formatBuildCode(draftBuildNumber)})
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={99999}
+                        value={draftBuildNumber}
+                        onChange={(e) =>
+                          setDraftBuildNumber(
+                            Math.max(1, Math.min(99999, parseInt(e.target.value, 10) || 1))
+                          )
+                        }
+                        className="flex-1 min-w-0 min-h-[38px] px-3 rounded-lg bg-slate-900 border border-white/15 text-xs font-mono-num tabular-nums font-bold text-white focus:outline-none focus:border-amber-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDraftBuildNumber((n) => Math.min(99999, n + 1))}
+                        className="min-h-[38px] px-2.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/45 text-amber-200 text-xs font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
+                        title={fr ? 'Augmenter le build de +1' : 'Increment build by +1'}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>1</span>
+                      </button>
+                    </div>
+                  </label>
+
+                  <label className="space-y-1 block">
+                    <span className="text-[11px] font-bold text-slate-300">
+                      {fr ? 'Date affichée' : 'Display Date'}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={draftDate}
+                        onChange={(e) => setDraftDate(e.target.value)}
+                        placeholder="25/12/26"
+                        maxLength={24}
+                        className="flex-1 min-w-0 min-h-[38px] px-3 rounded-lg bg-slate-900 border border-white/15 text-xs font-mono-num tabular-nums font-bold text-white focus:outline-none focus:border-amber-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDraftDate(formatTodayShortDate())}
+                        className="min-h-[38px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                        title={fr ? 'Mettre la date d’aujourd’hui' : "Set to today's date"}
+                      >
+                        <Calendar className="w-3.5 h-3.5 text-amber-300" />
+                        <span>{fr ? 'Auj.' : 'Today'}</span>
+                      </button>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <p className="text-[11px] text-slate-400">
+                    {fr
+                      ? 'Le numéro de Build augmente automatiquement de +1 à chaque nouvelle compilation (dès 001).'
+                      : 'Build number automatically increments by +1 on every new build starting at 001.'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {releaseSavedNotice && (
+                      <span className="text-xs font-extrabold text-emerald-300 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {fr ? 'Enregistré' : 'Saved'}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void forceRefreshInstalledApp()}
+                      className="min-h-[34px] px-3 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      title={
+                        fr
+                          ? 'Vider le cache et charger la dernière version déployée'
+                          : 'Clear cache and load the latest deployed version'
+                      }
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>{fr ? 'Mettre à jour' : 'Refresh App'}</span>
+                    </button>
+                    {localAdminUnlocked && !isVerifiedAdmin && onLockLocalAdmin && (
+                      <button
+                        type="button"
+                        onClick={onLockLocalAdmin}
+                        className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-slate-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>{fr ? 'Masquer Admin' : 'Hide Admin'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleResetReleaseInfo}
+                      className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{fr ? 'Par défaut' : 'Reset'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveReleaseInfo}
+                      className="min-h-[34px] px-3.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-md"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{fr ? 'Enregistrer' : 'Save'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {/* Creator Private Feedback Inbox Card */}
             <div className="space-y-2.5">
               <div className="text-xs font-extrabold text-emerald-300 uppercase tracking-wider">

@@ -41,6 +41,7 @@ import {
   GraduationCap,
   Heart,
   Smartphone,
+  RefreshCw,
 } from 'lucide-react';
 import {
   User as FirebaseUser,
@@ -202,6 +203,8 @@ import {
   saveFeltTheme,
 } from './data/tableThemes';
 import { isAdminFeedbackEmail } from './data/feedback';
+import { ReleaseInfo, formatBuildCode, loadReleaseInfo } from './data/releaseInfo';
+import { forceRefreshInstalledApp } from './utils/pwaUpdate';
 import {
   ActiveMultiplayerSession,
   MultiplayerRoomDoc,
@@ -680,8 +683,49 @@ export default function App() {
   const [cupLeagues, setCupLeagues] = useState<CupLeagueSeason[]>(() => loadCupLeagues());
   const [activeCupMatch, setActiveCupMatch] = useState<ActiveCupMatchContext | null>(null);
   const [showAdminModal, setShowAdminModal] = useState(false);
+  const [localAdminUnlocked, setLocalAdminUnlocked] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('canasta_local_admin_unlocked_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const versionTapRef = useRef<{ count: number; lastTapMs: number }>({ count: 0, lastTapMs: 0 });
+  const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo>(() => loadReleaseInfo());
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const isAppAdmin = isAdminFeedbackEmail(cloudUser?.email, cloudUser?.emailVerified);
+  const canAccessAdmin = isAppAdmin || localAdminUnlocked;
+
+  const handleVersionBuildTap = () => {
+    const now = Date.now();
+    if (now - versionTapRef.current.lastTapMs > 2500) {
+      versionTapRef.current = { count: 1, lastTapMs: now };
+    } else {
+      versionTapRef.current = { count: versionTapRef.current.count + 1, lastTapMs: now };
+    }
+    if (versionTapRef.current.count >= 5) {
+      versionTapRef.current = { count: 0, lastTapMs: 0 };
+      soundFx.playTap();
+      setLocalAdminUnlocked(true);
+      try {
+        window.localStorage.setItem('canasta_local_admin_unlocked_v1', '1');
+      } catch {
+        // ignore storage errors
+      }
+      setShowAdminModal(true);
+    }
+  };
+
+  const handleLockLocalAdmin = () => {
+    setLocalAdminUnlocked(false);
+    setShowAdminModal(false);
+    try {
+      window.localStorage.removeItem('canasta_local_admin_unlocked_v1');
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const [muted, setMuted] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
@@ -4321,9 +4365,19 @@ export default function App() {
                 <span className="block">Gilles Therreault</span>
                 <span className="block">Johanne Boudreault</span>
               </div>
-              <div className="font-mono-num tabular-nums text-[11px] sm:text-xs text-amber-200/90 leading-snug">
-                <span className="block">Version 1.05</span>
-                <span className="block">Date: 25/12/26</span>
+              <div
+                onClick={handleVersionBuildTap}
+                className="font-mono-num tabular-nums text-[11px] sm:text-xs text-amber-200/90 leading-snug select-none cursor-pointer"
+                title={
+                  fr
+                    ? 'Touchez 5 fois pour ouvrir le panneau Admin'
+                    : 'Tap 5 times to open the Admin panel'
+                }
+              >
+                <span className="block">
+                  {releaseInfo.version} · Build {formatBuildCode(releaseInfo.buildNumber)}
+                </span>
+                <span className="block">Date: {releaseInfo.date}</span>
               </div>
               <div className="font-sans text-[10px] sm:text-xs tracking-wide font-extrabold text-yellow-400 pt-0.5 leading-snug">
                 Built with Google AI Studio
@@ -4337,7 +4391,7 @@ export default function App() {
             className="w-full rounded-2xl bg-slate-950/60 border border-white/12 p-1.5 sm:p-2"
           >
             <div
-              className={`grid gap-1.5 sm:gap-2 ${isAppAdmin ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}
+              className={`grid gap-1.5 sm:gap-2 ${canAccessAdmin ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}
             >
               <button
                 type="button"
@@ -4374,7 +4428,7 @@ export default function App() {
                 <Heart className="w-4 h-4 text-sky-300 shrink-0" />
                 {fr ? 'Communauté' : 'Community'}
               </button>
-              {isAppAdmin && (
+              {canAccessAdmin && (
                 <button
                   type="button"
                   onClick={() => setShowAdminModal(true)}
@@ -4622,7 +4676,15 @@ export default function App() {
                   </li>
                 </ol>
               </div>
-              <div className="px-4 py-3 border-t border-white/10 bg-slate-950/70 flex justify-end">
+              <div className="px-4 py-3 border-t border-white/10 bg-slate-950/70 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => void forceRefreshInstalledApp()}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-teal-200 font-bold text-xs sm:text-sm flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4 shrink-0" />
+                  <span>{fr ? 'Mettre à jour l’app' : 'Refresh App'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setIphoneTipModalOpen(false)}
@@ -5033,10 +5095,14 @@ export default function App() {
           }}
         />
         <AdminModal
-          open={showAdminModal && isAppAdmin}
+          open={showAdminModal && canAccessAdmin}
           lang={lang}
           adminEmail={cloudUser?.email ?? null}
           adminEmailVerified={Boolean(cloudUser?.emailVerified)}
+          localAdminUnlocked={localAdminUnlocked}
+          onLockLocalAdmin={handleLockLocalAdmin}
+          releaseInfo={releaseInfo}
+          onReleaseInfoChange={setReleaseInfo}
           onRequestAdminSignIn={() => void handleSignInCloud()}
           onClose={() => setShowAdminModal(false)}
         />
@@ -5401,7 +5467,7 @@ export default function App() {
               <Trophy className="w-4 h-4" />
               <span className="hidden sm:inline">{fr ? 'Ligues' : 'Standings'}</span>
             </button>
-            {isAppAdmin && (
+            {canAccessAdmin && (
               <button
                 type="button"
                 onClick={() => setShowAdminModal(true)}
@@ -6982,10 +7048,14 @@ export default function App() {
         />
       )}
       <AdminModal
-        open={showAdminModal && isAppAdmin}
+        open={showAdminModal && canAccessAdmin}
         lang={lang}
         adminEmail={cloudUser?.email ?? null}
         adminEmailVerified={Boolean(cloudUser?.emailVerified)}
+        localAdminUnlocked={localAdminUnlocked}
+        onLockLocalAdmin={handleLockLocalAdmin}
+        releaseInfo={releaseInfo}
+        onReleaseInfoChange={setReleaseInfo}
         onRequestAdminSignIn={() => void handleSignInCloud()}
         onClose={() => setShowAdminModal(false)}
       />

@@ -5,8 +5,72 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+interface BuildInfoData {
+  version: string;
+  buildNumber: number;
+  date: string;
+}
+
+function readBuildInfoFile(): BuildInfoData {
+  const buildInfoPath = path.resolve(__dirname, 'src/data/buildInfo.json');
+  try {
+    const raw = fs.readFileSync(buildInfoPath, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<BuildInfoData>;
+    const current = Number(parsed.buildNumber);
+    return {
+      version:
+        typeof parsed.version === 'string' && parsed.version.trim()
+          ? parsed.version.trim()
+          : 'v1.05',
+      buildNumber: Number.isFinite(current) && current >= 1 ? Math.floor(current) : 1,
+      date:
+        typeof parsed.date === 'string' && parsed.date.trim()
+          ? parsed.date.trim()
+          : '25/12/26',
+    };
+  } catch {
+    return {version: 'v1.05', buildNumber: 1, date: '25/12/26'};
+  }
+}
+
+function incrementBuildInfoOnBuild(): BuildInfoData {
+  const buildInfoPath = path.resolve(__dirname, 'src/data/buildInfo.json');
+  try {
+    const raw = fs.readFileSync(buildInfoPath, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<BuildInfoData>;
+    const current = Number(parsed.buildNumber);
+    const nextBuildNumber =
+      Number.isFinite(current) && current >= 0 ? Math.floor(current) + 1 : 1;
+    const nextData: BuildInfoData = {
+      version:
+        typeof parsed.version === 'string' && parsed.version.trim()
+          ? parsed.version.trim()
+          : 'v1.05',
+      buildNumber: nextBuildNumber,
+      date:
+        typeof parsed.date === 'string' && parsed.date.trim()
+          ? parsed.date.trim()
+          : '25/12/26',
+    };
+    fs.writeFileSync(buildInfoPath, `${JSON.stringify(nextData, null, 2)}\n`, 'utf-8');
+    return nextData;
+  } catch {
+    return readBuildInfoFile();
+  }
+}
+
+export default defineConfig(({command}) => {
+  const activeBuildInfo =
+    command === 'build' ? incrementBuildInfoOnBuild() : readBuildInfoFile();
+  const builtAt = Date.now();
+  const appBuildId =
+    command === 'build'
+      ? `${activeBuildInfo.version}-b${String(activeBuildInfo.buildNumber).padStart(3, '0')}-${builtAt}`
+      : 'dev';
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(appBuildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -59,8 +123,12 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/__\//],
           globPatterns: ['**/*.{js,css,html,ico,png,webp,svg,woff,woff2}'],
-          globIgnores: ['assets/aistudio/**'],
+          globIgnores: ['assets/aistudio/**', 'version.json'],
           runtimeCaching: [
+            {
+              urlPattern: /\/version\.json(?:\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /\/assets\/aistudio\/.*\.(?:png|jpe?g|webp|svg)$/i,
               handler: 'StaleWhileRevalidate',
@@ -128,6 +196,20 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            const versionPayload = {
+              buildId: appBuildId,
+              version: activeBuildInfo.version,
+              buildNumber: activeBuildInfo.buildNumber,
+              date: activeBuildInfo.date,
+              builtAt,
+            };
+            fs.writeFileSync(
+              path.resolve(distDir, 'version.json'),
+              `${JSON.stringify(versionPayload, null, 2)}\n`,
+              'utf-8'
+            );
           }
         },
       },
