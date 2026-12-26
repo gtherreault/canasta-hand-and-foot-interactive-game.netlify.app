@@ -40,6 +40,7 @@ import {
   Palette,
   GraduationCap,
   Heart,
+  Smartphone,
 } from 'lucide-react';
 import {
   User as FirebaseUser,
@@ -172,6 +173,14 @@ import { StandingsModal, recordCompletedMatch } from './components/StandingsModa
 import { AdminModal } from './components/AdminModal';
 import { IntroSequenceOverlay } from './components/IntroSequenceOverlay';
 import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
+import {
+  PassAndPlayPresetMatch,
+  PassAndPlaySetupModal,
+} from './components/PassAndPlaySetupModal';
+import {
+  PassAndPlayHandoffState,
+  PassAndPlayShield,
+} from './components/PassAndPlayShield';
 import { TeamsManagerModal } from './components/TeamsManagerModal';
 import { FeedbackModal } from './components/FeedbackModal';
 import { ThemePickerModal } from './components/ThemePickerModal';
@@ -197,6 +206,8 @@ import {
   ActiveMultiplayerSession,
   MultiplayerRoomDoc,
   PendingGoOutRequest as MpPendingGoOutRequest,
+  applyMultiplayerCut22Submission,
+  applyMultiplayerFirstPlayerCutSubmission,
   buildMultiplayerRoundState,
   cancelMultiplayerRoom,
   clearActiveMultiplayerSession,
@@ -215,6 +226,15 @@ import {
   submitMultiplayerFirstPlayerCut,
   subscribeToRoom,
 } from './data/multiplayer';
+import {
+  PassAndPlayMatchConfig,
+  buildNextPassAndPlayRoundState,
+  buildPassAndPlayRoundState,
+  getFirstHumanSeatIndex,
+  getNextPendingCut22HumanSeat,
+  getNextPendingFirstCutHumanSeat,
+  isPassAndPlayGame,
+} from './data/passAndPlay';
 import { shouldSkipIntroFromSearch } from './data/introSequence';
 import { renamePlayerInStandingsStore } from './data/botLeague';
 import jgLogo from './assets/images/jg_logo.webp';
@@ -583,8 +603,20 @@ export default function App() {
     { kind: 'meld'; mode: 'new' | 'extend' } | { kind: 'extend'; meldId: string } | null
   >(null);
 
+  const [passAndPlaySetupOpen, setPassAndPlaySetupOpen] = useState(false);
+  const [passAndPlayPreset, setPassAndPlayPreset] = useState<PassAndPlayPresetMatch | null>(null);
+  const [passAndPlaySeatIndex, setPassAndPlaySeatIndex] = useState<0 | 1 | 2 | 3>(0);
+  const [passAndPlayHandoff, setPassAndPlayHandoff] = useState<PassAndPlayHandoffState | null>(null);
+  const latestGameRef = useRef<GameState | null>(null);
+  latestGameRef.current = game;
+
   const isMultiplayer = Boolean(mpSession);
-  const localSeatIndex: 0 | 1 | 2 | 3 = mpSession ? mpSession.seatIndex : 0;
+  const isPassAndPlay = isPassAndPlayGame(game, isMultiplayer);
+  const localSeatIndex: 0 | 1 | 2 | 3 = mpSession
+    ? mpSession.seatIndex
+    : isPassAndPlay
+      ? passAndPlaySeatIndex
+      : 0;
   const seatPerspective = useMemo(() => getSeatPerspective(localSeatIndex), [localSeatIndex]);
   const myTeamId: TeamId = seatPerspective.myTeamId;
   const oppTeamId: TeamId = seatPerspective.oppTeamId;
@@ -593,6 +625,26 @@ export default function App() {
 
   const commitGameState = useCallback(
     (nextState: GameState, pendingReq: MpPendingGoOutRequest | null = null) => {
+      const prev = latestGameRef.current;
+      if (!mpSession && isPassAndPlayGame(nextState, false) && nextState.status === 'PLAYING') {
+        const nextIdx = nextState.currentPlayerIndex as 0 | 1 | 2 | 3;
+        const nextPlayer = nextState.players[nextIdx];
+        const turnHandedToHuman =
+          Boolean(nextPlayer?.isHuman) &&
+          (prev?.status !== 'PLAYING' || prev?.currentPlayerIndex !== nextIdx);
+        if (turnHandedToHuman) {
+          setPassAndPlaySeatIndex(nextIdx);
+          setSelectedIds([]);
+          setWildPairings({});
+          setActiveHint(null);
+          setImpureBuilderOpen(false);
+          setPassAndPlayHandoff({
+            reason: 'TURN',
+            targetSeatIndex: nextIdx,
+            lastActionText: lang === 'fr' ? nextState.lastActionTextFr : nextState.lastActionText,
+          });
+        }
+      }
       setGame(nextState);
       if (mpSession) {
         void pushRoomGameState(mpSession.roomCode, nextState, pendingReq).catch((err) => {
@@ -600,7 +652,7 @@ export default function App() {
         });
       }
     },
-    [mpSession]
+    [mpSession, lang]
   );
 
   useEffect(() => {
@@ -1168,13 +1220,14 @@ export default function App() {
       return next;
     });
 
-    recordCompletedMatch(game, customPlayers, { isMultiplayer });
+    const multiHumanMode = isMultiplayer || isPassAndPlay;
+    recordCompletedMatch(game, customPlayers, { isMultiplayer: multiHumanMode });
 
     const matchLogEntry = buildMatchLogEntryFromGame({
       game,
       customPlayers,
       myTeamId,
-      isMultiplayer,
+      isMultiplayer: multiHumanMode,
       roomCode: mpRoom?.roomCode ?? null,
       tournamentId: mpRoom?.tournamentId ?? null,
       tournamentName: mpRoom?.tournamentName ?? null,
@@ -1209,12 +1262,12 @@ export default function App() {
       const currentLeagues = cupLeagues.length > 0 ? cupLeagues : loadCupLeagues();
       const targetLeague = currentLeagues.find((l) => l.id === activeCupMatch.leagueId);
       if (targetLeague) {
-        const homeScore = isMultiplayer
+        const homeScore = multiHumanMode
           ? game.teamScores.team1
           : activeCupMatch.localUserOnHome
             ? game.teamScores.team1
             : game.teamScores.team2;
-        const awayScore = isMultiplayer
+        const awayScore = multiHumanMode
           ? game.teamScores.team2
           : activeCupMatch.localUserOnHome
             ? game.teamScores.team2
@@ -1259,6 +1312,7 @@ export default function App() {
     game,
     customPlayers,
     isMultiplayer,
+    isPassAndPlay,
     myTeamId,
     oppTeamId,
     mpSession,
@@ -1340,7 +1394,7 @@ export default function App() {
   // Automated Bot Turn Loop (solo: runs locally; multiplayer: host runs AI seats and syncs to Firestore)
   useEffect(() => {
     if (!game || game.status !== 'PLAYING') return;
-    if (showIntroSequence || botPaused || quitConfirmOpen || game.pendingGoOutRequest) return;
+    if (showIntroSequence || botPaused || quitConfirmOpen || game.pendingGoOutRequest || passAndPlayHandoff) return;
     if (mpSession && (!isMpHost || mpRoom?.pendingGoOutRequest)) return;
     const current = game.players[game.currentPlayerIndex];
     if (!current || current.isHuman) return;
@@ -1357,6 +1411,7 @@ export default function App() {
     showIntroSequence,
     botPaused,
     quitConfirmOpen,
+    passAndPlayHandoff,
     mpSession,
     isMpHost,
     mpRoom?.pendingGoOutRequest,
@@ -1764,6 +1819,21 @@ export default function App() {
     setMpInitialJoinSeat(undefined);
     setMpInitialJoinPlayerName(undefined);
     setMpLobbyOpen(true);
+  };
+
+  const handlePassAndPlayWithTeams = (team1: SavedTeamName, team2: SavedTeamName) => {
+    setActiveCupMatch(null);
+    setPassAndPlayPreset({
+      team1Name: team1.name,
+      team2Name: team2.name,
+      team1Players: team1.memberNames,
+      team2Players: team2.memberNames,
+      team1IsHuman: team1.category === 'human',
+      team2IsHuman: team2.category === 'human',
+      bannerLabel: `${team1.name} (${team1.memberNames.join(' & ') || 'Team 1'}) vs ${team2.name} (${team2.memberNames.join(' & ') || 'Team 2'})`,
+    });
+    setTeamSetupModalOpen(false);
+    setPassAndPlaySetupOpen(true);
   };
 
   const handleSaveHumanTeamName = (rawName: string) => {
@@ -2491,6 +2561,65 @@ export default function App() {
     setMpLobbyOpen(true);
   };
 
+  const handlePlayPassAndPlayCupMatch = (ctx: ActiveCupMatchContext) => {
+    setActiveCupMatch(ctx);
+    setShowStandingsModal(false);
+    setStandingsTournamentSlug(null);
+    setMpSession(null);
+    setMpRoom(null);
+    setPassAndPlayHandoff(null);
+    setPassAndPlayPreset({
+      team1Name: ctx.homeTeamName,
+      team2Name: ctx.awayTeamName,
+      team1Players: ctx.homePlayers,
+      team2Players: ctx.awayPlayers,
+      team1IsHuman: ctx.homeTeamType === 'human',
+      team2IsHuman: ctx.awayTeamType === 'human',
+      bannerLabel: `${ctx.label} · ${ctx.homeTeamName} vs ${ctx.awayTeamName}`,
+    });
+    setPassAndPlaySetupOpen(true);
+  };
+
+  const handleStartPassAndPlayMatch = (config: PassAndPlayMatchConfig) => {
+    soundFx.playMeld();
+    setMpSession(null);
+    setMpRoom(null);
+    setPassAndPlaySetupOpen(false);
+    setPassAndPlayPreset(null);
+    setPassAndPlayHandoff(null);
+    setSelectedIds([]);
+    clearJustDrawn();
+    setTableViewOpen(false);
+    setBotPaused(false);
+    setRuleAlert(null);
+    setHumanGoOutApproved(null);
+    setActiveHint(null);
+    setWildPairings({});
+    setImpureBuilderOpen(false);
+    setQuitConfirmOpen(false);
+    setPartnerAskModal(null);
+    setTurnMeldHistory([]);
+    setMeldTab('both');
+    setRoundStatsModalOpen(false);
+    setStatusStripCollapsed(false);
+    setFootPopup(null);
+    setActionLogOpen(false);
+    setSeenActionIds([]);
+    setPendingMeldChoiceRanks(null);
+
+    const fresh = buildPassAndPlayRoundState({
+      config,
+      roundNumber: 1,
+      teamScores: { team1: 0, team2: 0 },
+      roundHistory: [],
+      dealerOffset: 0,
+      savedPhotos: savedPlayerPhotos,
+      customPlayers,
+    });
+    setPassAndPlaySeatIndex(getFirstHumanSeatIndex(fresh));
+    setGame(fresh);
+  };
+
   const resumeSavedMatch = () => {
     if (!savedGame) return;
     soundFx.playTap();
@@ -2521,6 +2650,33 @@ export default function App() {
       }
     }
     prevInFootRef.current = syncedGame.players.map((p) => p.inFoot);
+    if (isPassAndPlayGame(syncedGame, false)) {
+      if (syncedGame.status === 'CUT_DECK') {
+        setPassAndPlaySeatIndex(
+          getNextPendingCut22HumanSeat(syncedGame) ??
+            getNextPendingFirstCutHumanSeat(syncedGame) ??
+            getFirstHumanSeatIndex(syncedGame)
+        );
+        setPassAndPlayHandoff(null);
+      } else if (syncedGame.status === 'PLAYING') {
+        const curIdx = syncedGame.currentPlayerIndex as 0 | 1 | 2 | 3;
+        if (syncedGame.players[curIdx]?.isHuman) {
+          setPassAndPlaySeatIndex(curIdx);
+          setPassAndPlayHandoff({
+            reason: 'TURN',
+            targetSeatIndex: curIdx,
+            lastActionText: fr ? syncedGame.lastActionTextFr : syncedGame.lastActionText,
+          });
+        } else {
+          setPassAndPlaySeatIndex(getFirstHumanSeatIndex(syncedGame));
+          setPassAndPlayHandoff(null);
+        }
+      } else {
+        setPassAndPlayHandoff(null);
+      }
+    } else {
+      setPassAndPlayHandoff(null);
+    }
     setGame(syncedGame);
   };
 
@@ -2628,6 +2784,7 @@ export default function App() {
     setActionLogOpen(false);
     setPendingMeldChoiceRanks(null);
     setActiveCupMatch(null);
+    setPassAndPlayHandoff(null);
     setGame(null);
   };
 
@@ -2686,6 +2843,19 @@ export default function App() {
       return;
     }
 
+    // Offline Pass & Play human partner approval via Privacy Handoff Shield
+    if (!mpSession && isPassAndPlay && partner?.isHuman) {
+      const hp = game.players[localSeatIndex];
+      setPassAndPlayHandoff({
+        reason: 'GO_OUT_ASK',
+        targetSeatIndex: partnerSeatIndex,
+        requesterSeatIndex: localSeatIndex,
+        requesterName: hp?.name ?? 'Player',
+        pendingFinish,
+      });
+      return;
+    }
+
     const reply = evaluateBotPartnerGoOutAnswer(game, partnerSeatIndex);
     setHumanGoOutApproved(reply.approved);
     let reasonText = fr ? reply.reasonFr : reply.reasonEn;
@@ -2705,6 +2875,53 @@ export default function App() {
       message: reasonText,
       pendingFinish: reply.approved ? pendingFinish : undefined,
     });
+  };
+
+  const handlePassAndPlayPartnerGoOutAnswer = (approved: boolean) => {
+    if (!game || !passAndPlayHandoff || passAndPlayHandoff.reason !== 'GO_OUT_ASK') return;
+    soundFx.playTap();
+    const partnerName = game.players[passAndPlayHandoff.targetSeatIndex]?.name || 'Partner';
+    setPassAndPlayHandoff({
+      reason: 'GO_OUT_REPLY',
+      targetSeatIndex: passAndPlayHandoff.requesterSeatIndex,
+      partnerName,
+      approved,
+      pendingFinish: passAndPlayHandoff.pendingFinish,
+    });
+  };
+
+  const handleConfirmPassAndPlayShield = () => {
+    if (!passAndPlayHandoff) return;
+    soundFx.playTap();
+    const currentHandoff = passAndPlayHandoff;
+    setPassAndPlayHandoff(null);
+
+    if (currentHandoff.reason === 'GO_OUT_REPLY' && game) {
+      setHumanGoOutApproved(currentHandoff.approved);
+      let msg = currentHandoff.approved
+        ? fr
+          ? `${currentHandoff.partnerName} a dit OUI — vous pouvez terminer la manche !`
+          : `${currentHandoff.partnerName} said YES — you may finish the round!`
+        : fr
+          ? `${currentHandoff.partnerName} a dit NON — gardez au moins une carte et continuez à jouer.`
+          : `${currentHandoff.partnerName} said NO — keep at least 1 card and continue playing.`;
+
+      const hp = game.players[currentHandoff.targetSeatIndex];
+      if (!currentHandoff.approved && hp?.inFoot && hp.foot.length === 1 && turnMeldHistory.length > 0) {
+        const restored = turnMeldHistory[turnMeldHistory.length - 1];
+        setTurnMeldHistory((prev) => prev.slice(0, -1));
+        setSelectedIds([]);
+        setGame(restored);
+        msg = fr
+          ? `${currentHandoff.partnerName} a dit NON. Vos dernières cartes placées ont été remises en main pour défausser validement.`
+          : `${currentHandoff.partnerName} said NO. Your last placed cards were returned to your hand so you can end your turn cleanly.`;
+      }
+      setPartnerAskModal({
+        approved: currentHandoff.approved,
+        message: msg,
+        pendingFinish: currentHandoff.approved ? currentHandoff.pendingFinish : undefined,
+      });
+    }
   };
 
   const handleReturnLastTurnMelds = () => {
@@ -2748,6 +2965,18 @@ export default function App() {
       });
       return;
     }
+    if (isPassAndPlay) {
+      if (Math.round(cutCount) === 22) soundFx.playCanasta();
+      else soundFx.playMeld();
+      const updated = applyMultiplayerCut22Submission(game, localSeatIndex, cutCount);
+      const nextSeat =
+        getNextPendingCut22HumanSeat(updated) ??
+        getNextPendingFirstCutHumanSeat(updated) ??
+        getFirstHumanSeatIndex(updated);
+      setPassAndPlaySeatIndex(nextSeat);
+      commitGameState(updated);
+      return;
+    }
     const resolved = resolveCutPhase(game, cutCount);
     const humanBonus = resolved.players[localSeatIndex]?.bonusEarned;
     if (humanBonus) soundFx.playCanasta();
@@ -2756,7 +2985,16 @@ export default function App() {
   };
 
   const handleSubmitMpFirstPlayerCut = (cutIndex: number) => {
-    if (!game || game.status !== 'CUT_DECK' || !isMultiplayer || !mpSession) return;
+    if (!game || game.status !== 'CUT_DECK') return;
+    if (isPassAndPlay) {
+      const updated = applyMultiplayerFirstPlayerCutSubmission(game, localSeatIndex, cutIndex);
+      const nextSeat =
+        getNextPendingFirstCutHumanSeat(updated) ?? getFirstHumanSeatIndex(updated);
+      setPassAndPlaySeatIndex(nextSeat);
+      commitGameState(updated);
+      return;
+    }
+    if (!isMultiplayer || !mpSession) return;
     void submitMultiplayerFirstPlayerCut(mpSession.roomCode, localSeatIndex, cutIndex).then(
       (updated) => {
         if (updated) setGame(updated);
@@ -3893,6 +4131,18 @@ export default function App() {
       return;
     }
 
+    if (isPassAndPlay) {
+      const nextRoundState = buildNextPassAndPlayRoundState(
+        game,
+        savedPlayerPhotos,
+        customPlayers
+      );
+      setPassAndPlaySeatIndex(getFirstHumanSeatIndex(nextRoundState));
+      setPassAndPlayHandoff(null);
+      setGame(nextRoundState);
+      return;
+    }
+
     const botNames: [string, string, string] = [
       game.players[1].name,
       game.players[2].name,
@@ -4250,6 +4500,25 @@ export default function App() {
                 {fr
                   ? 'Jouer avec Amis · Code de salle (2–4 joueurs)'
                   : 'Play with Friends · Room Code (2–4 Players)'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="pass-and-play-btn"
+              onClick={() => {
+                soundFx.playTap();
+                setActiveCupMatch(null);
+                setPassAndPlayPreset(null);
+                setPassAndPlaySetupOpen(true);
+              }}
+              className="w-full min-h-[46px] px-4 rounded-2xl bg-amber-400/15 hover:bg-amber-400/25 active:scale-[0.99] border border-amber-400/55 text-amber-100 font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-md transition-all cursor-pointer"
+            >
+              <Smartphone className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>
+                {fr
+                  ? 'Passer & Jouer · Hors ligne (1 appareil, 2–4 joueurs)'
+                  : 'Pass & Play · Offline (1 Device, 2–4 Players)'}
               </span>
             </button>
 
@@ -4629,10 +4898,26 @@ export default function App() {
           onResetPhoto={handleResetPlayerToDefaultAvatar}
           onOpenAvatarManager={() => setAvatarPhotosModalOpen(true)}
           onHostMatchWithTeams={handleHostMatchWithTeams}
+          onPassAndPlayWithTeams={handlePassAndPlayWithTeams}
           onClose={() => {
             soundFx.playTap();
             setTeamSetupModalOpen(false);
           }}
+        />
+
+        <PassAndPlaySetupModal
+          open={passAndPlaySetupOpen}
+          lang={lang}
+          humanSetup={humanSetup}
+          customPlayers={customPlayers}
+          savedTeams={savedTeamNames}
+          savedPlayerPhotos={savedPlayerPhotos}
+          presetMatch={passAndPlayPreset}
+          onClose={() => {
+            setPassAndPlaySetupOpen(false);
+            setPassAndPlayPreset(null);
+          }}
+          onStartMatch={handleStartPassAndPlayMatch}
         />
 
         <RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)} lang={lang} />
@@ -4651,6 +4936,7 @@ export default function App() {
           onDeleteCupLeague={handleDeleteCupLeague}
           onPlaySoloCupMatch={handlePlaySoloCupMatch}
           onPlayMultiplayerCupMatch={handlePlayMultiplayerCupMatch}
+          onPlayPassAndPlayCupMatch={handlePlayPassAndPlayCupMatch}
           onDeleteCloudMatchLog={handleDeleteCloudMatchLog}
           onClearHumanCareerStats={handleClearHumanCareerStats}
           onClose={() => {
@@ -5697,42 +5983,53 @@ export default function App() {
           {/* Fanned Touch Card Row + Bottom-Right Dynamic Slot (Deck/Draw ↔ Stacked Meld/Undo/Discard) */}
           <div className="flex items-end gap-2">
             <div className="flex-1 min-w-0 flex items-end overflow-x-auto no-scrollbar pt-3 pb-0.5 px-1 min-h-[96px] sm:min-h-[108px]">
-              {humanActiveCards.map((card, index) => {
-                const wild = isWildCard(card);
-                const pairedRank = wild ? wildPairings[card.id] : undefined;
-                const isDropTarget = Boolean(
-                  handWildDrag && !wild && !isThreeCard(card) && handWildDrag.overRank === card.rank
-                );
-                const isCoachSuggested = Boolean(
-                  coachMode &&
-                    isHumanTurn &&
-                    coachHint?.cardIds &&
-                    coachHint.cardIds.includes(card.id)
-                );
+              {isPassAndPlay && !isHumanTurn && game.status === 'PLAYING' ? (
+                <div className="w-full min-h-[84px] rounded-xl bg-slate-950/75 border border-emerald-400/30 px-4 py-3 flex items-center justify-center gap-2.5 text-xs font-bold text-emerald-100">
+                  <Shield className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span>
+                    {fr
+                      ? `Cartes masquées · Tour de ${game.players[game.currentPlayerIndex]?.name ?? 'Bot'}...`
+                      : `Cards hidden · ${game.players[game.currentPlayerIndex]?.name ?? 'Bot'}'s turn...`}
+                  </span>
+                </div>
+              ) : (
+                humanActiveCards.map((card, index) => {
+                  const wild = isWildCard(card);
+                  const pairedRank = wild ? wildPairings[card.id] : undefined;
+                  const isDropTarget = Boolean(
+                    handWildDrag && !wild && !isThreeCard(card) && handWildDrag.overRank === card.rank
+                  );
+                  const isCoachSuggested = Boolean(
+                    coachMode &&
+                      isHumanTurn &&
+                      coachHint?.cardIds &&
+                      coachHint.cardIds.includes(card.id)
+                  );
 
-                return (
-                  <PlayingCard
-                    key={card.id}
-                    card={card}
-                    overlap={index > 0}
-                    selected={selectedIds.includes(card.id)}
-                    justDrawn={justDrawnIds.includes(card.id)}
-                    coachSuggested={isCoachSuggested}
-                    dataDropRank={!wild ? card.rank : undefined}
-                    pairedBadge={pairedRank ? `→${pairedRank}` : undefined}
-                    dropTargetActive={isDropTarget}
-                    isDragging={handWildDrag?.card.id === card.id}
-                    touchDragEnabled={wild && isHumanTurn && game.turnPhase === 'PLAY'}
-                    onPointerDown={
-                      wild && isHumanTurn && game.turnPhase === 'PLAY'
-                        ? (e) => handleHandWildPointerDown(card, e)
-                        : undefined
-                    }
-                    onClick={() => toggleCardSelect(card.id)}
-                    size="lg"
-                  />
-                );
-              })}
+                  return (
+                    <PlayingCard
+                      key={card.id}
+                      card={card}
+                      overlap={index > 0}
+                      selected={selectedIds.includes(card.id)}
+                      justDrawn={justDrawnIds.includes(card.id)}
+                      coachSuggested={isCoachSuggested}
+                      dataDropRank={!wild ? card.rank : undefined}
+                      pairedBadge={pairedRank ? `→${pairedRank}` : undefined}
+                      dropTargetActive={isDropTarget}
+                      isDragging={handWildDrag?.card.id === card.id}
+                      touchDragEnabled={wild && isHumanTurn && game.turnPhase === 'PLAY'}
+                      onPointerDown={
+                        wild && isHumanTurn && game.turnPhase === 'PLAY'
+                          ? (e) => handleHandWildPointerDown(card, e)
+                          : undefined
+                      }
+                      onClick={() => toggleCardSelect(card.id)}
+                      size="lg"
+                    />
+                  );
+                })
+              )}
             </div>
 
             {/* Bottom-Right Dynamic Slot: Stacked Meld/Undo/Discard during PLAY; Deck/Draw otherwise */}
@@ -6354,7 +6651,8 @@ export default function App() {
           onFirstPlayerCutSound={handleFirstPlayerCutSound}
           lang={lang}
           localSeatIndex={localSeatIndex}
-          isMultiplayer={isMultiplayer}
+          isMultiplayer={isMultiplayer || isPassAndPlay}
+          isPassAndPlay={isPassAndPlay}
           mpCut22Submissions={game.mpCut22Submissions}
           mpFirstPlayerCut={game.mpFirstPlayerCut}
           onSubmitMpFirstPlayerCut={handleSubmitMpFirstPlayerCut}
@@ -6564,6 +6862,7 @@ export default function App() {
         onDeleteCupLeague={handleDeleteCupLeague}
         onPlaySoloCupMatch={handlePlaySoloCupMatch}
         onPlayMultiplayerCupMatch={handlePlayMultiplayerCupMatch}
+        onPlayPassAndPlayCupMatch={handlePlayPassAndPlayCupMatch}
         onDeleteCloudMatchLog={handleDeleteCloudMatchLog}
         onClearHumanCareerStats={handleClearHumanCareerStats}
         onClose={() => {
@@ -6571,6 +6870,29 @@ export default function App() {
           setStandingsTournamentSlug(null);
         }}
       />
+      <PassAndPlaySetupModal
+        open={passAndPlaySetupOpen}
+        lang={lang}
+        humanSetup={humanSetup}
+        customPlayers={customPlayers}
+        savedTeams={savedTeamNames}
+        savedPlayerPhotos={savedPlayerPhotos}
+        presetMatch={passAndPlayPreset}
+        onClose={() => {
+          setPassAndPlaySetupOpen(false);
+          setPassAndPlayPreset(null);
+        }}
+        onStartMatch={handleStartPassAndPlayMatch}
+      />
+      {isPassAndPlay && passAndPlayHandoff && game && (
+        <PassAndPlayShield
+          handoff={passAndPlayHandoff}
+          game={game}
+          lang={lang}
+          onConfirmReady={handleConfirmPassAndPlayShield}
+          onPartnerGoOutAnswer={handlePassAndPlayPartnerGoOutAnswer}
+        />
+      )}
       <AdminModal
         open={showAdminModal && isAppAdmin}
         lang={lang}

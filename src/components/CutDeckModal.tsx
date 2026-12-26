@@ -40,6 +40,7 @@ interface CutDeckModalProps {
   lang: Language;
   localSeatIndex?: 0 | 1 | 2 | 3;
   isMultiplayer?: boolean;
+  isPassAndPlay?: boolean;
   mpCut22Submissions?: Record<string, number>;
   mpFirstPlayerCut?: MultiplayerFirstPlayerCutState | null;
   onSubmitMpFirstPlayerCut?: (cutIndex: number) => void;
@@ -73,6 +74,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
   lang,
   localSeatIndex = 0,
   isMultiplayer = false,
+  isPassAndPlay = false,
   mpCut22Submissions,
   mpFirstPlayerCut,
   onSubmitMpFirstPlayerCut,
@@ -109,10 +111,17 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
   const humanDeckLen = Math.max(1, players?.[mySeat]?.personalDeck?.length ?? personalDeckCount);
 
   useEffect(() => {
+    if (!isPassAndPlay) return;
+    setShuffleCount(0);
+    setIsReady(false);
+    setCutGuess(15 + Math.floor(Math.random() * 14));
+  }, [isPassAndPlay, mySeat]);
+
+  useEffect(() => {
     if (inFirstPlayerCut) {
       setHumanPileCutPos(Math.max(1, Math.min(humanDeckLen, Math.floor(humanDeckLen / 2))));
     }
-  }, [inFirstPlayerCut, humanDeckLen]);
+  }, [inFirstPlayerCut, humanDeckLen, mySeat]);
 
   // Play win/tie audio on all phones in multiplayer when a synced first-player cut attempt resolves
   useEffect(() => {
@@ -343,6 +352,22 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
             )}
           </div>
         </div>
+
+        {isPassAndPlay && players?.[mySeat] && ((!hasCut && !myCut22Submitted) || (inFirstPlayerCut && !hasWinner && humanInContention)) && (
+          <div className="rounded-xl bg-amber-400/15 border border-amber-400/50 px-3.5 py-2.5 flex items-center gap-3">
+            <PlayerAvatar player={players[mySeat]} size="xs" active />
+            <div className="min-w-0 flex-1 text-left">
+              <div className="text-[11px] font-bold text-amber-200/90">
+                {fr ? 'Passer & Jouer · À couper maintenant' : 'Pass & Play · Cutting Now'}
+              </div>
+              <div className="text-sm font-extrabold text-white truncate">
+                {fr
+                  ? `C’est au tour de ${players[mySeat].name}`
+                  : `${players[mySeat].name}'s turn to cut`}
+              </div>
+            </div>
+          </div>
+        )}
 
         <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
           {inFirstPlayerCut

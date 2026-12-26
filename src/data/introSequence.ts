@@ -17,9 +17,9 @@ export interface IntroSlideConfig {
 export const INTRO_LOGO_IMAGE_SRC =
   '/assets/aistudio/95441706-B788-43AC-B7D7-7BB880AD11EB_e6114af4.png';
 
-export const INTRO_LOGO_DURATION_MS = 2600;
-export const INTRO_SLIDE_DURATION_MS = 3200;
-export const INTRO_FINAL_AUTO_CONTINUE_MS = 10_000;
+export const INTRO_LOGO_DURATION_MS = 1600;
+export const INTRO_SLIDE_DURATION_MS = 1500;
+export const INTRO_FINAL_AUTO_CONTINUE_MS = 4000;
 
 export const INTRO_LOGO_MESSAGES: Record<Language, readonly string[]> = {
   en: [

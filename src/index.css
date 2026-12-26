@@ -113,21 +113,21 @@
 }
 
 .animate-intro-brick-drop {
-  animation: introBrickDrop 0.75s cubic-bezier(0.25, 1, 0.5, 1) forwards;
+  animation: introBrickDrop 0.5s cubic-bezier(0.25, 1, 0.5, 1) forwards;
 }
 
 .animate-intro-slide-reveal {
-  animation: introSlideReveal 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: introSlideReveal 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .animate-intro-logo-bar {
   transform-origin: left center;
-  animation: introProgressScale 2.6s linear forwards;
+  animation: introProgressScale 1.6s linear forwards;
 }
 
 .animate-intro-slide-bar {
   transform-origin: left center;
-  animation: introProgressScale 3.2s linear forwards;
+  animation: introProgressScale 1.5s linear forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

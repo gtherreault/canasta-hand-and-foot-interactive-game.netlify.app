@@ -88,6 +88,7 @@ export interface StandingsModalProps {
   onDeleteCupLeague?: (leagueId: string) => void;
   onPlaySoloCupMatch?: (ctx: ActiveCupMatchContext) => void;
   onPlayMultiplayerCupMatch?: (ctx: ActiveCupMatchContext) => void;
+  onPlayPassAndPlayCupMatch?: (ctx: ActiveCupMatchContext) => void;
   onDeleteCloudMatchLog?: (matchId: string) => void;
   onClearHumanCareerStats?: () => void;
   onClose: () => void;
@@ -108,6 +109,7 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
   onDeleteCupLeague,
   onPlaySoloCupMatch,
   onPlayMultiplayerCupMatch,
+  onPlayPassAndPlayCupMatch,
   onDeleteCloudMatchLog,
   onClearHumanCareerStats,
   onClose,
@@ -644,6 +646,9 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
             onDeleteLeague={(id) => onDeleteCupLeague?.(id)}
             onPlaySoloCupMatch={(ctx) => onPlaySoloCupMatch?.(ctx)}
             onPlayMultiplayerCupMatch={(ctx) => onPlayMultiplayerCupMatch?.(ctx)}
+            onPlayPassAndPlayCupMatch={
+              onPlayPassAndPlayCupMatch ? (ctx) => onPlayPassAndPlayCupMatch(ctx) : undefined
+            }
             onNotify={flashNotice}
           />
         ) : activeTab === 'log' && selectedLeague === null && activeTournament === null ? (

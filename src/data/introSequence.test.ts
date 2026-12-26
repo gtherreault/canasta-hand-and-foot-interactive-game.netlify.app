@@ -46,12 +46,12 @@ test('getNextIntroStep advances from logo through each slide and transitions cle
   assert.deepEqual(getNextIntroStep(finished), finished);
 });
 
-test('10-second auto-continue constant, localized labels, and autostart query helper work correctly', () => {
-  assert.equal(INTRO_FINAL_AUTO_CONTINUE_MS, 10_000);
+test('fast auto-continue constant, localized labels, and autostart query helper work correctly', () => {
+  assert.equal(INTRO_FINAL_AUTO_CONTINUE_MS, 4000);
   assert.equal(getIntroContinueLabel('en'), 'Continue');
   assert.equal(getIntroContinueLabel('fr'), 'Continuer');
-  assert.equal(getIntroAutoContinueLabel('en', 10), 'Entering app automatically in 10s...');
-  assert.equal(getIntroAutoContinueLabel('fr', 5), 'Entrée automatique dans 5 s...');
+  assert.equal(getIntroAutoContinueLabel('en', 4), 'Entering app automatically in 4s...');
+  assert.equal(getIntroAutoContinueLabel('fr', 4), 'Entrée automatique dans 4 s...');
   assert.equal(shouldSkipIntroFromSearch('?autostart=1'), true);
   assert.equal(shouldSkipIntroFromSearch('?skipIntro=1'), true);
   assert.equal(shouldSkipIntroFromSearch(''), false);

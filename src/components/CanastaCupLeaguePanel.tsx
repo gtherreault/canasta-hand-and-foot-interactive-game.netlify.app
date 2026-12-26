@@ -8,6 +8,7 @@ import {
   Play,
   Plus,
   Printer,
+  Smartphone,
   Trash2,
   Trophy,
   Users,
@@ -49,6 +50,7 @@ export interface CanastaCupLeaguePanelProps {
   onDeleteLeague: (leagueId: string) => void;
   onPlaySoloCupMatch: (ctx: ActiveCupMatchContext) => void;
   onPlayMultiplayerCupMatch: (ctx: ActiveCupMatchContext) => void;
+  onPlayPassAndPlayCupMatch?: (ctx: ActiveCupMatchContext) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -64,6 +66,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
   onDeleteLeague,
   onPlaySoloCupMatch,
   onPlayMultiplayerCupMatch,
+  onPlayPassAndPlayCupMatch,
   onNotify,
 }) => {
   const fr = lang === 'fr';
@@ -895,6 +898,27 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                     <Wifi className="w-3.5 h-3.5" />
                     <span>{fr ? 'En ligne' : 'Online'}</span>
                   </button>
+                  {onPlayPassAndPlayCupMatch && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPlayPassAndPlayCupMatch(
+                          buildMatchContext(
+                            activeLeague,
+                            'PLAYOFF',
+                            series.id,
+                            high,
+                            low,
+                            `${series.label} · ${fr ? 'Match' : 'Game'} ${nextGameNumber}`
+                          )
+                        )
+                      }
+                      className="min-h-[36px] px-2.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/45 text-amber-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>{fr ? 'Passer & Jouer' : 'Pass & Play'}</span>
+                    </button>
+                  )}
                 </>
               )}
 
@@ -1505,6 +1529,28 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                                           <span>{fr ? 'Amis' : 'Friends'}</span>
                                         </button>
                                       </>
+                                    )}
+
+                                    {!isBotVsBot && onPlayPassAndPlayCupMatch && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onPlayPassAndPlayCupMatch(
+                                            buildMatchContext(
+                                              activeLeague,
+                                              'REGULAR',
+                                              fix.id,
+                                              home,
+                                              away,
+                                              `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
+                                            )
+                                          )
+                                        }
+                                        className="min-h-[34px] px-2.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/45 text-amber-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Smartphone className="w-3.5 h-3.5" />
+                                        <span>{fr ? 'Passer & Jouer' : 'Pass & Play'}</span>
+                                      </button>
                                     )}
 
                                     <button

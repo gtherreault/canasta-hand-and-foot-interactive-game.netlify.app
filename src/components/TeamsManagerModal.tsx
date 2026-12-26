@@ -9,6 +9,7 @@ import {
   RotateCcw,
   Save,
   Shuffle,
+  Smartphone,
   Trash2,
   UserPlus,
   Users,
@@ -101,6 +102,7 @@ export interface TeamsManagerModalProps {
   onResetPhoto: (playerName: string) => void;
   onOpenAvatarManager: () => void;
   onHostMatchWithTeams: (team1: SavedTeamName, team2: SavedTeamName) => void;
+  onPassAndPlayWithTeams?: (team1: SavedTeamName, team2: SavedTeamName) => void;
   onClose: () => void;
 }
 
@@ -139,6 +141,7 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
   onResetPhoto,
   onOpenAvatarManager,
   onHostMatchWithTeams,
+  onPassAndPlayWithTeams,
   onClose,
 }) => {
   const fr = lang === 'fr';
@@ -567,7 +570,7 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                           : `Conflict: ${dupCheck.duplicateNames.join(', ')} is on both teams.`}
                       </div>
                     )}
-                    <div className="flex items-center justify-end gap-2">
+                    <div className="flex items-center justify-end gap-2 flex-wrap">
                       <button
                         type="button"
                         onClick={() => setHostMatchTeam1Id(null)}
@@ -575,6 +578,21 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                       >
                         {fr ? 'Annuler' : 'Cancel'}
                       </button>
+                      {onPassAndPlayWithTeams && (
+                        <button
+                          type="button"
+                          disabled={!selectedOpponent || !dupCheck.ok}
+                          onClick={() => {
+                            if (selectedOpponent && dupCheck.ok) {
+                              onPassAndPlayWithTeams(team, selectedOpponent);
+                            }
+                          }}
+                          className="min-h-[34px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Smartphone className="w-3.5 h-3.5" />
+                          <span>{fr ? 'Passer & Jouer (Hors ligne)' : 'Pass & Play (Offline)'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={!selectedOpponent || !dupCheck.ok}
