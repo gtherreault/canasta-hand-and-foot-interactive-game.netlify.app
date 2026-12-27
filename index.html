@@ -8,8 +8,29 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Canasta" />
     <meta name="theme-color" content="#082A1A" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <script>
+      (function () {
+        try {
+          if (new URLSearchParams(window.location.search).get('launch') === 'safari') {
+            var meta = document.querySelector('meta[name="apple-mobile-web-app-capable"]');
+            if (meta) meta.remove();
+            document.addEventListener('DOMContentLoaded', function () {
+              var manifest = document.querySelector('link[rel="manifest"]');
+              if (manifest) {
+                manifest.setAttribute('href', '/manifest-browser.webmanifest');
+              } else {
+                var link = document.createElement('link');
+                link.rel = 'manifest';
+                link.href = '/manifest-browser.webmanifest';
+                document.head.appendChild(link);
+              }
+            });
+          }
+        } catch (_) {}
+      })();
+    </script>
     <title>Canasta • Hand and Foot 1.05</title>
     <meta name="description" content="Playable iPhone-first Canasta Hand and Foot card game built around the Rimouski scoring rules." />
     <meta property="og:title" content="Canasta • Hand and Foot 1.05" />
@@ -22,6 +43,80 @@
   </head>
   <body class="bg-[#062415] text-slate-50 antialiased selection:bg-emerald-500/30">
     <div id="root"></div>
+    <script>
+      (function () {
+        window.__CANASTA_BOOTED__ = false;
+        var KEY = 'canasta_boot_recover_ts';
+        function clearAndReload() {
+          var finish = function () {
+            try {
+              var u = new URL(window.location.href);
+              u.searchParams.set('_r', String(Date.now()));
+              window.location.replace(u.toString());
+            } catch (_) {
+              window.location.reload();
+            }
+          };
+          var tasks = [];
+          try {
+            if ('serviceWorker' in navigator) {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (r) { return r.unregister().catch(function () {}); }));
+                }).catch(function () {})
+              );
+            }
+          } catch (_) {}
+          try {
+            if ('caches' in window) {
+              tasks.push(
+                window.caches.keys().then(function (keys) {
+                  return Promise.all(keys.map(function (k) { return window.caches.delete(k).catch(function () {}); }));
+                }).catch(function () {})
+              );
+            }
+          } catch (_) {}
+          Promise.all(tasks).then(finish, finish);
+        }
+        function showFallback() {
+          if (window.__CANASTA_BOOTED__) return;
+          var root = document.getElementById('root');
+          if (!root || root.childElementCount > 0) return;
+          root.innerHTML =
+            '<div style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;background:#062415;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;">' +
+              '<div style="max-width:340px;width:100%;background:#0f172a;border:1px solid rgba(52,211,153,0.35);border-radius:16px;padding:20px;">' +
+                '<div style="font-size:16px;font-weight:800;margin-bottom:8px;">Canasta didn\u2019t finish loading</div>' +
+                '<div style="font-size:12px;color:#cbd5e1;line-height:1.5;margin-bottom:14px;">This usually happens after an update on an iPhone/iPad Home Screen shortcut. Tap below to refresh the cache.</div>' +
+                '<button id="canasta-boot-retry" type="button" style="width:100%;padding:10px 14px;border-radius:12px;border:0;background:#34d399;color:#020617;font-weight:800;font-size:13px;cursor:pointer;">Reload Game</button>' +
+              '</div>' +
+            '</div>';
+          var btn = document.getElementById('canasta-boot-retry');
+          if (btn) btn.addEventListener('click', clearAndReload);
+        }
+        function tryRecover() {
+          if (window.__CANASTA_BOOTED__) return;
+          var now = Date.now();
+          var last = 0;
+          try { last = Number(window.sessionStorage.getItem(KEY) || '0'); } catch (_) {}
+          if (navigator.onLine !== false && (!last || now - last > 30000)) {
+            try { window.sessionStorage.setItem(KEY, String(now)); } catch (_) {}
+            clearAndReload();
+          } else {
+            showFallback();
+          }
+        }
+        window.addEventListener('error', function (ev) {
+          if (window.__CANASTA_BOOTED__) return;
+          var target = ev && ev.target;
+          if (target && target.tagName === 'SCRIPT') {
+            tryRecover();
+          }
+        }, true);
+        window.setTimeout(function () {
+          if (!window.__CANASTA_BOOTED__) tryRecover();
+        }, 7000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

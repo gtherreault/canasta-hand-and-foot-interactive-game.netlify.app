@@ -36,10 +36,13 @@ import {
   BUILTIN_BOT_TEAM_PRESETS,
   SavedTeamCategory,
   SavedTeamName,
+  buildCombinedPairTeamName,
   findSavedTeamByName,
   getAllBotTeamNameOptions,
+  getEffectiveBuiltinBotTeams,
   getSavedBotTeamNames,
   getSavedHumanTeamNames,
+  suggestDefaultTeamName,
   validateTableLineupNoDuplicates,
 } from '../data/savedTeams';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -162,6 +165,7 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
   const [teamEditorOpen, setTeamEditorOpen] = useState(false);
   const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
   const [teamDraftName, setTeamDraftName] = useState('');
+  const [teamNameManuallyEdited, setTeamNameManuallyEdited] = useState(false);
   const [teamDraftCategory, setTeamDraftCategory] = useState<SavedTeamCategory>('human');
   const [teamDraftP1, setTeamDraftP1] = useState('');
   const [teamDraftP2, setTeamDraftP2] = useState('');
@@ -201,7 +205,26 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
 
   const allBotTeamOptions = useMemo(
     () => getAllBotTeamNameOptions(savedTeamNames),
-    [savedTeamNames]
+    [savedTeamNames, availableRoster]
+  );
+
+  const effectiveBuiltinBotTeams = useMemo(
+    () => getEffectiveBuiltinBotTeams(),
+    [availableRoster]
+  );
+
+  const humanNameList = useMemo(() => {
+    const names = humanPlayers.map((p) => p.name);
+    const activeHuman = humanSetup.name.trim();
+    if (activeHuman && !names.some((n) => n.toLowerCase() === activeHuman.toLowerCase())) {
+      names.push(activeHuman);
+    }
+    return names;
+  }, [humanPlayers, humanSetup.name]);
+
+  const humanNameNormSet = useMemo(
+    () => new Set(humanNameList.map((n) => n.trim().toLowerCase()).filter(Boolean)),
+    [humanNameList]
   );
 
   const playerTeamsMap = useMemo(() => {
@@ -224,16 +247,36 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
     onClearFeedback();
   };
 
+  const applyDraftPairChange = (nextP1: string, nextP2: string, forceAuto = false) => {
+    setTeamDraftP1(nextP1);
+    setTeamDraftP2(nextP2);
+    if (!editingTeamId && (forceAuto || !teamNameManuallyEdited)) {
+      const suggested = suggestDefaultTeamName([nextP1, nextP2], humanNameList);
+      setTeamDraftName(suggested);
+    }
+  };
+
   const openNewTeamEditor = (defaultCategory: SavedTeamCategory = 'human') => {
     setEditingTeamId(null);
-    setTeamDraftName('');
+    setTeamNameManuallyEdited(false);
     setTeamDraftCategory(defaultCategory);
     if (defaultCategory === 'human') {
-      setTeamDraftP1(humanPlayers[0]?.name ?? '');
-      setTeamDraftP2(humanPlayers[1]?.name ?? '');
+      const p1 = humanPlayers[0]?.name ?? '';
+      const p2 = humanPlayers[1]?.name ?? '';
+      setTeamDraftP1(p1);
+      setTeamDraftP2(p2);
+      setTeamDraftName(suggestDefaultTeamName([p1, p2], humanNameList));
     } else {
-      setTeamDraftP1(botRoster[0]?.name ?? '');
-      setTeamDraftP2(botRoster[1]?.name ?? '');
+      const firstMaleBot = botRoster.find((b) => b.gender === 'male')?.name ?? botRoster[0]?.name ?? '';
+      const firstFemaleBot =
+        botRoster.find(
+          (b) => b.gender === 'female' && b.name.toLowerCase() !== firstMaleBot.toLowerCase()
+        )?.name ??
+        botRoster[1]?.name ??
+        '';
+      setTeamDraftP1(firstMaleBot);
+      setTeamDraftP2(firstFemaleBot);
+      setTeamDraftName(suggestDefaultTeamName([firstMaleBot, firstFemaleBot], humanNameList));
     }
     setPlayerEditorOpen(false);
     setTeamEditorOpen(true);
@@ -242,6 +285,7 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
 
   const openEditTeamEditor = (team: SavedTeamName) => {
     setEditingTeamId(team.id);
+    setTeamNameManuallyEdited(true);
     setTeamDraftName(team.name);
     setTeamDraftCategory(team.category);
     setTeamDraftP1(team.memberNames[0] ?? '');
@@ -318,12 +362,13 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
       (quickPlayerGender === 'female' ? 'inter_female' : 'inter_male');
     const created = onAddPlayer(clean, quickPlayerGender, defaultAvatar, 'intermediate', true);
     if (created) {
-      if (!teamDraftP1) {
-        setTeamDraftP1(clean);
-      } else if (!teamDraftP2 && teamDraftP1.toLowerCase() !== clean.toLowerCase()) {
-        setTeamDraftP2(clean);
-      } else {
-        setTeamDraftP2(clean);
+      const nextP1 = !teamDraftP1 ? clean : teamDraftP1;
+      const nextP2 = !teamDraftP1 ? teamDraftP2 : clean;
+      setTeamDraftP1(nextP1);
+      setTeamDraftP2(nextP2);
+      if (!editingTeamId && !teamNameManuallyEdited) {
+        const nextHumans = [...humanNameList, clean];
+        setTeamDraftName(suggestDefaultTeamName([nextP1, nextP2], nextHumans));
       }
       setQuickPlayerName('');
       flash(
@@ -816,62 +861,132 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                   </div>
 
                   {/* Team Name & Type */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="text-xs font-bold text-slate-200">
-                        {fr ? 'Nom de l’équipe' : 'Team Name'}
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={24}
-                        value={teamDraftName}
-                        onChange={(e) => setTeamDraftName(e.target.value)}
-                        placeholder={fr ? 'ex. Sherbrooke' : 'e.g. Sherbrooke'}
-                        className="w-full min-h-[42px] px-3 rounded-xl bg-slate-900 border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-bold text-white"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-xs font-bold text-slate-200">
-                        {fr ? 'Type d’équipe' : 'Team Type'}
-                      </label>
-                      {editingTeamId ? (
-                        <div className="min-h-[42px] px-3 rounded-xl bg-slate-900/70 border border-white/10 flex items-center text-xs font-bold text-slate-300">
-                          {teamDraftCategory === 'human'
-                            ? fr
-                              ? 'Équipe Humaine (fixe)'
-                              : 'Human Team'
-                            : fr
-                              ? 'Équipe Bot IA (fixe)'
-                              : 'Bot Team (AI)'}
+                  {(() => {
+                    const p1Clean = teamDraftP1.trim();
+                    const p2Clean = teamDraftP2.trim();
+                    const p1Human = Boolean(p1Clean && humanNameNormSet.has(p1Clean.toLowerCase()));
+                    const p2Human = Boolean(p2Clean && humanNameNormSet.has(p2Clean.toLowerCase()));
+                    const isTwoHumans = Boolean(p1Clean && p2Clean && p1Human && p2Human);
+                    const isHumanAndBot = Boolean(p1Clean && p2Clean && p1Human !== p2Human);
+                    const isTwoBots = Boolean(p1Clean && p2Clean && !p1Human && !p2Human);
+                    const suggestedPairName = suggestDefaultTeamName(
+                      [p1Clean, p2Clean],
+                      humanNameList
+                    );
+
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold text-slate-200">
+                            {fr ? 'Nom de l’équipe' : 'Team Name'}
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={24}
+                            value={teamDraftName}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setTeamDraftName(val);
+                              setTeamNameManuallyEdited(val.trim().length > 0);
+                            }}
+                            placeholder={
+                              isTwoHumans
+                                ? fr
+                                  ? 'ex. Rimouski Oceanic'
+                                  : 'e.g. Rimouski Oceanic'
+                                : suggestedPairName ||
+                                  (teamDraftCategory === 'bot'
+                                    ? 'e.g. Freddie & Dolly'
+                                    : fr
+                                      ? 'ex. Sherbrooke'
+                                      : 'e.g. Sherbrooke')
+                            }
+                            className="w-full min-h-[42px] px-3 rounded-xl bg-slate-900 border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-bold text-white"
+                          />
+                          <p className="text-[11px] text-slate-400 leading-snug">
+                            {isTwoHumans
+                              ? fr
+                                ? '2 joueurs humains : choisissez votre propre nom d’équipe distinctif.'
+                                : '2 Human players: enter your own distinctive team name.'
+                              : isHumanAndBot
+                                ? fr
+                                  ? 'Humain + Bot : nom suggéré automatiquement (modifiable).'
+                                  : 'Human + Bot: defaults to Human & Bot name (editable).'
+                                : isTwoBots
+                                  ? fr
+                                    ? '2 Bots : nom combiné automatiquement (ex. Freddie & Dolly).'
+                                    : '2 Bots: defaults to Bot 1 & Bot 2 (e.g. Freddie & Dolly).'
+                                  : fr
+                                    ? 'Sélectionnez 2 joueurs ci-dessous.'
+                                    : 'Pick 2 players below.'}
+                          </p>
                         </div>
-                      ) : (
-                        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-900 border border-white/15">
-                          <button
-                            type="button"
-                            onClick={() => setTeamDraftCategory('human')}
-                            className={`min-h-[34px] rounded-lg text-xs font-extrabold cursor-pointer ${
-                              teamDraftCategory === 'human'
-                                ? 'bg-orange-500 text-white'
-                                : 'text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            {fr ? 'Humains' : 'Human Team'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setTeamDraftCategory('bot')}
-                            className={`min-h-[34px] rounded-lg text-xs font-extrabold cursor-pointer ${
-                              teamDraftCategory === 'bot'
-                                ? 'bg-purple-500 text-white'
-                                : 'text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            {fr ? 'Bots IA' : 'Bot Team'}
-                          </button>
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold text-slate-200">
+                            {fr ? 'Type d’équipe' : 'Team Type'}
+                          </label>
+                          {editingTeamId ? (
+                            <div className="min-h-[42px] px-3 rounded-xl bg-slate-900/70 border border-white/10 flex items-center text-xs font-bold text-slate-300">
+                              {teamDraftCategory === 'human'
+                                ? fr
+                                  ? 'Équipe Humaine (fixe)'
+                                  : 'Human Team'
+                                : fr
+                                  ? 'Équipe Bot IA (fixe)'
+                                  : 'Bot Team (AI)'}
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-900 border border-white/15">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTeamDraftCategory('human');
+                                  const nextP1 = humanPlayers[0]?.name ?? '';
+                                  const nextP2 = humanPlayers[1]?.name ?? '';
+                                  setTeamNameManuallyEdited(false);
+                                  applyDraftPairChange(nextP1, nextP2, true);
+                                }}
+                                className={`min-h-[34px] rounded-lg text-xs font-extrabold cursor-pointer ${
+                                  teamDraftCategory === 'human'
+                                    ? 'bg-orange-500 text-white'
+                                    : 'text-slate-300 hover:text-white'
+                                }`}
+                              >
+                                {fr ? 'Humains' : 'Human Team'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTeamDraftCategory('bot');
+                                  const firstMale =
+                                    botRoster.find((b) => b.gender === 'male')?.name ??
+                                    botRoster[0]?.name ??
+                                    '';
+                                  const firstFemale =
+                                    botRoster.find(
+                                      (b) =>
+                                        b.gender === 'female' &&
+                                        b.name.toLowerCase() !== firstMale.toLowerCase()
+                                    )?.name ??
+                                    botRoster[1]?.name ??
+                                    '';
+                                  setTeamNameManuallyEdited(false);
+                                  applyDraftPairChange(firstMale, firstFemale, true);
+                                }}
+                                className={`min-h-[34px] rounded-lg text-xs font-extrabold cursor-pointer ${
+                                  teamDraftCategory === 'bot'
+                                    ? 'bg-purple-500 text-white'
+                                    : 'text-slate-300 hover:text-white'
+                                }`}
+                              >
+                                {fr ? 'Bots IA' : 'Bot Team'}
+                              </button>
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Player 1 & Player 2 Pickers */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -880,20 +995,21 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                         label: fr ? 'Joueur 1' : 'Player 1',
                         value: teamDraftP1,
                         otherValue: teamDraftP2,
-                        setter: setTeamDraftP1,
+                        onPick: (val: string) => applyDraftPairChange(val, teamDraftP2),
                       },
                       {
                         label: fr ? 'Joueur 2' : 'Player 2',
                         value: teamDraftP2,
                         otherValue: teamDraftP1,
-                        setter: setTeamDraftP2,
+                        onPick: (val: string) => applyDraftPairChange(teamDraftP1, val),
                       },
                     ].map((slot) => (
                       <div key={slot.label} className="space-y-1">
                         <label className="text-xs font-bold text-slate-200">{slot.label}</label>
                         <select
+                          aria-label={slot.label}
                           value={slot.value}
-                          onChange={(e) => slot.setter(e.target.value)}
+                          onChange={(e) => slot.onPick(e.target.value)}
                           className="w-full min-h-[42px] px-3 rounded-xl bg-slate-900 border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-bold text-white cursor-pointer"
                         >
                           <option value="" className="bg-slate-900 text-slate-400">
@@ -1206,8 +1322,8 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                     <Bot className="w-4 h-4 shrink-0" />
                     <span>
                       {fr
-                        ? `Équipes Bots IA (${savedBotTeams.length})`
-                        : `Bot Teams (${savedBotTeams.length})`}
+                        ? `Équipes Bots IA (${savedBotTeams.length + effectiveBuiltinBotTeams.length})`
+                        : `Bot Teams (${savedBotTeams.length + effectiveBuiltinBotTeams.length})`}
                     </span>
                   </h3>
                   <button
@@ -1219,17 +1335,96 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                     <span>{fr ? 'Ajouter' : 'Add'}</span>
                   </button>
                 </div>
-                {savedBotTeams.length === 0 ? (
-                  <div className="rounded-xl bg-slate-950/45 border border-white/10 p-3 text-xs text-slate-400">
-                    {fr
-                      ? 'Vous pouvez aussi créer des équipes IA personnalisées avec vos bots préférés (ex. Freddie & Dolly).'
-                      : 'Create custom AI Bot teams with your favorite bots (e.g., Freddie & Dolly) for Solo or Canasta Cup Leagues.'}
-                  </div>
-                ) : (
+                {savedBotTeams.length > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {savedBotTeams.map((tm) => renderTeamCard(tm))}
                   </div>
                 )}
+
+                {/* Built-In Default Bot Teams (2 per level, always 1 Male + 1 Female) */}
+                <div className="space-y-2 pt-1">
+                  <div className="text-[11px] font-bold text-purple-200/85">
+                    {fr
+                      ? 'Équipes Bots par défaut (2 par niveau · 1 Homme & 1 Femme)'
+                      : 'Default Bot Teams (2 per level · 1 Male & 1 Female)'}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {effectiveBuiltinBotTeams.map((bt) => {
+                      const p1Prof = getDefaultProfileByName(bt.memberNames[0], customPlayers);
+                      const p2Prof = getDefaultProfileByName(bt.memberNames[1], customPlayers);
+                      const p1Photo = getSavedPhotoForName(savedPlayerPhotos, bt.memberNames[0]);
+                      const p2Photo = getSavedPhotoForName(savedPlayerPhotos, bt.memberNames[1]);
+                      const isActiveOpponent =
+                        teamNamesSetup.team2.trim().toLowerCase() === bt.name.trim().toLowerCase();
+                      return (
+                        <div
+                          key={bt.id}
+                          className={`rounded-xl px-2.5 py-2 border flex items-center justify-between gap-2 ${
+                            isActiveOpponent
+                              ? 'bg-purple-950/60 border-purple-400/70'
+                              : 'bg-slate-950/55 border-white/10'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex items-center -space-x-1.5 shrink-0">
+                              <PlayerAvatar
+                                name={bt.memberNames[0]}
+                                gender={p1Prof?.gender ?? 'male'}
+                                skillLevel={p1Prof?.skillLevel ?? bt.skillLevel}
+                                avatarId={p1Photo ? 'custom' : p1Prof?.defaultAvatarId}
+                                customAvatarDataUrl={p1Photo}
+                                teamId="team2"
+                                size="xs"
+                              />
+                              <PlayerAvatar
+                                name={bt.memberNames[1]}
+                                gender={p2Prof?.gender ?? 'female'}
+                                skillLevel={p2Prof?.skillLevel ?? bt.skillLevel}
+                                avatarId={p2Photo ? 'custom' : p2Prof?.defaultAvatarId}
+                                customAvatarDataUrl={p2Photo}
+                                teamId="team2"
+                                size="xs"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold text-white truncate">
+                                {bt.name}
+                              </div>
+                              <div className="text-[10px] font-bold text-purple-300/90">
+                                {formatSkillLabel(bt.skillLevel)} · {fr ? 'H & F' : 'M & F'}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectSavedTeamForTable(bt.name, 'bot');
+                              flash(
+                                'ok',
+                                fr
+                                  ? `Adversaires définis sur « ${bt.name} ».`
+                                  : `Opponents set to "${bt.name}".`
+                              );
+                            }}
+                            className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-extrabold shrink-0 cursor-pointer transition-colors ${
+                              isActiveOpponent
+                                ? 'bg-purple-500 text-white'
+                                : 'bg-white/10 hover:bg-purple-500/80 text-purple-100'
+                            }`}
+                          >
+                            {isActiveOpponent
+                              ? fr
+                                ? 'Actif'
+                                : 'Active'
+                              : fr
+                                ? 'Affronter'
+                                : 'Play vs'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </section>
 
               {/* Section 3: Human Players Directory */}
@@ -1384,7 +1579,10 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                           onSaveHumanTeamFromTable(teamNamesSetup.team1);
                         }
                       }}
-                      placeholder={fr ? 'ex. Rimouski Oceanic' : 'e.g. Rimouski Oceanic'}
+                      placeholder={buildCombinedPairTeamName(
+                        humanDisplayName || (fr ? 'Joueur 1' : 'Player 1'),
+                        selectedBots[1]
+                      )}
                       className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg bg-white/90 border border-orange-400/80 text-xs font-extrabold text-orange-950"
                     />
                     <button
@@ -1436,48 +1634,83 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                       <span>{activeSavedBotTeam ? (fr ? 'MàJ Joueurs' : 'Save Roster') : fr ? 'Sauver' : 'Save'}</span>
                     </button>
                   </div>
-                  <select
-                    value={teamNamesSetup.team2 || activeBotTeamValue}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      const isSavedHuman = savedHumanTeams.some(
-                        (tm) => tm.name.toLowerCase() === val.toLowerCase()
+                  {(() => {
+                    const currentBotTeamLabel =
+                      teamNamesSetup.team2.trim() ||
+                      buildCombinedPairTeamName(selectedBots[0], selectedBots[2]) ||
+                      activeBotTeamValue;
+                    const isListedInSelect =
+                      savedBotTeams.some(
+                        (tm) => tm.name.toLowerCase() === currentBotTeamLabel.toLowerCase()
+                      ) ||
+                      savedHumanTeams.some(
+                        (tm) => tm.name.toLowerCase() === currentBotTeamLabel.toLowerCase()
+                      ) ||
+                      effectiveBuiltinBotTeams.some(
+                        (bt) => bt.name.toLowerCase() === currentBotTeamLabel.toLowerCase()
                       );
-                      onSelectSavedTeamForTable(val, isSavedHuman ? 'human' : 'bot');
-                    }}
-                    className="w-full min-h-[36px] px-2 rounded-lg bg-white/90 border border-purple-400/80 text-xs font-extrabold text-purple-950 cursor-pointer"
-                  >
-                    {savedBotTeams.length > 0 && (
-                      <optgroup label={fr ? 'Vos Équipes Bots' : 'Your Saved Bot Teams'}>
-                        {savedBotTeams.map((tm) => (
-                          <option key={tm.id} value={tm.name} className="bg-slate-900 text-white">
-                            {tm.name}
-                            {tm.memberNames.length > 0 ? ` (${tm.memberNames.join(' & ')})` : ''}
+
+                    return (
+                      <select
+                        aria-label={fr ? 'Équipe Adverse' : 'Opponent Team'}
+                        value={currentBotTeamLabel}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const isSavedHuman = savedHumanTeams.some(
+                            (tm) => tm.name.toLowerCase() === val.toLowerCase()
+                          );
+                          onSelectSavedTeamForTable(val, isSavedHuman ? 'human' : 'bot');
+                        }}
+                        className="w-full min-h-[36px] px-2 rounded-lg bg-white/90 border border-purple-400/80 text-xs font-extrabold text-purple-950 cursor-pointer"
+                      >
+                        {!isListedInSelect && (
+                          <option value={currentBotTeamLabel} className="bg-slate-900 text-white">
+                            {currentBotTeamLabel}
                           </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {savedHumanTeams.length > 0 && (
-                      <optgroup label={fr ? 'Vos Équipes Humaines (Pratique IA)' : 'Your Human Teams (AI Practice)'}>
-                        {savedHumanTeams.map((tm) => (
-                          <option key={`opp_h_${tm.id}`} value={tm.name} className="bg-slate-900 text-white">
-                            {tm.name}
-                            {tm.memberNames.length > 0 ? ` (${tm.memberNames.join(' & ')})` : ''}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    <optgroup label={fr ? 'Équipes Bots Prédéfinies' : 'Built-In Bot Teams'}>
-                      {BUILTIN_BOT_TEAM_PRESETS.filter(
-                        (preset) =>
-                          !savedBotTeams.some((tm) => tm.name.toLowerCase() === preset.toLowerCase())
-                      ).map((preset) => (
-                        <option key={preset} value={preset} className="bg-slate-900 text-white">
-                          {preset}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
+                        )}
+                        {savedBotTeams.length > 0 && (
+                          <optgroup label={fr ? 'Vos Équipes Bots' : 'Your Saved Bot Teams'}>
+                            {savedBotTeams.map((tm) => (
+                              <option key={tm.id} value={tm.name} className="bg-slate-900 text-white">
+                                {tm.name}
+                                {tm.memberNames.length > 0 ? ` (${tm.memberNames.join(' & ')})` : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {savedHumanTeams.length > 0 && (
+                          <optgroup label={fr ? 'Vos Équipes Humaines (Pratique IA)' : 'Your Human Teams (AI Practice)'}>
+                            {savedHumanTeams.map((tm) => (
+                              <option key={`opp_h_${tm.id}`} value={tm.name} className="bg-slate-900 text-white">
+                                {tm.name}
+                                {tm.memberNames.length > 0 ? ` (${tm.memberNames.join(' & ')})` : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup
+                          label={
+                            fr
+                              ? 'Équipes Bots par Défaut (H & F)'
+                              : 'Default Bot Teams (M & F)'
+                          }
+                        >
+                          {effectiveBuiltinBotTeams
+                            .filter(
+                              (bt) =>
+                                !savedBotTeams.some(
+                                  (tm) => tm.name.toLowerCase() === bt.name.toLowerCase()
+                                )
+                            )
+                            .map((bt) => (
+                              <option key={bt.id} value={bt.name} className="bg-slate-900 text-white">
+                                {bt.name} · {formatSkillLabel(bt.skillLevel)}
+                              </option>
+                            ))}
+                        </optgroup>
+                      </select>
+                    );
+                  })()}
                   <div className="flex items-center gap-1">
                     <input
                       type="text"

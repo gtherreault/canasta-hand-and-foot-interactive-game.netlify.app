@@ -12,6 +12,11 @@ import {
   resolvePlayerGender,
   resolvePlayerSkill,
 } from './players';
+import {
+  BUILTIN_BOT_TEAM_SLOTS,
+  buildCombinedPairTeamName,
+  isLegacyNoveltyBotTeamName,
+} from './savedTeams';
 
 export type HumanLeagueId = 'guru' | 'expert' | 'intermediate' | 'beginner' | 'mixed' | 'multiplayer';
 export type TrainingLeagueId =
@@ -197,20 +202,15 @@ const BOT_TRAITS_BY_SLOT: readonly BotSimTraits[] = [
 
 const BOT_TEAM_CONFIGS: readonly {
   teamId: string;
-  teamName: string;
   slot1: number;
   slot2: number;
   targetLeague: Exclude<TrainingLeagueId, 'ai_bot_training'>;
-}[] = [
-  { teamId: 'team_guru_1', teamName: 'Grand Guru Council', slot1: 0, slot2: 1, targetLeague: 'guru' },
-  { teamId: 'team_guru_2', teamName: 'The Mystic Oracles', slot1: 2, slot2: 3, targetLeague: 'guru' },
-  { teamId: 'team_expert_1', teamName: 'The Wild Card Wizards', slot1: 4, slot2: 5, targetLeague: 'expert' },
-  { teamId: 'team_expert_2', teamName: 'The Clean Sweeps', slot1: 6, slot2: 7, targetLeague: 'expert' },
-  { teamId: 'team_inter_1', teamName: 'Meld & Mild', slot1: 8, slot2: 9, targetLeague: 'intermediate' },
-  { teamId: 'team_inter_2', teamName: 'Queen Bees & Red Threes', slot1: 10, slot2: 11, targetLeague: 'intermediate' },
-  { teamId: 'team_beg_1', teamName: 'The Frozen Piles', slot1: 12, slot2: 13, targetLeague: 'beginner' },
-  { teamId: 'team_beg_2', teamName: 'Foot Loose & Clueless', slot1: 14, slot2: 15, targetLeague: 'beginner' },
-];
+}[] = BUILTIN_BOT_TEAM_SLOTS.map((slot) => ({
+  teamId: slot.id,
+  slot1: slot.slot1,
+  slot2: slot.slot2,
+  targetLeague: slot.skillLevel,
+}));
 
 /**
  * 7-round Berger circle-method round-robin schedule for 8 teams (indices 0..7).
@@ -227,13 +227,17 @@ const EIGHT_TEAM_SCHEDULE: readonly (readonly [number, number])[] = [
 
 export function getActiveBotLeagueTeamPairs(): BotLeagueTeamPair[] {
   const effectiveProfiles = getEffectiveDefaultProfiles();
-  return BOT_TEAM_CONFIGS.map((cfg) => ({
-    teamId: cfg.teamId,
-    teamName: cfg.teamName,
-    p1: effectiveProfiles[cfg.slot1],
-    p2: effectiveProfiles[cfg.slot2],
-    targetLeague: cfg.targetLeague,
-  }));
+  return BOT_TEAM_CONFIGS.map((cfg) => {
+    const p1 = effectiveProfiles[cfg.slot1];
+    const p2 = effectiveProfiles[cfg.slot2];
+    return {
+      teamId: cfg.teamId,
+      teamName: buildCombinedPairTeamName(p1.name, p2.name),
+      p1,
+      p2,
+      targetLeague: cfg.targetLeague,
+    };
+  });
 }
 
 /**
@@ -731,11 +735,22 @@ export function sanitizeAiTrainingStore(
         migrated = true;
         continue;
       }
-      if (p1Mapped !== tm.player1Name || p2Mapped !== tm.player2Name) {
+      const nextTeamName =
+        isLegacyNoveltyBotTeamName(tm.teamName) ||
+        p1Mapped !== tm.player1Name ||
+        p2Mapped !== tm.player2Name
+          ? buildCombinedPairTeamName(p1Mapped, p2Mapped)
+          : tm.teamName;
+      if (
+        p1Mapped !== tm.player1Name ||
+        p2Mapped !== tm.player2Name ||
+        nextTeamName !== tm.teamName
+      ) {
         migrated = true;
       }
       cleanTeams[k] = {
         ...tm,
+        teamName: nextTeamName,
         player1Name: p1Mapped,
         player2Name: p2Mapped,
       };
@@ -782,7 +797,10 @@ export function sanitizeAiTrainingStore(
     incomingMain &&
     (Object.keys(incomingMain.players || {}).some((n) => isLegacyBotName(n)) ||
       Object.values(incomingMain.teams || {}).some(
-        (t) => isLegacyBotName(t?.player1Name) || isLegacyBotName(t?.player2Name)
+        (t) =>
+          isLegacyBotName(t?.player1Name) ||
+          isLegacyBotName(t?.player2Name) ||
+          isLegacyNoveltyBotTeamName(t?.teamName ?? '')
       ));
 
   if (

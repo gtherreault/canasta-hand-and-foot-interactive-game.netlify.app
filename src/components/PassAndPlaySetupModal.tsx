@@ -23,7 +23,7 @@ import {
   getDefaultProfileByName,
   getSavedPhotoForName,
 } from '../data/players';
-import { BUILTIN_BOT_TEAM_PRESETS, SavedTeamName } from '../data/savedTeams';
+import { getEffectiveBuiltinBotTeams, SavedTeamName } from '../data/savedTeams';
 import {
   PassAndPlayMatchConfig,
   PassAndPlaySeatConfig,
@@ -153,15 +153,14 @@ export const PassAndPlaySetupModal: React.FC<PassAndPlaySetupModalProps> = ({
   const botTeams = useMemo(() => {
     const savedBots = savedTeams.filter((t) => t.category === 'bot');
     const existingNames = new Set(savedBots.map((t) => t.name.toLowerCase()));
-    const builtins: SavedTeamName[] = BUILTIN_BOT_TEAM_PRESETS.filter(
-      (presetName) => !existingNames.has(presetName.toLowerCase())
-    ).map((presetName) => ({
-      id: `builtin_${presetName}`,
-      name: presetName,
-      category: 'bot' as const,
-      memberNames: [],
-      createdAtMs: 0,
-    }));
+    const builtins: SavedTeamName[] = getEffectiveBuiltinBotTeams()
+      .filter((bt) => !existingNames.has(bt.name.toLowerCase()))
+      .map((bt) => ({
+        id: `builtin_${bt.id}`,
+        name: bt.name,
+        category: 'bot' as const,
+        memberNames: [...bt.memberNames],
+      }));
     return [...savedBots, ...builtins];
   }, [savedTeams]);
 
@@ -183,7 +182,7 @@ export const PassAndPlaySetupModal: React.FC<PassAndPlaySetupModalProps> = ({
     }),
     buildSeatFromName({
       seatIndex: 1,
-      name: DEFAULT_PLAYER_PROFILES[0]?.name || 'Freddie',
+      name: DEFAULT_PLAYER_PROFILES[1]?.name || 'Freddie',
       isHuman: false,
       customPlayers,
       savedPhotos: savedPlayerPhotos,
@@ -197,7 +196,7 @@ export const PassAndPlaySetupModal: React.FC<PassAndPlaySetupModalProps> = ({
     }),
     buildSeatFromName({
       seatIndex: 3,
-      name: DEFAULT_PLAYER_PROFILES[1]?.name || 'Dolly',
+      name: DEFAULT_PLAYER_PROFILES[2]?.name || 'Dolly',
       isHuman: false,
       customPlayers,
       savedPhotos: savedPlayerPhotos,

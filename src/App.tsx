@@ -42,6 +42,7 @@ import {
   Heart,
   Smartphone,
   RefreshCw,
+  Compass,
 } from 'lucide-react';
 import {
   User as FirebaseUser,
@@ -56,10 +57,14 @@ import {
   BUILTIN_BOT_TEAM_PRESETS,
   SavedTeamCategory,
   SavedTeamName,
+  buildCombinedPairTeamName,
+  findBuiltinBotTeamByMembers,
+  findBuiltinBotTeamByName,
   findSavedTeamByName,
   getAllBotTeamNameOptions,
   getSavedBotTeamNames,
   getSavedHumanTeamNames,
+  isLegacyNoveltyBotTeamName,
   loadSavedTeamNames,
   removePlayerFromSavedTeams,
   removeSavedTeamName,
@@ -210,6 +215,13 @@ import { isAdminFeedbackEmail } from './data/feedback';
 import { ReleaseInfo, formatBuildCode, loadReleaseInfo } from './data/releaseInfo';
 import { forceRefreshInstalledApp } from './utils/pwaUpdate';
 import {
+  IosShortcutMode,
+  applyIosShortcutMode,
+  getActiveIosShortcutMode,
+} from './utils/iosShortcutMode';
+import { computeHumanStarRank } from './data/humanRanking';
+import { HumanStarRankBadge } from './components/HumanStarRankBadge';
+import {
   ActiveMultiplayerSession,
   MultiplayerRoomDoc,
   PendingGoOutRequest as MpPendingGoOutRequest,
@@ -279,78 +291,12 @@ const STORAGE_PLAYER_KEY = 'canasta_iphone_player_v1';
 const STORAGE_LINEUP_KEY = 'canasta_iphone_lineup_v1';
 const STORAGE_TEAM_NAMES_KEY = 'canasta_iphone_team_names_v1';
 
-const BOT_TEAM_PRESETS: Record<Language, readonly string[]> = {
-  en: [
-    'The Wild Card Wizards',
-    'Natural Born Melderz',
-    'Meld & Mild',
-    'Red Three Regrets',
-    'The Frozen Piles',
-    'Dirty Canasta Dudes',
-    'The Clean Sweeps',
-    "Joker's Wildest",
-    'Queen Bees & Red Threes',
-    'Meld Maidens',
-    'Foot Loose & Clueless',
-    'Wait, Whose Turn Is It?',
-  ],
-  fr: [
-    'The Wild Card Wizards',
-    'Natural Born Melderz',
-    'Meld & Mild',
-    'Red Three Regrets',
-    'The Frozen Piles',
-    'Dirty Canasta Dudes',
-    'The Clean Sweeps',
-    "Joker's Wildest",
-    'Queen Bees & Red Threes',
-    'Meld Maidens',
-    'Foot Loose & Clueless',
-    'Wait, Whose Turn Is It?',
-  ],
-  es: [
-    'The Wild Card Wizards',
-    'Natural Born Melderz',
-    'Meld & Mild',
-    'Red Three Regrets',
-    'The Frozen Piles',
-    'Dirty Canasta Dudes',
-    'The Clean Sweeps',
-    "Joker's Wildest",
-    'Queen Bees & Red Threes',
-    'Meld Maidens',
-    'Foot Loose & Clueless',
-    'Wait, Whose Turn Is It?',
-  ],
-  de: [
-    'The Wild Card Wizards',
-    'Natural Born Melderz',
-    'Meld & Mild',
-    'Red Three Regrets',
-    'The Frozen Piles',
-    'Dirty Canasta Dudes',
-    'The Clean Sweeps',
-    "Joker's Wildest",
-    'Queen Bees & Red Threes',
-    'Meld Maidens',
-    'Foot Loose & Clueless',
-    'Wait, Whose Turn Is It?',
-  ],
-  it: [
-    'The Wild Card Wizards',
-    'Natural Born Melderz',
-    'Meld & Mild',
-    'Red Three Regrets',
-    'The Frozen Piles',
-    'Dirty Canasta Dudes',
-    'The Clean Sweeps',
-    "Joker's Wildest",
-    'Queen Bees & Red Threes',
-    'Meld Maidens',
-    'Foot Loose & Clueless',
-    'Wait, Whose Turn Is It?',
-  ],
-};
+function resolveDefaultBotTeamName(opp1: string, opp2: string): string {
+  return (
+    findBuiltinBotTeamByMembers(opp1, opp2)?.name ??
+    (buildCombinedPairTeamName(opp1, opp2) || BUILTIN_BOT_TEAM_PRESETS[0])
+  );
+}
 
 function reconcileBotLineup(
   humanName: string,
@@ -542,25 +488,24 @@ export default function App() {
       // ignore
     }
     return reconcileBotLineup(humanSetup.name, lang, savedCustom, [
-      langDefs[0].name,
+      langDefs[1].name,
       langDefs[3].name,
-      langDefs[4].name,
+      langDefs[2].name,
     ]);
   });
 
   const [teamNamesSetup, setTeamNamesSetup] = useState<{ team1: string; team2: string }>(() => {
-    const defaultBotTeam = BOT_TEAM_PRESETS[lang][0];
+    const defaultBotTeam = resolveDefaultBotTeamName(selectedBots[0], selectedBots[2]);
     try {
       const raw = localStorage.getItem(STORAGE_TEAM_NAMES_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<{ team1: string; team2: string }>;
         if (parsed && typeof parsed === 'object') {
+          const savedTeam2 = typeof parsed.team2 === 'string' ? parsed.team2.trim().slice(0, 24) : '';
+          const shouldMigrateTeam2 = !savedTeam2 || isLegacyNoveltyBotTeamName(savedTeam2);
           return {
             team1: typeof parsed.team1 === 'string' ? parsed.team1.slice(0, 24) : '',
-            team2:
-              typeof parsed.team2 === 'string' && parsed.team2.trim()
-                ? parsed.team2.slice(0, 24)
-                : defaultBotTeam,
+            team2: shouldMigrateTeam2 ? defaultBotTeam : savedTeam2,
           };
         }
       }
@@ -797,6 +742,15 @@ export default function App() {
   const [communityModalOpen, setCommunityModalOpen] = useState(false);
   const [supportModalOpen, setSupportModalOpen] = useState(false);
   const [iphoneTipModalOpen, setIphoneTipModalOpen] = useState(false);
+  const [iosShortcutMode, setIosShortcutMode] = useState<IosShortcutMode>(() =>
+    getActiveIosShortcutMode()
+  );
+  const [standingsRevision, setStandingsRevision] = useState(0);
+  const humanStandingsStore = useMemo(
+    () => loadHumanStandingsStore(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [standingsRevision]
+  );
   const [reactionsPickerOpen, setReactionsPickerOpen] = useState(false);
   const [reactionCooldown, setReactionCooldown] = useState(false);
   const [activeReactionToast, setActiveReactionToast] = useState<{
@@ -1083,6 +1037,7 @@ export default function App() {
 
                 if (standingsChanged) {
                   saveHumanStandingsStore(standings);
+                  setStandingsRevision((v) => v + 1);
                   saveSyncedMatchIds(syncedIds);
                   setStats((prev) => {
                     const next: MatchStats = {
@@ -1272,6 +1227,7 @@ export default function App() {
 
     const multiHumanMode = isMultiplayer || isPassAndPlay;
     recordCompletedMatch(game, customPlayers, { isMultiplayer: multiHumanMode });
+    setStandingsRevision((v) => v + 1);
 
     const matchLogEntry = buildMatchLogEntryFromGame({
       game,
@@ -1425,6 +1381,7 @@ export default function App() {
     const empty: MatchStats = { gamesPlayed: 0, gamesWon: 0, bestScore: 0 };
     setStats(empty);
     clearMatchLogsLocal();
+    setStandingsRevision((v) => v + 1);
     try {
       localStorage.setItem(STORAGE_STATS_KEY, JSON.stringify(empty));
     } catch {
@@ -1566,18 +1523,13 @@ export default function App() {
       return reconcileBotLineup(mappedHumanName, nextLang, customPlayers, mapped);
     });
 
-    setTeamNamesSetup((prev) => {
-      const prevPresets = BOT_TEAM_PRESETS[lang];
-      const nextPresets = BOT_TEAM_PRESETS[nextLang];
-      const presetIdx = prevPresets.indexOf(prev.team2);
-      return {
-        ...prev,
-        team2:
-          presetIdx >= 0
-            ? nextPresets[presetIdx % nextPresets.length]
-            : prev.team2 || nextPresets[0],
-      };
-    });
+    setTeamNamesSetup((prev) => ({
+      ...prev,
+      team2:
+        !prev.team2.trim() || isLegacyNoveltyBotTeamName(prev.team2)
+          ? resolveDefaultBotTeamName(selectedBots[0], selectedBots[2])
+          : prev.team2,
+    }));
   };
 
   const syncSavedTeamRosterIfSaved = (
@@ -1933,11 +1885,16 @@ export default function App() {
     );
 
     const saved = findSavedTeamByName(savedTeamNamesRef.current, teamName, category);
-    if (!saved || saved.memberNames.length === 0) return;
+    const builtinBot = category === 'bot' ? findBuiltinBotTeamByName(teamName) : undefined;
+    const targetMembers =
+      saved && saved.memberNames.length > 0
+        ? saved.memberNames
+        : builtinBot?.memberNames ?? [];
+    if (targetMembers.length === 0) return;
 
     const resolved = resolveSavedTeamLineupSelection({
       targetTeam: category === 'human' ? 'team1' : 'team2',
-      savedMembers: saved.memberNames,
+      savedMembers: targetMembers,
       currentHumanName: humanSetup.name,
       currentBots: selectedBots,
       availableRosterNames: availableRoster.map((p) => p.name),
@@ -1994,10 +1951,9 @@ export default function App() {
       removed.category === 'bot' &&
       teamNamesSetup.team2.trim().toLowerCase() === removed.name.trim().toLowerCase()
     ) {
-      const nextBotOptions = getAllBotTeamNameOptions(nextList);
       setTeamNamesSetup((prev) => ({
         ...prev,
-        team2: nextBotOptions[0] ?? BUILTIN_BOT_TEAM_PRESETS[0],
+        team2: resolveDefaultBotTeamName(selectedBots[0], selectedBots[2]),
       }));
     }
     if (cloudUser?.emailVerified) {
@@ -2040,11 +1996,25 @@ export default function App() {
       const updatedName = res.updatedName;
 
       // Sync selected bot seats if this bot is currently in the lineup
-      setSelectedBots((prev) =>
-        prev.map((seatName) =>
-          seatName.trim().toLowerCase() === prevNorm ? updatedName : seatName
-        ) as [string, string, string]
-      );
+      const nextBotsAfterRename = selectedBots.map((seatName) =>
+        seatName.trim().toLowerCase() === prevNorm ? updatedName : seatName
+      ) as [string, string, string];
+      setSelectedBots(nextBotsAfterRename);
+
+      // Update default/auto-combined Team 2 name if one of its bots was renamed
+      const team2IsCustomSaved =
+        Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'bot')) ||
+        Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'human'));
+      if (
+        !team2IsCustomSaved &&
+        (selectedBots[0].trim().toLowerCase() === prevNorm ||
+          selectedBots[2].trim().toLowerCase() === prevNorm)
+      ) {
+        setTeamNamesSetup((prev) => ({
+          ...prev,
+          team2: resolveDefaultBotTeamName(nextBotsAfterRename[0], nextBotsAfterRename[2]),
+        }));
+      }
 
       // Sync humanSetup if user happened to select this profile name
       if (humanSetup.name.trim().toLowerCase() === prevNorm) {
@@ -2430,12 +2400,21 @@ export default function App() {
       );
     }
     if (seatIdx === 0 || seatIdx === 2 || existingIdx === 0 || existingIdx === 2) {
-      syncSavedTeamRosterIfSaved(
-        teamNamesSetup.team2,
-        'bot',
-        [reconciled[0], reconciled[2]],
-        updatedList
-      );
+      const savedBotMatch = findSavedTeamByName(updatedList, teamNamesSetup.team2, 'bot');
+      const savedHumanMatch = findSavedTeamByName(updatedList, teamNamesSetup.team2, 'human');
+      if (savedBotMatch) {
+        syncSavedTeamRosterIfSaved(
+          teamNamesSetup.team2,
+          'bot',
+          [reconciled[0], reconciled[2]],
+          updatedList
+        );
+      } else if (!savedHumanMatch) {
+        setTeamNamesSetup((prev) => ({
+          ...prev,
+          team2: resolveDefaultBotTeamName(reconciled[0], reconciled[2]),
+        }));
+      }
     }
 
     // When selecting or changing your Teammate (seatIdx === 1), flash-highlight and scroll right up to the top of Team Setup
@@ -2457,6 +2436,15 @@ export default function App() {
     const rotated: [string, string, string] = [selectedBots[1], selectedBots[2], selectedBots[0]];
     const reconciled = reconcileBotLineup(humanSetup.name.trim(), lang, customPlayers, rotated);
     setSelectedBots(reconciled);
+    const team2IsSaved =
+      Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'bot')) ||
+      Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'human'));
+    if (!team2IsSaved) {
+      setTeamNamesSetup((prev) => ({
+        ...prev,
+        team2: resolveDefaultBotTeamName(reconciled[0], reconciled[2]),
+      }));
+    }
     setPartnerHighlightFlash(true);
     if (partnerFlashTimerRef.current) window.clearTimeout(partnerFlashTimerRef.current);
     partnerFlashTimerRef.current = window.setTimeout(() => setPartnerHighlightFlash(false), 700);
@@ -2470,7 +2458,17 @@ export default function App() {
       .map((p) => p.name)
       .filter((n) => n.toLowerCase() !== humanNorm);
     const shuffled = [...pool].sort(() => Math.random() - 0.5);
-    setSelectedBots([shuffled[0], shuffled[1], shuffled[2]]);
+    const nextBots: [string, string, string] = [shuffled[0], shuffled[1], shuffled[2]];
+    setSelectedBots(nextBots);
+    const team2IsSaved =
+      Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'bot')) ||
+      Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'human'));
+    if (!team2IsSaved) {
+      setTeamNamesSetup((prev) => ({
+        ...prev,
+        team2: resolveDefaultBotTeamName(nextBots[0], nextBots[2]),
+      }));
+    }
   };
 
   const startNewMatch = () => {
@@ -2521,7 +2519,8 @@ export default function App() {
     };
     const resolvedTeamNames: Record<TeamId, string> = {
       team1: teamNamesSetup.team1.trim() || `${cleanName} & ${finalBots[1]}`,
-      team2: teamNamesSetup.team2.trim() || BOT_TEAM_PRESETS[lang][0],
+      team2:
+        teamNamesSetup.team2.trim() || resolveDefaultBotTeamName(finalBots[0], finalBots[2]),
     };
     const fresh = createInitialRoundState(
       1,
@@ -4676,26 +4675,90 @@ export default function App() {
                 </button>
               </div>
               <div className="p-4 space-y-3 text-xs sm:text-sm text-slate-200 leading-relaxed">
-                <div className="rounded-xl bg-teal-950/50 border border-teal-400/30 p-3.5 text-teal-50 font-medium">
-                  {t.iphoneTip}
+                {/* Choose Home Screen Shortcut Mode */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-teal-300">
+                    {fr ? 'Choisir le mode du raccourci' : 'Choose Shortcut Mode'}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      data-testid="ios-shortcut-mode-safari"
+                      onClick={() => {
+                        soundFx.playTap();
+                        setIosShortcutMode(applyIosShortcutMode('safari'));
+                      }}
+                      aria-pressed={iosShortcutMode === 'safari'}
+                      className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                        iosShortcutMode === 'safari'
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-50 ring-1 ring-emerald-400/50'
+                          : 'bg-slate-950/70 border-white/10 text-slate-300 hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                        <Compass className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                        <span>{fr ? 'Ouvrir dans Safari' : 'Open in Safari'}</span>
+                      </div>
+                      <div className="text-[10.5px] text-slate-300/90 mt-1 leading-snug">
+                        {fr
+                          ? 'Recommandé · garde vos connexions & Cloud Save'
+                          : 'Recommended · keeps logins & Cloud Save'}
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="ios-shortcut-mode-standalone"
+                      onClick={() => {
+                        soundFx.playTap();
+                        setIosShortcutMode(applyIosShortcutMode('standalone'));
+                      }}
+                      aria-pressed={iosShortcutMode === 'standalone'}
+                      className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                        iosShortcutMode === 'standalone'
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-50 ring-1 ring-sky-400/50'
+                          : 'bg-slate-950/70 border-white/10 text-slate-300 hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                        <Smartphone className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                        <span>{fr ? 'App Plein Écran' : 'Full-Screen App'}</span>
+                      </div>
+                      <div className="text-[10.5px] text-slate-300/90 mt-1 leading-snug">
+                        {fr
+                          ? 'Sans barre Safari · idéal sur lien public'
+                          : 'No browser bar · best on public URL'}
+                      </div>
+                    </button>
+                  </div>
                 </div>
+
                 <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
                   <li>
                     {fr
-                      ? 'Ouvrez le jeu dans Safari sur votre iPhone ou iPad.'
-                      : 'Open the game in Safari on your iPhone or iPad.'}
+                      ? 'Ouvrez le jeu dans Safari sur votre iPhone ou iPad (et choisissez le mode souhaité ci-dessus).'
+                      : 'Open the game in Safari on your iPhone or iPad (and pick your preferred mode above).'}
                   </li>
                   <li>
                     {fr
-                      ? 'Touchez le bouton Partager (carré avec flèche vers le haut) en bas de l’écran.'
+                      ? 'Touchez le bouton Partager (carré avec flèche vers le haut) en bas de Safari.'
                       : 'Tap the Share button (square with upward arrow) at the bottom of Safari.'}
                   </li>
                   <li>
-                    {fr
-                      ? 'Choisissez « Sur l’écran d’accueil », puis « Ajouter » pour jouer en plein écran comme une vraie application, même hors ligne.'
-                      : 'Tap "Add to Home Screen", then "Add" to launch full-screen like a native app—even offline.'}
+                    {iosShortcutMode === 'safari'
+                      ? fr
+                        ? 'Choisissez « Sur l’écran d’accueil », désactivez « Ouvrir comme app web » (si affiché), puis touchez « Ajouter ». L’icône Canasta ouvrira directement dans Safari.'
+                        : 'Tap "Add to Home Screen", turn OFF "Open as Web App" (if shown), then tap "Add". The Canasta icon will launch straight into Safari.'
+                      : fr
+                        ? 'Choisissez « Sur l’écran d’accueil », laissez « Ouvrir comme app web » activé, puis touchez « Ajouter » pour jouer en plein écran.'
+                        : 'Tap "Add to Home Screen", keep "Open as Web App" ON, then tap "Add" to launch full-screen like a native app.'}
                   </li>
                 </ol>
+                <div className="rounded-xl bg-amber-950/40 border border-amber-400/25 px-3.5 py-2.5 text-[11px] sm:text-xs text-amber-100/95 leading-relaxed">
+                  {fr
+                    ? 'Si vous avez déjà un ancien icône qui bloque, supprimez l’ancien icône avant d’en créer un nouveau.'
+                    : 'If you already have an older icon that gets stuck, delete the old icon before adding the new one.'}
+                </div>
               </div>
               <div className="px-4 py-3 border-t border-white/10 bg-slate-950/70 flex items-center justify-between gap-2">
                 <button
@@ -4805,7 +4868,8 @@ export default function App() {
                     const opp2Photo = getSavedPhotoForName(savedPlayerPhotos, opp2Name);
                     const t1Name =
                       teamNamesSetup.team1.trim() || `${humanDisplayName} & ${partnerName}`;
-                    const t2Name = teamNamesSetup.team2.trim() || BOT_TEAM_PRESETS[lang][0];
+                    const t2Name =
+                      teamNamesSetup.team2.trim() || resolveDefaultBotTeamName(opp1Name, opp2Name);
 
                     return (
                       <button
@@ -4840,7 +4904,15 @@ export default function App() {
                               size="xs"
                             />
                             <div className="min-w-0 text-[10px] font-bold text-orange-900 leading-tight truncate">
-                              <div className="truncate">{humanDisplayName}</div>
+                              <div className="flex items-center gap-1 min-w-0">
+                                <span className="truncate">{humanDisplayName}</span>
+                                <HumanStarRankBadge
+                                  rank={computeHumanStarRank(humanStandingsStore, humanDisplayName)}
+                                  lang={lang}
+                                  size="xs"
+                                  surface="light"
+                                />
+                              </div>
                               <div className="truncate">{partnerName}</div>
                             </div>
                           </div>
@@ -5318,6 +5390,7 @@ export default function App() {
         teamId={actualTeamId}
         isMyTeam={isMyBoard}
         localPlayerId={humanPlayer?.id}
+        humanStandingsStore={humanStandingsStore}
         teamName={teamName}
         teamPlayers={teamPlayers}
         activePlayerId={game.players[game.currentPlayerIndex]?.id}
@@ -5997,6 +6070,14 @@ export default function App() {
                 )}
                 {humanPlayer?.inFoot ? t.footLabel : t.handLabel} ({humanActiveCards.length})
               </span>
+              {humanPlayer?.isHuman && (
+                <HumanStarRankBadge
+                  rank={computeHumanStarRank(humanStandingsStore, humanPlayer.name)}
+                  lang={lang}
+                  size="xs"
+                  surface="dark"
+                />
+              )}
               {!humanHasOpened && (
                 <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-amber-400/20 border border-amber-400/50 text-[9.5px] font-extrabold text-amber-300 shrink-0">
                   <Lock className="w-2.5 h-2.5" />

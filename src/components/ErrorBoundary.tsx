@@ -1,4 +1,5 @@
 import React from 'react';
+import { forceRefreshInstalledApp } from '../utils/pwaUpdate';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -34,7 +35,7 @@ export class ErrorBoundary extends React.Component<
             <p className="text-xs text-slate-300 break-words">{this.state.message}</p>
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => void forceRefreshInstalledApp()}
               className="px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold cursor-pointer"
             >
               Reload Game

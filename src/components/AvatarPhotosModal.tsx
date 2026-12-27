@@ -31,6 +31,9 @@ import {
 import { COPY } from '../i18n/translations';
 import { PlayerAvatar } from './PlayerAvatar';
 import { AvatarGalleryPicker } from './AvatarGalleryPicker';
+import { loadHumanStandingsStore } from '../data/botLeague';
+import { computeHumanStarRank } from '../data/humanRanking';
+import { HumanStarRankBadge } from './HumanStarRankBadge';
 
 interface AvatarPhotosModalProps {
   open: boolean;
@@ -796,12 +799,15 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {humanEntries.map((entry) => {
-                    const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, entry.name);
-                    const hasPersonalPhoto = Boolean(savedPhoto);
-                    const nameColor = getPlayerNameColorClass(entry.gender, entry.isActivePlayer);
-                    const isEditingThis = editingPlayerId === entry.id;
-                    const isConfirmingDelete = confirmDeleteId === entry.id;
+                  {(() => {
+                    const standingsStore = loadHumanStandingsStore();
+                    return humanEntries.map((entry) => {
+                      const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, entry.name);
+                      const hasPersonalPhoto = Boolean(savedPhoto);
+                      const nameColor = getPlayerNameColorClass(entry.gender, entry.isActivePlayer);
+                      const isEditingThis = editingPlayerId === entry.id;
+                      const isConfirmingDelete = confirmDeleteId === entry.id;
+                      const starRank = computeHumanStarRank(standingsStore, entry.name);
 
                     return (
                       <div
@@ -833,6 +839,20 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
                               <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded border bg-emerald-500/20 text-emerald-200 border-emerald-400/50 shrink-0">
                                 {fr ? 'HUMAIN' : 'HUMAN'}
                               </span>
+                            </div>
+                            <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                              <HumanStarRankBadge
+                                rank={starRank}
+                                lang={lang}
+                                size="sm"
+                                surface="dark"
+                                showLabel
+                              />
+                              {starRank.matchesPlayed > 0 && (
+                                <span className="text-[10px] font-mono-num text-slate-400">
+                                  · {starRank.matchesWon}–{starRank.matchesLost}
+                                </span>
+                              )}
                             </div>
                             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold">
                               {hasPersonalPhoto ? (
@@ -958,7 +978,8 @@ export const AvatarPhotosModal: React.FC<AvatarPhotosModalProps> = ({
                         )}
                       </div>
                     );
-                  })}
+                    });
+                  })()}
                 </div>
               )}
             </div>

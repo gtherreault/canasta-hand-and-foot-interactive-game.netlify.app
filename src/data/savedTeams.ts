@@ -1,3 +1,6 @@
+import { BotSkillLevel } from '../types/canasta';
+import { FIXED_DEFAULT_PROFILES, getEffectiveDefaultProfiles } from './players';
+
 export type SavedTeamCategory = 'human' | 'bot';
 
 export interface SavedTeamName {
@@ -8,9 +11,76 @@ export interface SavedTeamName {
   memberNames: string[];
 }
 
+export interface BuiltinBotTeamSlot {
+  readonly id: string;
+  readonly skillLevel: BotSkillLevel;
+  /** Male bot slot index in FIXED_DEFAULT_PROFILES */
+  readonly slot1: number;
+  /** Female bot slot index in FIXED_DEFAULT_PROFILES */
+  readonly slot2: number;
+}
+
+export interface BuiltinBotTeamDefinition extends BuiltinBotTeamSlot {
+  name: string;
+  memberNames: [string, string];
+}
+
 export const STORAGE_SAVED_TEAM_NAMES_KEY = 'canasta_iphone_saved_team_names_v1';
 
-export const BUILTIN_BOT_TEAM_PRESETS: readonly string[] = [
+export const MAX_TEAM_NAME_LENGTH = 24;
+export const MAX_TEAM_MEMBER_NAME_LENGTH = 18;
+export const MAX_TEAM_MEMBERS = 2;
+
+/**
+ * Formats a combined pair team name ("Player 1 & Player 2"), used for
+ * default Bot teams and Human + Bot teams.
+ */
+export function buildCombinedPairTeamName(name1: string, name2: string): string {
+  const a = name1.trim();
+  const b = name2.trim();
+  if (!a && !b) return '';
+  if (!a) return b.slice(0, MAX_TEAM_NAME_LENGTH);
+  if (!b) return a.slice(0, MAX_TEAM_NAME_LENGTH);
+  return `${a} & ${b}`.slice(0, MAX_TEAM_NAME_LENGTH);
+}
+
+/**
+ * 8 built-in Bot Teams: exactly 2 per skill level, always 1 Male + 1 Female.
+ * - Guru: Jimmy & Janis, Freddie & Dolly
+ * - Expert: Michael & Whitney, Prince & Amy
+ * - Intermediate: Hank & Tina, Louis & Aretha
+ * - Beginner: Ray & Edith, John & Nina
+ */
+export const BUILTIN_BOT_TEAM_SLOTS: readonly BuiltinBotTeamSlot[] = [
+  { id: 'team_guru_1', skillLevel: 'guru', slot1: 0, slot2: 3 },
+  { id: 'team_guru_2', skillLevel: 'guru', slot1: 1, slot2: 2 },
+  { id: 'team_expert_1', skillLevel: 'expert', slot1: 4, slot2: 7 },
+  { id: 'team_expert_2', skillLevel: 'expert', slot1: 5, slot2: 6 },
+  { id: 'team_inter_1', skillLevel: 'intermediate', slot1: 8, slot2: 10 },
+  { id: 'team_inter_2', skillLevel: 'intermediate', slot1: 9, slot2: 11 },
+  { id: 'team_beg_1', skillLevel: 'beginner', slot1: 12, slot2: 14 },
+  { id: 'team_beg_2', skillLevel: 'beginner', slot1: 13, slot2: 15 },
+];
+
+export const BUILTIN_BOT_TEAMS: readonly BuiltinBotTeamDefinition[] = BUILTIN_BOT_TEAM_SLOTS.map(
+  (cfg) => {
+    const p1 = FIXED_DEFAULT_PROFILES[cfg.slot1];
+    const p2 = FIXED_DEFAULT_PROFILES[cfg.slot2];
+    return {
+      ...cfg,
+      name: buildCombinedPairTeamName(p1.name, p2.name),
+      memberNames: [p1.name, p2.name] as [string, string],
+    };
+  }
+);
+
+export const BUILTIN_BOT_TEAM_PRESETS: readonly string[] = BUILTIN_BOT_TEAMS.map((t) => t.name);
+
+/**
+ * Legacy novelty bot team names replaced by "<Male> & <Female>" default bot teams.
+ * Used to seamlessly migrate old localStorage defaults without touching custom user teams.
+ */
+export const LEGACY_NOVELTY_BOT_TEAM_NAMES: readonly string[] = [
   'The Wild Card Wizards',
   'Natural Born Melderz',
   'Meld & Mild',
@@ -23,11 +93,91 @@ export const BUILTIN_BOT_TEAM_PRESETS: readonly string[] = [
   'Meld Maidens',
   'Foot Loose & Clueless',
   'Wait, Whose Turn Is It?',
+  'Grand Guru Council',
+  'The Mystic Oracles',
 ];
 
-export const MAX_TEAM_NAME_LENGTH = 24;
-export const MAX_TEAM_MEMBER_NAME_LENGTH = 18;
-export const MAX_TEAM_MEMBERS = 2;
+const LEGACY_NOVELTY_BOT_TEAM_NORMS = new Set(
+  LEGACY_NOVELTY_BOT_TEAM_NAMES.map((n) => n.trim().toLowerCase())
+);
+
+export function isLegacyNoveltyBotTeamName(name: string): boolean {
+  const norm = name.trim().toLowerCase();
+  return Boolean(norm) && LEGACY_NOVELTY_BOT_TEAM_NORMS.has(norm);
+}
+
+/**
+ * Returns the 8 built-in Male + Female Bot Teams reflecting any active bot avatar renames.
+ */
+export function getEffectiveBuiltinBotTeams(): BuiltinBotTeamDefinition[] {
+  const profiles = getEffectiveDefaultProfiles();
+  return BUILTIN_BOT_TEAM_SLOTS.map((cfg) => {
+    const p1 = profiles[cfg.slot1] ?? FIXED_DEFAULT_PROFILES[cfg.slot1];
+    const p2 = profiles[cfg.slot2] ?? FIXED_DEFAULT_PROFILES[cfg.slot2];
+    return {
+      ...cfg,
+      name: buildCombinedPairTeamName(p1.name, p2.name),
+      memberNames: [p1.name, p2.name] as [string, string],
+    };
+  });
+}
+
+export function findBuiltinBotTeamByName(rawName: string): BuiltinBotTeamDefinition | undefined {
+  const norm = rawName.trim().toLowerCase();
+  if (!norm) return undefined;
+  const effective = getEffectiveBuiltinBotTeams();
+  return (
+    effective.find((t) => t.name.trim().toLowerCase() === norm) ??
+    BUILTIN_BOT_TEAMS.find((t) => t.name.trim().toLowerCase() === norm)
+  );
+}
+
+export function findBuiltinBotTeamByMembers(
+  member1: string,
+  member2: string
+): BuiltinBotTeamDefinition | undefined {
+  const a = member1.trim().toLowerCase();
+  const b = member2.trim().toLowerCase();
+  if (!a || !b || a === b) return undefined;
+  const effective = getEffectiveBuiltinBotTeams();
+  return effective.find((t) => {
+    const m1 = t.memberNames[0].trim().toLowerCase();
+    const m2 = t.memberNames[1].trim().toLowerCase();
+    return (m1 === a && m2 === b) || (m1 === b && m2 === a);
+  });
+}
+
+/**
+ * Suggests a default team name based on team composition:
+ * - 2 Human players -> '' (humans create their own distinctive team name)
+ * - 1 Human + 1 Bot -> "<Human> & <Bot>"
+ * - 2 Bots -> matching built-in "<Male> & <Female>" pair name, or "<Bot1> & <Bot2>"
+ */
+export function suggestDefaultTeamName(
+  members: readonly string[],
+  humanPlayerNames: readonly string[]
+): string {
+  const clean = sanitizeTeamMemberNames(members);
+  if (clean.length < 2) return '';
+  const [p1, p2] = clean;
+  const humanNorms = new Set(
+    humanPlayerNames.map((n) => n.trim().toLowerCase()).filter(Boolean)
+  );
+  const p1IsHuman = humanNorms.has(p1.toLowerCase());
+  const p2IsHuman = humanNorms.has(p2.toLowerCase());
+
+  if (p1IsHuman && p2IsHuman) {
+    return '';
+  }
+  if (p1IsHuman && !p2IsHuman) {
+    return buildCombinedPairTeamName(p1, p2);
+  }
+  if (!p1IsHuman && p2IsHuman) {
+    return buildCombinedPairTeamName(p2, p1);
+  }
+  const builtin = findBuiltinBotTeamByMembers(p1, p2);
+  return builtin ? builtin.name : buildCombinedPairTeamName(p1, p2);
+}
 
 export function sanitizeFirestoreSafeId(rawId: string, prefix: string): string {
   const cleaned = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
@@ -121,7 +271,7 @@ export function addSavedTeamName(
   );
   const existsInBuiltinBot =
     category === 'bot' &&
-    BUILTIN_BOT_TEAM_PRESETS.some((preset) => preset.trim().toLowerCase() === norm);
+    getEffectiveBuiltinBotTeams().some((preset) => preset.name.trim().toLowerCase() === norm);
 
   if (existsInSaved || existsInBuiltinBot) {
     return { ok: false, reason: 'duplicate_name', nextList: [...list] };
@@ -321,7 +471,9 @@ export function getSavedBotTeamNames(list: readonly SavedTeamName[]): SavedTeamN
 export function getAllBotTeamNameOptions(list: readonly SavedTeamName[]): string[] {
   const customBots = getSavedBotTeamNames(list).map((t) => t.name);
   const seen = new Set(customBots.map((n) => n.toLowerCase()));
-  const builtins = BUILTIN_BOT_TEAM_PRESETS.filter((p) => !seen.has(p.toLowerCase()));
+  const builtins = getEffectiveBuiltinBotTeams()
+    .map((t) => t.name)
+    .filter((p) => !seen.has(p.toLowerCase()));
   return [...customBots, ...builtins];
 }
 

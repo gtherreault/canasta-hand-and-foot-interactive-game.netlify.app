@@ -92,7 +92,6 @@ export default defineConfig(({command}) => {
           theme_color: '#082A1A',
           background_color: '#082A1A',
           display: 'standalone',
-          orientation: 'portrait',
           start_url: '/',
           scope: '/',
           icons: [
@@ -121,10 +120,32 @@ export default defineConfig(({command}) => {
           skipWaiting: true,
           clientsClaim: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/__\//],
-          globPatterns: ['**/*.{js,css,html,ico,png,webp,svg,woff,woff2}'],
+          // Never serve stale precached index.html Cache-First on iOS Home Screen shortcuts.
+          // Navigations use NetworkFirst below (with 3s timeout offline fallback) and never intercept /__/.
+          navigateFallback: null,
+          globPatterns: [
+            'assets/**/*.{js,css,ico,png,webp,svg,woff,woff2}',
+            'src/assets/**/*.{png,webp,svg}',
+          ],
           globIgnores: ['assets/aistudio/**', 'version.json'],
           runtimeCaching: [
+            {
+              urlPattern: ({request, url}) =>
+                request.mode === 'navigate' && !url.pathname.startsWith('/__/'),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'app-shell-html',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 6,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  // Only cache clean 200 HTML responses; never cache auth redirects or opaque errors.
+                  statuses: [200],
+                },
+              },
+            },
             {
               urlPattern: /\/version\.json(?:\?.*)?$/i,
               handler: 'NetworkOnly',

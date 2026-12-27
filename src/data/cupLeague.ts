@@ -1,7 +1,8 @@
 import { BotSkillLevel, Language } from '../types/canasta';
 import { PlayerRosterEntry } from './players';
 import {
-  BUILTIN_BOT_TEAM_PRESETS,
+  buildCombinedPairTeamName,
+  getEffectiveBuiltinBotTeams,
   SavedTeamName,
   sanitizeFirestoreSafeId,
 } from './savedTeams';
@@ -342,20 +343,45 @@ export function buildDefaultCupTeams(
     });
   }
 
-  // Fill remaining slots with built-in Bot presets
-  let presetIdx = 0;
+  // Fill remaining slots with built-in mixed-gender (1 Male + 1 Female) Bot teams
+  const effectiveBuiltinBots = getEffectiveBuiltinBotTeams();
+  for (const builtin of effectiveBuiltinBots) {
+    if (teams.length >= teamCount) break;
+    const [m1, m2] = builtin.memberNames;
+    if (
+      usedPlayers.has(m1.toLowerCase()) ||
+      usedPlayers.has(m2.toLowerCase()) ||
+      usedTeamNames.has(builtin.name.toLowerCase())
+    ) {
+      continue;
+    }
+    const p1 = pickUnusedPlayer(m1);
+    const p2 = pickUnusedPlayer(m2);
+    const teamName = buildCombinedPairTeamName(p1, p2);
+    usedTeamNames.add(teamName.toLowerCase());
+    teams.push({
+      id: sanitizeFirestoreSafeId(`t_${teams.length + 1}_${teamName.toLowerCase()}`, 'team'),
+      name: teamName,
+      type: 'bot',
+      players: [p1, p2],
+    });
+  }
+
+  // Fallback if additional bot teams are needed (e.g., when a bot from a built-in pair was taken as a human partner):
+  // pair remaining unused bots (preferring 1 Male + 1 Female) and name them "<P1> & <P2>"
   while (teams.length < teamCount) {
-    let teamName = `Bot Club ${teams.length + 1}`;
-    while (presetIdx < BUILTIN_BOT_TEAM_PRESETS.length) {
-      const candidate = BUILTIN_BOT_TEAM_PRESETS[presetIdx++];
-      if (!usedTeamNames.has(candidate.toLowerCase())) {
-        teamName = candidate.slice(0, 24);
-        break;
-      }
+    const unusedBots = availableRoster.filter(
+      (r) => !r.isHumanProfile && !usedPlayers.has(r.name.toLowerCase())
+    );
+    const maleCandidate = unusedBots.find((r) => r.gender === 'male')?.name;
+    const femaleCandidate = unusedBots.find((r) => r.gender === 'female')?.name;
+    const p1 = pickUnusedPlayer(maleCandidate);
+    const p2 = pickUnusedPlayer(femaleCandidate);
+    let teamName = buildCombinedPairTeamName(p1, p2);
+    if (!teamName || usedTeamNames.has(teamName.toLowerCase())) {
+      teamName = `Bot Team ${teams.length + 1}`;
     }
     usedTeamNames.add(teamName.toLowerCase());
-    const p1 = pickUnusedPlayer();
-    const p2 = pickUnusedPlayer();
     teams.push({
       id: sanitizeFirestoreSafeId(`t_${teams.length + 1}_${teamName.toLowerCase()}`, 'team'),
       name: teamName,

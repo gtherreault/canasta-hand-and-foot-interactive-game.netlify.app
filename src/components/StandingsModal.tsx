@@ -61,6 +61,8 @@ import {
   buildCupLeagueReportHtml,
 } from '../data/cupLeague';
 import { CanastaCupLeaguePanel } from './CanastaCupLeaguePanel';
+import { computeHumanStarRank } from '../data/humanRanking';
+import { HumanStarRankBadge } from './HumanStarRankBadge';
 
 export function recordCompletedMatch(
   game: GameState,
@@ -235,6 +237,11 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
 
   const comparison = useMemo(
     () => computeHumanVsAiComparison(storeState, selectedHuman),
+    [storeState, selectedHuman]
+  );
+
+  const selectedHumanStarRank = useMemo(
+    () => computeHumanStarRank(storeState, selectedHuman),
     [storeState, selectedHuman]
   );
 
@@ -1048,6 +1055,12 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
                   </select>
                 </label>
               </div>
+
+              <HumanStarRankBadge
+                rank={selectedHumanStarRank}
+                lang={lang}
+                size="md"
+              />
 
               <div className="rounded-xl bg-slate-950/80 border border-white/10 overflow-x-auto">
                 <table className="w-full text-left border-collapse min-w-[640px]">

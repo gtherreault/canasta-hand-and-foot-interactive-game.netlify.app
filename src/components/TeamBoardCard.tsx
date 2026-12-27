@@ -22,6 +22,9 @@ import {
 } from '../data/players';
 import { PlayerAvatar } from './PlayerAvatar';
 import { MeldGroup } from './MeldGroup';
+import { HumanStandingsStore, loadHumanStandingsStore } from '../data/botLeague';
+import { computeHumanStarRank } from '../data/humanRanking';
+import { HumanStarRankBadge } from './HumanStarRankBadge';
 
 interface TeamBoardCardProps {
   teamId: TeamId;
@@ -42,6 +45,7 @@ interface TeamBoardCardProps {
   onExtendMeld: (meldId: string) => void;
   isMyTeam?: boolean;
   localPlayerId?: string;
+  humanStandingsStore?: HumanStandingsStore;
   compactMode: boolean;
   lang: Language;
   labels: {
@@ -71,11 +75,16 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
   onExtendMeld,
   isMyTeam,
   localPlayerId,
+  humanStandingsStore,
   compactMode,
   lang,
   labels,
 }) => {
   const fr = lang === 'fr';
+  const effectiveStandingsStore = React.useMemo(
+    () => humanStandingsStore ?? loadHumanStandingsStore(),
+    [humanStandingsStore]
+  );
   const isTeam1 = isMyTeam ?? teamId === 'team1';
   const teamHasMelds = melds.length > 0;
   const completedMelds = melds.filter((m) => m.cards.length >= 7);
@@ -237,8 +246,17 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-1 text-[9px] text-slate-600 font-semibold leading-none mt-0.5">
-                      <span>{roleTag}</span>
+                    <div className="flex items-center gap-1 text-[9px] text-slate-600 font-semibold leading-none mt-0.5 flex-wrap">
+                      {pl.isHuman ? (
+                        <HumanStarRankBadge
+                          rank={computeHumanStarRank(effectiveStandingsStore, pl.name)}
+                          lang={lang}
+                          size="xs"
+                          surface="light"
+                        />
+                      ) : (
+                        <span>{roleTag}</span>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="inline-flex items-center gap-0.5">
                         {plOpened ? (

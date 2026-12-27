@@ -470,3 +470,16 @@ test('All 16 AI bot names and custom overrides persist identically across all 5 
     setActiveBotNameOverrides({});
   }
 });
+
+test('Active bot league teams pair 1 Male + 1 Female per team (2 per skill level) named "<Male> & <Female>"', () => {
+  const pairs = getActiveBotLeagueTeamPairs();
+  assert.equal(pairs.length, 8);
+  for (const pair of pairs) {
+    assert.equal(pair.p1.gender, 'male');
+    assert.equal(pair.p2.gender, 'female');
+    assert.equal(pair.p1.skillLevel, pair.targetLeague);
+    assert.equal(pair.p2.skillLevel, pair.targetLeague);
+    assert.equal(pair.teamName, `${pair.p1.name} & ${pair.p2.name}`);
+  }
+});
+
