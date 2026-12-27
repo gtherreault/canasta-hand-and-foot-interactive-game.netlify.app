@@ -43,6 +43,8 @@ import {
   Smartphone,
   RefreshCw,
   Compass,
+  Share,
+  PlusSquare,
 } from 'lucide-react';
 import {
   User as FirebaseUser,
@@ -4683,9 +4685,10 @@ export default function App() {
                 data-testid="iphone-tip-box-btn"
                 onClick={() => {
                   soundFx.playTap();
+                  setIosShortcutMode(getActiveIosShortcutMode());
                   setIphoneTipModalOpen(true);
                 }}
-                aria-label={fr ? 'Astuce iPhone — Ajouter à l’écran d’accueil' : 'iPhone Tip — Add to Home Screen'}
+                aria-label={fr ? 'Astuce iPhone — Installer sur l’écran d’accueil' : 'iPhone Tip — Install on Home Screen'}
                 className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-800/75 hover:bg-slate-800 active:scale-[0.97] border-2 border-teal-400/55 text-teal-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300"
               >
                 <Lightbulb className="w-5 h-5 sm:w-6 sm:h-6 text-teal-300 shrink-0" aria-hidden="true" />
@@ -4740,7 +4743,7 @@ export default function App() {
               <div className="px-4 py-3 border-b border-white/10 bg-slate-950/75 flex items-center justify-between gap-2">
                 <h2 className="font-display text-base sm:text-lg font-extrabold text-white flex items-center gap-2">
                   <Lightbulb className="w-4 h-4 text-teal-300 shrink-0" aria-hidden="true" />
-                  <span>{fr ? 'Astuce iPhone & Plein Écran' : 'iPhone & Full-Screen Tip'}</span>
+                  <span>{fr ? 'Astuce & Installation iPhone' : 'iPhone Tip & Install'}</span>
                 </h2>
                 <button
                   type="button"
@@ -4751,7 +4754,7 @@ export default function App() {
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <div className="p-4 space-y-3 text-xs sm:text-sm text-slate-200 leading-relaxed">
+              <div className="p-4 space-y-3 text-xs sm:text-sm text-slate-200 leading-relaxed max-h-[75dvh] overflow-y-auto">
                 {/* Choose Home Screen Shortcut Mode */}
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-extrabold uppercase tracking-wider text-teal-300">
@@ -4810,27 +4813,32 @@ export default function App() {
                   </div>
                 </div>
 
-                <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
-                  <li>
-                    {fr
-                      ? 'Ouvrez le jeu dans Safari sur votre iPhone ou iPad (et choisissez le mode souhaité ci-dessus).'
-                      : 'Open the game in Safari on your iPhone or iPad (and pick your preferred mode above).'}
-                  </li>
-                  <li>
-                    {fr
-                      ? 'Touchez le bouton Partager (carré avec flèche vers le haut) en bas de Safari.'
-                      : 'Tap the Share button (square with upward arrow) at the bottom of Safari.'}
-                  </li>
-                  <li>
-                    {iosShortcutMode === 'safari'
-                      ? fr
-                        ? 'Choisissez « Sur l’écran d’accueil », désactivez « Ouvrir comme app web » (si affiché), puis touchez « Ajouter ». L’icône Canasta ouvrira directement dans Safari.'
-                        : 'Tap "Add to Home Screen", turn OFF "Open as Web App" (if shown), then tap "Add". The Canasta icon will launch straight into Safari.'
-                      : fr
-                        ? 'Choisissez « Sur l’écran d’accueil », laissez « Ouvrir comme app web » activé, puis touchez « Ajouter » pour jouer en plein écran.'
-                        : 'Tap "Add to Home Screen", keep "Open as Web App" ON, then tap "Add" to launch full-screen like a native app.'}
-                  </li>
-                </ol>
+                {/* Merged iOS Install Steps */}
+                <div className="space-y-2 text-xs sm:text-sm text-slate-200">
+                  <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-800/70 border border-white/5">
+                    <Share className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div>
+                      <span className="font-extrabold text-white">1. </span>
+                      {fr
+                        ? 'Ouvrez le jeu dans Safari sur iPhone/iPad et touchez le bouton Partager (carré avec flèche vers le haut).'
+                        : 'Open the game in Safari on iPhone or iPad and tap the Share button (square with upward arrow).'}
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-800/70 border border-white/5">
+                    <PlusSquare className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div>
+                      <span className="font-extrabold text-white">2. </span>
+                      {iosShortcutMode === 'safari'
+                        ? fr
+                          ? 'Touchez « Sur l’écran d’accueil », désactivez « Ouvrir comme app web » (si affiché), puis touchez « Ajouter ». L’icône ouvrira directement dans Safari.'
+                          : 'Tap "Add to Home Screen", turn OFF "Open as Web App" (if shown), then tap "Add". The icon will launch straight into Safari.'
+                        : fr
+                          ? 'Touchez « Sur l’écran d’accueil », laissez « Ouvrir comme app web » activé, puis touchez « Ajouter » pour jouer en plein écran.'
+                          : 'Tap "Add to Home Screen", keep "Open as Web App" ON, then tap "Add" to launch full-screen like a native app.'}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="rounded-xl bg-amber-950/40 border border-amber-400/25 px-3.5 py-2.5 text-[11px] sm:text-xs text-amber-100/95 leading-relaxed">
                   {fr
                     ? 'Si vous avez déjà un ancien icône qui bloque, supprimez l’ancien icône avant d’en créer un nouveau.'
