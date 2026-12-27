@@ -93,6 +93,7 @@ export interface StandingsModalProps {
   onPlayPassAndPlayCupMatch?: (ctx: ActiveCupMatchContext) => void;
   onDeleteCloudMatchLog?: (matchId: string) => void;
   onClearHumanCareerStats?: () => void;
+  onFullFreshStart?: (options?: { includeHumanProfiles?: boolean }) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -114,6 +115,7 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
   onPlayPassAndPlayCupMatch,
   onDeleteCloudMatchLog,
   onClearHumanCareerStats,
+  onFullFreshStart,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<'standings' | 'cupLeague' | 'log'>(
@@ -130,6 +132,8 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
   const [sharingLogId, setSharingLogId] = useState<string | null>(null);
   const [selectedHuman, setSelectedHuman] = useState<string>(currentHumanName || 'You');
   const [confirmClearOpen, setConfirmClearOpen] = useState<boolean>(false);
+  const [confirmFreshStartOpen, setConfirmFreshStartOpen] = useState<boolean>(false);
+  const [freshStartBusy, setFreshStartBusy] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [tournamentQuery, setTournamentQuery] = useState('');
   const [activeTournament, setActiveTournament] = useState<MultiplayerTournamentDoc | null>(null);
@@ -1238,7 +1242,10 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
                   {!confirmClearOpen ? (
                     <button
                       type="button"
-                      onClick={() => setConfirmClearOpen(true)}
+                      onClick={() => {
+                        setConfirmClearOpen(true);
+                        setConfirmFreshStartOpen(false);
+                      }}
                       className="min-h-[34px] px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1263,6 +1270,67 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
                       </button>
                     </div>
                   )}
+                  {onFullFreshStart && !confirmFreshStartOpen && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmFreshStartOpen(true);
+                        setConfirmClearOpen(false);
+                      }}
+                      className="min-h-[34px] px-3 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/45 text-amber-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{fr ? 'Nouveau Départ' : 'Start Fresh'}</span>
+                    </button>
+                  )}
+                  {onFullFreshStart && confirmFreshStartOpen && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={freshStartBusy}
+                        onClick={async () => {
+                          setFreshStartBusy(true);
+                          try {
+                            await onFullFreshStart({ includeHumanProfiles: false });
+                            const empty = createEmptyHumanStandingsStore();
+                            saveHumanStandingsStore(empty);
+                            setStoreState(empty);
+                            setMatchLogs([]);
+                            setSelectedLeague(null);
+                            setActiveTournament(null);
+                            setConfirmFreshStartOpen(false);
+                            flashNotice(
+                              fr
+                                ? 'Nouveau départ terminé : stats, historiques, ligues et anciennes équipes bots réinitialisés.'
+                                : 'Fresh start complete: all stats, match logs, Cup Leagues, and old bot teams cleared.'
+                            );
+                          } finally {
+                            setFreshStartBusy(false);
+                          }
+                        }}
+                        className="min-h-[34px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>
+                          {freshStartBusy
+                            ? fr
+                              ? 'Réinitialisation...'
+                              : 'Resetting...'
+                            : fr
+                              ? 'Confirmer Nouveau Départ'
+                              : 'Confirm Fresh Start'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={freshStartBusy}
+                        onClick={() => setConfirmFreshStartOpen(false)}
+                        className="min-h-[34px] px-3 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
+                      >
+                        {fr ? 'Annuler' : 'Cancel'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
               {confirmClearOpen && (
@@ -1270,6 +1338,13 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
                   {fr
                     ? 'Ceci effacera toutes les statistiques et classements des parties humaines (les statistiques d’entraînement des bots IA dans Admin ne seront pas touchées).'
                     : 'This will clear all Human vs AI league standings and career stats (Admin AI Bot Training stats will not be affected).'}
+                </div>
+              )}
+              {confirmFreshStartOpen && (
+                <div className="rounded-xl px-3 py-2 bg-amber-500/10 border border-amber-400/35 text-[11px] text-amber-100 font-semibold">
+                  {fr
+                    ? 'Efface toutes les statistiques, historiques de matchs, Ligues Coupe Canasta, stats des bots IA et anciennes équipes bots (local et Cloud Save), tout en conservant vos joueurs humains.'
+                    : 'Clears all standings, match logs, Cup Leagues, AI bot training stats, and old saved bot teams (locally and in Cloud Save), while keeping your Human players.'}
                 </div>
               )}
             </div>

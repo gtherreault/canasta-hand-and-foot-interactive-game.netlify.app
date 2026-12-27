@@ -17,6 +17,7 @@ import {
   buildCombinedPairTeamName,
   isLegacyNoveltyBotTeamName,
 } from './savedTeams';
+import { hasLegacyNoveltyTeamReference } from './freshStart';
 
 export type HumanLeagueId = 'guru' | 'expert' | 'intermediate' | 'beginner' | 'mixed' | 'multiplayer';
 export type TrainingLeagueId =
@@ -667,11 +668,7 @@ export function buildInitialAllCombosLeague(): LeagueStats<TrainingLeagueId> {
 }
 
 export function createDefaultAiTrainingStore(): AiTrainingStore {
-  return {
-    ...createEmptyAiTrainingStore(),
-    ai_bot_training: buildInitialAiBotTrainingLeague(),
-    all_combos: buildInitialAllCombosLeague(),
-  };
+  return createEmptyAiTrainingStore();
 }
 
 export function sanitizeAiTrainingStore(
@@ -809,7 +806,7 @@ export function sanitizeAiTrainingStore(
     hasFlatBuggedSimulationData(incomingMain) ||
     (incomingMainHadEntries && Object.keys(nextStore.ai_bot_training.players).length === 0)
   ) {
-    nextStore.ai_bot_training = buildInitialAiBotTrainingLeague();
+    nextStore.ai_bot_training = { leagueId: 'ai_bot_training', teams: {}, players: {} };
     migrated = true;
   }
 
@@ -822,9 +819,10 @@ export function sanitizeAiTrainingStore(
 
   if (
     incomingAllCombos === undefined ||
+    incomingMainHadLegacy ||
     (incomingAllCombosHadEntries && Object.keys(nextStore.all_combos.players).length === 0)
   ) {
-    nextStore.all_combos = buildInitialAllCombosLeague();
+    nextStore.all_combos = { leagueId: 'all_combos', teams: {}, players: {} };
     migrated = true;
   }
 
@@ -1299,7 +1297,11 @@ export function sanitizeHumanStandingsStore(
 
     for (const [k, tm] of Object.entries(incoming.teams || {})) {
       if (!tm || typeof tm !== 'object') continue;
-      if (isLegacyBotName(tm.player1Name) || isLegacyBotName(tm.player2Name)) {
+      if (
+        isLegacyBotName(tm.player1Name) ||
+        isLegacyBotName(tm.player2Name) ||
+        hasLegacyNoveltyTeamReference(tm.teamName)
+      ) {
         migrated = true;
         continue;
       }

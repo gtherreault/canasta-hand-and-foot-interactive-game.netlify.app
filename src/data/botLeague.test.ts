@@ -345,10 +345,28 @@ test('Sanitizers purge legacy names and flat placeholder data cleanly', () => {
     ai_bot_training: { leagueId: 'ai_bot_training', teams: { team_guru_1: flatTeam }, players: {} },
   });
   assert.equal(tMig, true);
-  assert.equal(cleanTraining.ai_bot_training.teams['team_guru_1'].matchesPlayed, 1000);
+  assert.equal(Object.keys(cleanTraining.ai_bot_training.teams).length, 0);
 
+  const legacyNoveltyTeam = {
+    ...flatTeam,
+    teamName: 'The Wild Card Wizards',
+    player1Name: 'Freddie',
+    player2Name: 'Dolly',
+    matchesPlayed: 4,
+    matchesWon: 3,
+    roundsPlayed: 16,
+    roundsWon: 10,
+    firstCanastaOpens: 1,
+    lastCanastaCloses: 2,
+    roundsEndedCount: 3,
+    footOpensCount: 4,
+  };
   const { store: cleanHuman, migrated: hMig } = sanitizeHumanStandingsStore({
-    guru: { leagueId: 'guru', teams: { team_guru_1: flatTeam }, players: {} },
+    guru: {
+      leagueId: 'guru',
+      teams: { team_guru_1: flatTeam, team_legacy_wizard: legacyNoveltyTeam },
+      players: {},
+    },
   });
   assert.equal(hMig, true);
   assert.equal(Object.keys(cleanHuman.guru.teams).length, 0);

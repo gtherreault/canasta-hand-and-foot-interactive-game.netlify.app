@@ -26,6 +26,10 @@ import {
   mergeCupLeagues,
   sanitizeCupLeagueSeason,
 } from './cupLeague';
+import {
+  FRESH_START_CLOUD_CUTOFF_MS,
+  hasLegacyNoveltyTeamReference,
+} from './freshStart';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 
 const MAX_PLAYER_NAME_LENGTH = 18;
@@ -593,4 +597,159 @@ export async function loadAndMergeCloudCupLeagues(
 
   return mergeCupLeagues(localLeagues, cloudLeagues);
 }
+
+function readTimestampMs(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis: unknown }).toMillis === 'function') {
+    try {
+      const ms = (val as { toMillis: () => number }).toMillis();
+      return Number.isFinite(ms) ? ms : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * One-time cleanup of pre-reset Cloud Save data (match logs, Cup Leagues, old bot teams,
+ * and old bot renames created before FRESH_START_CLOUD_CUTOFF_MS, plus any legacy novelty bot teams)
+ * so stale data never syncs back onto any device after starting fresh.
+ */
+export async function purgeLegacyCloudDataBeforeFreshStart(uid: string): Promise<void> {
+  await ensureUserProfileDoc(uid);
+
+  // 1. Delete pre-reset match logs or match logs referencing legacy novelty bot teams
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'matchLogs'), where('ownerId', '==', uid), limit(250))
+    );
+    const toDelete = snap.docs.filter((d) => {
+      const data = d.data();
+      const playedAtMs = readTimestampMs(data.playedAtMs) ?? readTimestampMs(data.createdAt);
+      const isBeforeCutoff = playedAtMs === null || playedAtMs < FRESH_START_CLOUD_CUTOFF_MS;
+      const hasLegacyTeam =
+        hasLegacyNoveltyTeamReference(typeof data.team1Name === 'string' ? data.team1Name : '') ||
+        hasLegacyNoveltyTeamReference(typeof data.team2Name === 'string' ? data.team2Name : '');
+      return isBeforeCutoff || hasLegacyTeam;
+    });
+    await Promise.all(toDelete.map((d) => deleteDoc(d.ref)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/matchLogs`);
+  }
+
+  // 2. Delete pre-reset Cup League seasons or seasons containing legacy novelty bot teams
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'cupLeagues'), where('ownerId', '==', uid), limit(50))
+    );
+    const toDelete = snap.docs.filter((d) => {
+      const data = d.data();
+      const createdAtMs = readTimestampMs(data.createdAtMs) ?? readTimestampMs(data.createdAt);
+      const isBeforeCutoff = createdAtMs === null || createdAtMs < FRESH_START_CLOUD_CUTOFF_MS;
+      const teamsArr = Array.isArray(data.teams) ? data.teams : [];
+      const hasLegacyTeam = teamsArr.some(
+        (t) =>
+          t &&
+          typeof t === 'object' &&
+          hasLegacyNoveltyTeamReference(typeof (t as { name?: unknown }).name === 'string' ? (t as { name: string }).name : '')
+      );
+      return isBeforeCutoff || hasLegacyTeam;
+    });
+    await Promise.all(toDelete.map((d) => deleteDoc(d.ref)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/cupLeagues`);
+  }
+
+  // 3. Delete pre-reset saved bot teams or any saved team with a legacy novelty bot team name
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'savedTeams'), where('ownerId', '==', uid), limit(100))
+    );
+    const toDelete = snap.docs.filter((d) => {
+      const data = d.data();
+      const name = typeof data.name === 'string' ? data.name : '';
+      const category = data.category === 'bot' ? 'bot' : 'human';
+      if (hasLegacyNoveltyTeamReference(name)) return true;
+      if (category === 'bot') {
+        const createdAtMs = readTimestampMs(data.createdAt);
+        return createdAtMs === null || createdAtMs < FRESH_START_CLOUD_CUTOFF_MS;
+      }
+      return false;
+    });
+    await Promise.all(toDelete.map((d) => deleteDoc(d.ref)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/savedTeams`);
+  }
+
+  // 4. Delete pre-reset bot name overrides
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'botOverrides'), where('ownerId', '==', uid), limit(20))
+    );
+    const toDelete = snap.docs.filter((d) => {
+      const createdAtMs = readTimestampMs(d.data().createdAt);
+      return createdAtMs === null || createdAtMs < FRESH_START_CLOUD_CUTOFF_MS;
+    });
+    await Promise.all(toDelete.map((d) => deleteDoc(d.ref)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/botOverrides`);
+  }
+}
+
+/**
+ * Unconditionally clears Cloud Save game data for a manual Fresh Start.
+ * Always deletes match logs, Cup Leagues, bot overrides, and saved bot teams.
+ * When `includeHumanProfiles` is true, also deletes custom human players and human teams.
+ */
+export async function clearAllCloudFreshStartData(
+  uid: string,
+  options?: { includeHumanProfiles?: boolean }
+): Promise<void> {
+  await ensureUserProfileDoc(uid);
+
+  await clearAllCloudMatchLogs(uid);
+
+  try {
+    const cupSnap = await getDocs(
+      query(collection(db, 'users', uid, 'cupLeagues'), where('ownerId', '==', uid), limit(50))
+    );
+    await Promise.all(cupSnap.docs.map((d) => deleteDoc(d.ref)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/cupLeagues`);
+  }
+
+  try {
+    const overrideSnap = await getDocs(
+      query(collection(db, 'users', uid, 'botOverrides'), where('ownerId', '==', uid), limit(20))
+    );
+    await Promise.all(overrideSnap.docs.map((d) => deleteDoc(d.ref)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/botOverrides`);
+  }
+
+  try {
+    const teamsSnap = await getDocs(
+      query(collection(db, 'users', uid, 'savedTeams'), where('ownerId', '==', uid), limit(100))
+    );
+    const toDelete = options?.includeHumanProfiles
+      ? teamsSnap.docs
+      : teamsSnap.docs.filter((d) => d.data().category === 'bot');
+    await Promise.all(toDelete.map((d) => deleteDoc(d.ref)));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/savedTeams`);
+  }
+
+  if (options?.includeHumanProfiles) {
+    try {
+      const playersSnap = await getDocs(
+        query(collection(db, 'users', uid, 'humanPlayers'), where('ownerId', '==', uid), limit(100))
+      );
+      await Promise.all(playersSnap.docs.map((d) => deleteDoc(d.ref)));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${uid}/humanPlayers`);
+    }
+  }
+}
+
 

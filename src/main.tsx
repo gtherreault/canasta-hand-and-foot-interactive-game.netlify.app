@@ -9,10 +9,16 @@ import {
   isUpdateReloadPending,
   reloadWithCacheBust,
 } from './utils/pwaUpdate';
+import { runAutomaticFreshStartMigrationIfNeeded } from './data/freshStart';
+import { loadBotNameOverrides, setActiveBotNameOverrides } from './data/players';
 import './index.css';
 
 if (typeof window !== 'undefined') {
   cleanupReloadQueryParam();
+  // One-time clean-slate reset of legacy bot team names and pre-reset stats before App mounts
+  if (runAutomaticFreshStartMigrationIfNeeded()) {
+    setActiveBotNameOverrides(loadBotNameOverrides());
+  }
 
   // Recover automatically once if a stale cached HTML tries to import a deleted Vite chunk
   window.addEventListener('vite:preloadError', (event) => {

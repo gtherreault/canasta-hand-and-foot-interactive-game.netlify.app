@@ -81,6 +81,7 @@ export interface AdminModalProps {
   releaseInfo?: ReleaseInfo;
   onReleaseInfoChange?: (next: ReleaseInfo) => void;
   onRequestAdminSignIn?: () => void;
+  onFullFreshStart?: (options?: { includeHumanProfiles?: boolean }) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -94,8 +95,13 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   releaseInfo,
   onReleaseInfoChange,
   onRequestAdminSignIn,
+  onFullFreshStart,
   onClose,
 }) => {
+  const [freshStartConfirmOpen, setFreshStartConfirmOpen] = useState(false);
+  const [freshStartIncludeHumans, setFreshStartIncludeHumans] = useState(false);
+  const [freshStartRunning, setFreshStartRunning] = useState(false);
+  const [freshStartDone, setFreshStartDone] = useState(false);
   const [selectedTrainingId, setSelectedTrainingId] = useState<TrainingLeagueId | null>(null);
   const [viewingFeedbackInbox, setViewingFeedbackInbox] = useState<boolean>(false);
   const [viewingRatings, setViewingRatings] = useState<boolean>(false);
@@ -1391,6 +1397,108 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Full Game Fresh Start (Wipes Local + Cloud Stats, Match Logs, Cup Leagues & Old Bot Teams) */}
+            {onFullFreshStart && (
+              <div className="pt-3 border-t border-white/10">
+                <div className="rounded-xl p-3.5 bg-rose-950/35 border border-rose-400/35 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3 flex-wrap">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-extrabold text-rose-200 flex items-center gap-1.5">
+                        <RotateCcw className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                        <span>
+                          {fr
+                            ? 'Nouveau Départ — Effacer toutes les anciennes données'
+                            : 'Start Fresh — Reset All Old Data & Stats'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-snug">
+                        {fr
+                          ? 'Efface les statistiques humaines, entraînements IA, historiques de matchs, Ligues Coupe Canasta, parties en cours et anciennes équipes bots (local et Cloud Save).'
+                          : 'Clears all career standings, AI bot training stats, match logs, Cup Leagues, active game, and old saved bot teams (both locally and in Cloud Save).'}
+                      </p>
+                    </div>
+                    {!freshStartConfirmOpen ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFreshStartConfirmOpen(true);
+                          setFreshStartDone(false);
+                        }}
+                        className="min-h-[36px] px-3.5 rounded-xl bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/50 text-rose-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>{fr ? 'Nouveau Départ' : 'Start Fresh'}</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          disabled={freshStartRunning}
+                          onClick={async () => {
+                            setFreshStartRunning(true);
+                            try {
+                              await onFullFreshStart({
+                                includeHumanProfiles: freshStartIncludeHumans,
+                              });
+                              const freshTraining = createEmptyAiTrainingStore();
+                              saveAiTrainingStore(freshTraining);
+                              setTrainingStore({ ...freshTraining });
+                              setFreshStartConfirmOpen(false);
+                              setFreshStartDone(true);
+                            } finally {
+                              setFreshStartRunning(false);
+                            }
+                          }}
+                          className="min-h-[36px] px-3.5 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>
+                            {freshStartRunning
+                              ? fr
+                                ? 'Réinitialisation...'
+                                : 'Resetting...'
+                              : fr
+                                ? 'Confirmer Nouveau Départ'
+                                : 'Confirm Fresh Start'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={freshStartRunning}
+                          onClick={() => setFreshStartConfirmOpen(false)}
+                          className="min-h-[36px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
+                        >
+                          {fr ? 'Annuler' : 'Cancel'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {freshStartConfirmOpen && (
+                    <label className="flex items-center gap-2 text-[11px] font-bold text-rose-100 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={freshStartIncludeHumans}
+                        onChange={(e) => setFreshStartIncludeHumans(e.target.checked)}
+                        className="rounded border-rose-400/50 text-rose-500 focus:ring-rose-400"
+                      />
+                      <span>
+                        {fr
+                          ? 'Effacer aussi mes joueurs humains et équipes humaines personnalisées'
+                          : 'Also remove my saved Human players & custom Human teams'}
+                      </span>
+                    </label>
+                  )}
+                  {freshStartDone && (
+                    <div className="text-[11px] font-bold text-emerald-300">
+                      {fr
+                        ? 'Toutes les anciennes données et statistiques ont été remises à zéro.'
+                        : 'All old stats, match logs, Cup Leagues, and legacy bot teams have been cleared.'}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <LeagueStatsViewer

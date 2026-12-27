@@ -77,6 +77,7 @@ import {
   validateTableLineupNoDuplicates,
 } from './data/savedTeams';
 import {
+  clearAllCloudFreshStartData,
   clearAllCloudMatchLogs,
   deleteCloudBotOverride,
   deleteCloudCupLeague,
@@ -86,12 +87,18 @@ import {
   loadAndMergeCloudCupLeagues,
   loadAndMergeCloudMatchLogs,
   loadAndMergeCloudRoster,
+  purgeLegacyCloudDataBeforeFreshStart,
   upsertCloudBotOverride,
   upsertCloudCupLeague,
   upsertCloudHumanPlayer,
   upsertCloudMatchLog,
   upsertCloudSavedTeam,
 } from './data/cloudSync';
+import {
+  executeLocalFreshStart,
+  hasCompletedCloudFreshStartForUid,
+  markCloudFreshStartCompletedForUid,
+} from './data/freshStart';
 import {
   ActiveCupMatchContext,
   CupLeagueSeason,
@@ -281,6 +288,7 @@ import {
   saveBotNameOverrides,
   saveCustomPlayers,
   savePlayerPhotos,
+  setActiveBotNameOverrides,
   updateCustomPlayerInList,
 } from './data/players';
 
@@ -984,12 +992,25 @@ export default function App() {
       }
       lastSyncedUidRef.current = googleUser.uid;
       setCloudSyncing(true);
-      void loadAndMergeCloudRoster(
-        googleUser.uid,
-        customPlayersRef.current,
-        savedTeamNamesRef.current,
-        botOverridesRef.current
-      )
+      const ensureCloudFreshStart = hasCompletedCloudFreshStartForUid(googleUser.uid)
+        ? Promise.resolve()
+        : purgeLegacyCloudDataBeforeFreshStart(googleUser.uid)
+            .catch((err) => {
+              console.error('Failed to purge legacy cloud data:', err);
+            })
+            .then(() => {
+              markCloudFreshStartCompletedForUid(googleUser.uid);
+            });
+
+      void ensureCloudFreshStart
+        .then(() =>
+          loadAndMergeCloudRoster(
+            googleUser.uid,
+            customPlayersRef.current,
+            savedTeamNamesRef.current,
+            botOverridesRef.current
+          )
+        )
         .then((merged) => {
           setCustomPlayers(merged.humanPlayers);
           saveCustomPlayers(merged.humanPlayers);
@@ -1393,6 +1414,62 @@ export default function App() {
       });
     }
   }, [cloudUser]);
+
+  const handleFullFreshStart = useCallback(
+    async (options?: { includeHumanProfiles?: boolean }) => {
+      const includeHumanProfiles = Boolean(options?.includeHumanProfiles);
+      executeLocalFreshStart(undefined, { includeHumanProfiles });
+
+      setActiveBotNameOverrides({});
+      setBotNameOverrides({});
+      setGame(null);
+      setStats({ gamesPlayed: 0, gamesWon: 0, bestScore: 0 });
+      setCupLeagues([]);
+      setActiveCupMatch(null);
+      setMpSession(null);
+      setMpRoom(null);
+      setQuitConfirmOpen(false);
+      setRoundStatsModalOpen(false);
+
+      const langDefs = getDefaultProfilesForLanguage(lang);
+      const freshBots: [string, string, string] = [
+        langDefs[1].name,
+        langDefs[3].name,
+        langDefs[2].name,
+      ];
+      setSelectedBots(freshBots);
+      setTeamNamesSetup({
+        team1: '',
+        team2: resolveDefaultBotTeamName(freshBots[0], freshBots[2]),
+      });
+
+      if (includeHumanProfiles) {
+        setCustomPlayers([]);
+        setSavedTeamNames([]);
+        setSavedPlayerPhotos({});
+        setHumanSetup({
+          name: '',
+          gender: 'male',
+          avatarId: normalizeSkillAvatarId(undefined, 'male', 'guru'),
+          customAvatarDataUrl: undefined,
+        });
+      } else {
+        setSavedTeamNames((prev) => prev.filter((item) => item.category === 'human'));
+      }
+
+      setStandingsRevision((v) => v + 1);
+
+      if (cloudUser?.emailVerified) {
+        try {
+          await clearAllCloudFreshStartData(cloudUser.uid, { includeHumanProfiles });
+          markCloudFreshStartCompletedForUid(cloudUser.uid);
+        } catch (err) {
+          console.error('Failed to clear cloud fresh start data:', err);
+        }
+      }
+    },
+    [cloudUser, lang]
+  );
 
   const handleDeleteCloudMatchLog = useCallback(
     (matchId: string) => {
@@ -5182,6 +5259,7 @@ export default function App() {
           onPlayPassAndPlayCupMatch={handlePlayPassAndPlayCupMatch}
           onDeleteCloudMatchLog={handleDeleteCloudMatchLog}
           onClearHumanCareerStats={handleClearHumanCareerStats}
+          onFullFreshStart={handleFullFreshStart}
           onClose={() => {
             setShowStandingsModal(false);
             setStandingsTournamentSlug(null);
@@ -5197,6 +5275,7 @@ export default function App() {
           releaseInfo={releaseInfo}
           onReleaseInfoChange={setReleaseInfo}
           onRequestAdminSignIn={() => void handleSignInCloud()}
+          onFullFreshStart={handleFullFreshStart}
           onClose={() => setShowAdminModal(false)}
         />
         <FeedbackModal
@@ -7132,6 +7211,7 @@ export default function App() {
         onPlayPassAndPlayCupMatch={handlePlayPassAndPlayCupMatch}
         onDeleteCloudMatchLog={handleDeleteCloudMatchLog}
         onClearHumanCareerStats={handleClearHumanCareerStats}
+        onFullFreshStart={handleFullFreshStart}
         onClose={() => {
           setShowStandingsModal(false);
           setStandingsTournamentSlug(null);
@@ -7170,6 +7250,7 @@ export default function App() {
         releaseInfo={releaseInfo}
         onReleaseInfoChange={setReleaseInfo}
         onRequestAdminSignIn={() => void handleSignInCloud()}
+        onFullFreshStart={handleFullFreshStart}
         onClose={() => setShowAdminModal(false)}
       />
       <FeedbackModal
