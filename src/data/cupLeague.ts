@@ -291,14 +291,25 @@ export function buildDefaultCupTeams(
     return teams;
   }
 
+  const effectiveBuiltinBots = getEffectiveBuiltinBotTeams();
+  const defaultBotPartner = effectiveBuiltinBots[0]?.memberNames[1];
+
   // Solo Practice League: at most 1 Human team (#1) + AI Bot teams (#2..N)
   const firstSavedHuman = savedTeams.find((t) => t.category === 'human');
   if (firstSavedHuman) {
     const cleanName = firstSavedHuman.name.trim().slice(0, 24);
     if (cleanName) {
       usedTeamNames.add(cleanName.toLowerCase());
-      const p1 = pickUnusedPlayer(firstSavedHuman.memberNames[0] ?? currentHumanName, true);
-      const p2 = pickUnusedPlayer(firstSavedHuman.memberNames[1], true);
+      const preferredP1 =
+        firstSavedHuman.memberNames[0]?.trim() ||
+        currentHumanName?.trim() ||
+        humanNames[0] ||
+        'Player 1';
+      const p1 = pickUnusedPlayer(preferredP1, true);
+      const secondHuman = humanNames.find((n) => n.toLowerCase() !== p1.toLowerCase());
+      const preferredP2 =
+        firstSavedHuman.memberNames[1]?.trim() || secondHuman || defaultBotPartner;
+      const p2 = pickUnusedPlayer(preferredP2, Boolean(firstSavedHuman.memberNames[1] || secondHuman));
       teams.push({
         id: sanitizeFirestoreSafeId(`t_1_${cleanName.toLowerCase()}`, 'team'),
         name: cleanName,
@@ -310,13 +321,11 @@ export function buildDefaultCupTeams(
 
   // Ensure #1 Human team if none came from saved human teams
   if (teams.length === 0) {
-    const primaryHuman = currentHumanName?.trim() || humanNames[0] || pickUnusedPlayer();
+    const primaryHuman = currentHumanName?.trim() || humanNames[0] || 'Player 1';
     const p1 = pickUnusedPlayer(primaryHuman, true);
-    const p2 = pickUnusedPlayer(
-      humanNames.find((n) => n.toLowerCase() !== p1.toLowerCase()),
-      true
-    );
-    const name = `${p1} & ${p2}`.slice(0, 24);
+    const secondHuman = humanNames.find((n) => n.toLowerCase() !== p1.toLowerCase());
+    const p2 = pickUnusedPlayer(secondHuman ?? defaultBotPartner, Boolean(secondHuman));
+    const name = buildCombinedPairTeamName(p1, p2) || `${p1} & ${p2}`.slice(0, 24);
     usedTeamNames.add(name.toLowerCase());
     teams.push({
       id: 't_1_human',
@@ -344,7 +353,6 @@ export function buildDefaultCupTeams(
   }
 
   // Fill remaining slots with built-in mixed-gender (1 Male + 1 Female) Bot teams
-  const effectiveBuiltinBots = getEffectiveBuiltinBotTeams();
   for (const builtin of effectiveBuiltinBots) {
     if (teams.length >= teamCount) break;
     const [m1, m2] = builtin.memberNames;
@@ -373,10 +381,16 @@ export function buildDefaultCupTeams(
     const unusedBots = availableRoster.filter(
       (r) => !r.isHumanProfile && !usedPlayers.has(r.name.toLowerCase())
     );
-    const maleCandidate = unusedBots.find((r) => r.gender === 'male')?.name;
-    const femaleCandidate = unusedBots.find((r) => r.gender === 'female')?.name;
-    const p1 = pickUnusedPlayer(maleCandidate);
-    const p2 = pickUnusedPlayer(femaleCandidate);
+    const p1Candidate =
+      unusedBots.find((r) => r.gender === 'male')?.name ?? unusedBots[0]?.name;
+    const p1 = pickUnusedPlayer(p1Candidate);
+    const remainingUnusedBots = availableRoster.filter(
+      (r) => !r.isHumanProfile && !usedPlayers.has(r.name.toLowerCase())
+    );
+    const p2Candidate =
+      remainingUnusedBots.find((r) => r.gender === 'female')?.name ??
+      remainingUnusedBots[0]?.name;
+    const p2 = pickUnusedPlayer(p2Candidate);
     let teamName = buildCombinedPairTeamName(p1, p2);
     if (!teamName || usedTeamNames.has(teamName.toLowerCase())) {
       teamName = `Bot Team ${teams.length + 1}`;

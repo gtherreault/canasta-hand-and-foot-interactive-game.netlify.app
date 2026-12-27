@@ -35,7 +35,9 @@ test('hasLegacyNoveltyTeamReference catches retired bot novelty names and format
   assert.equal(hasLegacyNoveltyTeamReference('The Wild Card Wizards (Freddie & Dolly)'), true);
   assert.equal(hasLegacyNoveltyTeamReference('Grand Guru Council'), true);
   assert.equal(hasLegacyNoveltyTeamReference('Meld & Mild'), true);
-  assert.equal(hasLegacyNoveltyTeamReference('Freddie & Dolly'), false);
+  assert.equal(hasLegacyNoveltyTeamReference('Freddie & Dolly'), true);
+  assert.equal(hasLegacyNoveltyTeamReference('Jim & Janis'), false);
+  assert.equal(hasLegacyNoveltyTeamReference('Jimmy & Dolly'), false);
   assert.equal(hasLegacyNoveltyTeamReference('Rimouski Oceanic'), false);
   assert.equal(hasLegacyNoveltyTeamReference(''), false);
   assert.equal(hasLegacyNoveltyTeamReference(null), false);

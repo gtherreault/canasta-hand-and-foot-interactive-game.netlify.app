@@ -58,7 +58,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 1,
-    name: 'Freddie',
+    name: 'Jim',
     gender: 'male',
     skillLevel: 'guru',
     avatarUrl: '/assets/aistudio/IMG_1179_58e4af36.png',
@@ -66,7 +66,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 2,
-    name: 'Dolly',
+    name: 'Janis',
     gender: 'female',
     skillLevel: 'guru',
     avatarUrl: '/assets/aistudio/IMG_1180_a5745fba.png',
@@ -74,7 +74,7 @@ const FIXED_16_BOTS: readonly {
   },
   {
     slotIndex: 3,
-    name: 'Janis',
+    name: 'Dolly',
     gender: 'female',
     skillLevel: 'guru',
     avatarUrl: '/assets/aistudio/IMG_1187_e156c16a.png',

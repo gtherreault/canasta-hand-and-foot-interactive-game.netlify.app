@@ -896,7 +896,7 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                                   : 'e.g. Rimouski Oceanic'
                                 : suggestedPairName ||
                                   (teamDraftCategory === 'bot'
-                                    ? 'e.g. Freddie & Dolly'
+                                    ? 'e.g. Jim & Janis'
                                     : fr
                                       ? 'ex. Sherbrooke'
                                       : 'e.g. Sherbrooke')
@@ -914,8 +914,8 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                                   : 'Human + Bot: defaults to Human & Bot name (editable).'
                                 : isTwoBots
                                   ? fr
-                                    ? '2 Bots : nom combiné automatiquement (ex. Freddie & Dolly).'
-                                    : '2 Bots: defaults to Bot 1 & Bot 2 (e.g. Freddie & Dolly).'
+                                    ? '2 Bots : nom combiné automatiquement (ex. Jim & Janis).'
+                                    : '2 Bots: defaults to Bot 1 & Bot 2 (e.g. Jim & Janis).'
                                   : fr
                                     ? 'Sélectionnez 2 joueurs ci-dessous.'
                                     : 'Pick 2 players below.'}

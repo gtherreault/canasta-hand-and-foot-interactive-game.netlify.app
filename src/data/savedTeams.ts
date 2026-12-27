@@ -46,7 +46,7 @@ export function buildCombinedPairTeamName(name1: string, name2: string): string 
 
 /**
  * 8 built-in Bot Teams: exactly 2 per skill level, always 1 Male + 1 Female.
- * - Guru: Jimmy & Janis, Freddie & Dolly
+ * - Guru: Jimmy & Dolly, Jim & Janis
  * - Expert: Michael & Whitney, Prince & Amy
  * - Intermediate: Hank & Tina, Louis & Aretha
  * - Beginner: Ray & Edith, John & Nina
@@ -95,6 +95,7 @@ export const LEGACY_NOVELTY_BOT_TEAM_NAMES: readonly string[] = [
   'Wait, Whose Turn Is It?',
   'Grand Guru Council',
   'The Mystic Oracles',
+  'Freddie & Dolly',
 ];
 
 const LEGACY_NOVELTY_BOT_TEAM_NORMS = new Set(

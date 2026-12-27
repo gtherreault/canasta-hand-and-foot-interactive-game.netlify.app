@@ -182,7 +182,7 @@ export const PassAndPlaySetupModal: React.FC<PassAndPlaySetupModalProps> = ({
     }),
     buildSeatFromName({
       seatIndex: 1,
-      name: DEFAULT_PLAYER_PROFILES[1]?.name || 'Freddie',
+      name: DEFAULT_PLAYER_PROFILES[1]?.name || 'Jim',
       isHuman: false,
       customPlayers,
       savedPhotos: savedPlayerPhotos,
@@ -196,7 +196,7 @@ export const PassAndPlaySetupModal: React.FC<PassAndPlaySetupModalProps> = ({
     }),
     buildSeatFromName({
       seatIndex: 3,
-      name: DEFAULT_PLAYER_PROFILES[2]?.name || 'Dolly',
+      name: DEFAULT_PLAYER_PROFILES[2]?.name || 'Janis',
       isHuman: false,
       customPlayers,
       savedPhotos: savedPlayerPhotos,

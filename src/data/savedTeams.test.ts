@@ -223,8 +223,8 @@ test('sanitizeFirestoreSafeId always produces valid Firestore document IDs match
 test('BUILTIN_BOT_TEAMS defines 8 teams (2 per level), each strictly 1 Male + 1 Female named "<Male> & <Female>"', () => {
   assert.equal(BUILTIN_BOT_TEAMS.length, 8);
   assert.deepEqual(BUILTIN_BOT_TEAM_PRESETS, [
-    'Jimmy & Janis',
-    'Freddie & Dolly',
+    'Jimmy & Dolly',
+    'Jim & Janis',
     'Michael & Whitney',
     'Prince & Amy',
     'Hank & Tina',
@@ -232,6 +232,11 @@ test('BUILTIN_BOT_TEAMS defines 8 teams (2 per level), each strictly 1 Male + 1 
     'Ray & Edith',
     'John & Nina',
   ]);
+  assert.equal(
+    FIXED_DEFAULT_PROFILES.some((p) => p.name.toLowerCase() === 'freddie'),
+    false,
+    'Freddie should no longer exist in default bot roster'
+  );
 
   const countsByLevel = new Map<string, number>();
   const usedSlots = new Set<number>();
@@ -268,11 +273,11 @@ test('getEffectiveBuiltinBotTeams & lookup helpers reflect renamed bots dynamica
     const effective = getEffectiveBuiltinBotTeams();
     const guru2 = effective.find((t) => t.id === 'team_guru_2');
     assert.ok(guru2);
-    assert.equal(guru2.name, 'Elvis & Dolly');
-    assert.deepEqual(guru2.memberNames, ['Elvis', 'Dolly']);
+    assert.equal(guru2.name, 'Elvis & Janis');
+    assert.deepEqual(guru2.memberNames, ['Elvis', 'Janis']);
 
-    assert.equal(findBuiltinBotTeamByName('Elvis & Dolly')?.id, 'team_guru_2');
-    assert.equal(findBuiltinBotTeamByMembers('Dolly', 'Elvis')?.name, 'Elvis & Dolly');
+    assert.equal(findBuiltinBotTeamByName('Elvis & Janis')?.id, 'team_guru_2');
+    assert.equal(findBuiltinBotTeamByMembers('Janis', 'Elvis')?.name, 'Elvis & Janis');
   } finally {
     setActiveBotNameOverrides({});
   }
@@ -289,13 +294,15 @@ test('suggestDefaultTeamName follows Bot+Bot, Human+Bot, and Human+Human rules',
   assert.equal(suggestDefaultTeamName(['Janis', 'Gilles'], humans), 'Gilles & Janis');
 
   // 2 Bots -> built-in M+F canonical pair or "<Bot1> & <Bot2>"
-  assert.equal(suggestDefaultTeamName(['Dolly', 'Freddie'], humans), 'Freddie & Dolly');
+  assert.equal(suggestDefaultTeamName(['Janis', 'Jim'], humans), 'Jim & Janis');
+  assert.equal(suggestDefaultTeamName(['Dolly', 'Jimmy'], humans), 'Jimmy & Dolly');
   assert.equal(suggestDefaultTeamName(['Jimmy', 'Tina'], humans), 'Jimmy & Tina');
 
-  // Legacy novelty detection
+  // Legacy novelty / retired bot team detection
   assert.equal(isLegacyNoveltyBotTeamName('The Wild Card Wizards'), true);
   assert.equal(isLegacyNoveltyBotTeamName('Grand Guru Council'), true);
-  assert.equal(isLegacyNoveltyBotTeamName('Freddie & Dolly'), false);
+  assert.equal(isLegacyNoveltyBotTeamName('Freddie & Dolly'), true);
+  assert.equal(isLegacyNoveltyBotTeamName('Jim & Janis'), false);
   assert.equal(isLegacyNoveltyBotTeamName('Rimouski Oceanic'), false);
 });
 

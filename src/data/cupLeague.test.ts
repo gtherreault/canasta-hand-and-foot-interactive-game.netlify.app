@@ -70,6 +70,69 @@ test('buildDefaultCupTeams produces unique players across an 8-team league using
   assert.equal(validateCupLeagueTeams('Canasta Cup 2026', teams).ok, true);
 });
 
+test('buildDefaultCupTeams (8-team Solo Practice) never drops Jimmy or puts Player 1 on a Bot team', () => {
+  const roster = getDefaultProfilesForLanguage('en');
+
+  // Case A: Fresh start with no custom human player yet (currentHumanName === '')
+  const teamsNoHuman = buildDefaultCupTeams(8, [], roster, '', 'solo');
+  assert.equal(teamsNoHuman.length, 8);
+  assert.equal(teamsNoHuman[0].type, 'human');
+  assert.deepEqual(teamsNoHuman[0].players, ['Player 1', 'Dolly']);
+  assert.equal(teamsNoHuman[0].name, 'Player 1 & Dolly');
+
+  const botTeamsNoHuman = teamsNoHuman.slice(1);
+  assert.equal(botTeamsNoHuman.length, 7);
+  for (const bt of botTeamsNoHuman) {
+    assert.equal(bt.type, 'bot');
+    assert.ok(
+      !bt.players.some((p) => p.toLowerCase() === 'player 1'),
+      `Bot team ${bt.name} must never contain Player 1`
+    );
+  }
+  assert.deepEqual(
+    botTeamsNoHuman.map((t) => t.name),
+    [
+      'Jim & Janis',
+      'Michael & Whitney',
+      'Prince & Amy',
+      'Hank & Tina',
+      'Louis & Aretha',
+      'Ray & Edith',
+      'John & Nina',
+    ]
+  );
+
+  // Case B: 2 Human profiles -> all 7 Bot teams start with Jimmy & Dolly intact
+  const rosterWithTwoHumans = [
+    {
+      id: 'h1',
+      name: 'Gilles',
+      gender: 'male' as const,
+      skillLevel: 'guru' as const,
+      defaultAvatarId: 'guru_m1',
+      monogramBg: 'from-sky-700 to-indigo-900',
+      isCustom: true,
+      isHumanProfile: true,
+    },
+    {
+      id: 'h2',
+      name: 'Johanne',
+      gender: 'female' as const,
+      skillLevel: 'guru' as const,
+      defaultAvatarId: 'guru_f1',
+      monogramBg: 'from-pink-600 to-rose-900',
+      isCustom: true,
+      isHumanProfile: true,
+    },
+    ...roster,
+  ];
+  const teamsTwoHumans = buildDefaultCupTeams(8, [], rosterWithTwoHumans, 'Gilles', 'solo');
+  assert.deepEqual(teamsTwoHumans[0].players, ['Gilles', 'Johanne']);
+  assert.equal(teamsTwoHumans[1].name, 'Jimmy & Dolly');
+  assert.deepEqual(teamsTwoHumans[1].players, ['Jimmy', 'Dolly']);
+  assert.equal(validateCupLeagueTeams('Canasta Cup 2026', teamsTwoHumans, 'solo').ok, true);
+});
+
 test('generateBalancedSchedule schedules exact matchesPerTeam for every team with no self-matches', () => {
   const teams = makeTeams(6);
   const fixtures = generateBalancedSchedule(teams, 5);
