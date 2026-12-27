@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, GraduationCap, Layers, Palette, X } from 'lucide-react';
+import { Check, GraduationCap, Heart, Layers, Palette, X } from 'lucide-react';
 import { Language } from '../types/canasta';
 import {
   CARD_BACK_THEMES,
@@ -17,6 +17,7 @@ interface ThemePickerModalProps {
   onChangeFeltTheme: (id: TableFeltThemeId) => void;
   onChangeCardBackTheme: (id: CardBackThemeId) => void;
   onToggleCoachMode: (enabled: boolean) => void;
+  onOpenSupport?: () => void;
   onClose: () => void;
 }
 
@@ -29,6 +30,7 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
   onChangeFeltTheme,
   onChangeCardBackTheme,
   onToggleCoachMode,
+  onOpenSupport,
   onClose,
 }) => {
   if (!open) return null;
@@ -187,6 +189,17 @@ export const ThemePickerModal: React.FC<ThemePickerModalProps> = ({
               </button>
             </div>
           </div>
+
+          {onOpenSupport && (
+            <button
+              type="button"
+              onClick={onOpenSupport}
+              className="w-full min-h-[42px] px-3.5 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/30 text-amber-200 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <Heart className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
+              <span>{fr ? 'Soutenir le jeu' : 'Support the Game'}</span>
+            </button>
+          )}
         </div>
 
         <div className="px-4 py-3 border-t border-white/10 bg-slate-950/80">

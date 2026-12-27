@@ -38,7 +38,9 @@ interface TableReactionsPickerProps {
   open: boolean;
   lang: Language;
   cooldownActive: boolean;
+  placement?: 'up' | 'down';
   onToggle: () => void;
+  onClose?: () => void;
   onSelect: (key: TableReactionKey) => void;
 }
 
@@ -46,22 +48,50 @@ export const TableReactionsTrigger: React.FC<TableReactionsPickerProps> = ({
   open,
   lang,
   cooldownActive,
+  placement = 'up',
   onToggle,
+  onClose,
   onSelect,
 }) => {
   const fr = lang === 'fr';
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        if (onClose) onClose();
+        else onToggle();
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (onClose) onClose();
+        else onToggle();
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open, onClose, onToggle]);
 
   return (
-    <div className="relative shrink-0">
+    <div ref={containerRef} className="sm:relative shrink-0">
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={open}
         aria-label={fr ? 'Réactions rapides' : 'Quick Reactions'}
-        className={`min-h-[32px] px-2.5 rounded-xl flex items-center gap-1 text-[11px] font-extrabold transition-all cursor-pointer shrink-0 whitespace-nowrap border ${
+        title={fr ? 'Réactions rapides de table' : 'Quick Table Reactions'}
+        className={`min-h-[30px] px-2 rounded-lg flex items-center gap-1 text-[11px] font-extrabold transition-colors cursor-pointer shrink-0 whitespace-nowrap border ${
           open
             ? 'bg-amber-400 text-slate-950 border-amber-200'
-            : 'bg-slate-900/90 hover:bg-slate-800 text-amber-200 border-white/15'
+            : 'bg-slate-800/90 hover:bg-slate-700 text-amber-200 border-amber-400/35'
         }`}
       >
         <SmilePlus className="w-3.5 h-3.5" />
@@ -71,7 +101,9 @@ export const TableReactionsTrigger: React.FC<TableReactionsPickerProps> = ({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 top-[calc(100%+6px)] z-40 w-[264px] sm:w-[300px] rounded-2xl bg-slate-950/95 border border-amber-400/45 shadow-2xl p-2.5 space-y-2 backdrop-blur-md"
+          className={`absolute right-0 z-50 w-[264px] sm:w-[300px] rounded-2xl bg-slate-950/95 border border-amber-400/45 shadow-2xl p-2.5 space-y-2 backdrop-blur-md ${
+            placement === 'up' ? 'bottom-[calc(100%+8px)]' : 'top-[calc(100%+6px)]'
+          }`}
         >
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="text-[11px] font-extrabold text-amber-200">
@@ -79,7 +111,7 @@ export const TableReactionsTrigger: React.FC<TableReactionsPickerProps> = ({
             </span>
             <button
               type="button"
-              onClick={onToggle}
+              onClick={() => (onClose ? onClose() : onToggle())}
               aria-label={fr ? 'Fermer' : 'Close'}
               className="w-6 h-6 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 flex items-center justify-center cursor-pointer"
             >

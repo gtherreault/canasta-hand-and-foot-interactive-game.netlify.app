@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bot,
   Calendar,
   Check,
   ChevronRight,
   FastForward,
+  Lock,
   Play,
   Plus,
   Printer,
@@ -19,15 +20,24 @@ import { PlayerRosterEntry } from '../data/players';
 import { SavedTeamName } from '../data/savedTeams';
 import {
   ActiveCupMatchContext,
+  CupLeagueDivision,
   CupLeagueSeason,
   CupLeagueTeam,
   CupPlayoffSeries,
   CupPlayoffSeriesBestOf,
   CupRegularFixture,
+  advanceSequentialBotFixtures,
+  advanceSequentialBotPlayoffGames,
   buildCupLeagueReportHtml,
   buildDefaultCupTeams,
   computeHockeyStandings,
   createCupLeagueSeason,
+  getBlockingMatchdayForBotFixture,
+  getCupLeagueDivision,
+  hasHumanTeamsInLeague,
+  isBotFixtureUnlocked,
+  isBotPlayoffGameUnlocked,
+  isHumanInvolvedFixture,
   isRegularSeasonComplete,
   recordPlayoffGameResult,
   recordRegularFixtureResult,
@@ -70,6 +80,21 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
   onNotify,
 }) => {
   const fr = lang === 'fr';
+  const defaultLeagueNameFor = (div: CupLeagueDivision): string => {
+    const yr = new Date().getFullYear();
+    if (div === 'friends') {
+      return fr ? `Championnat Amis ${yr}` : `Friends Championship ${yr}`;
+    }
+    return fr ? `Ligue Solo Canasta ${yr}` : `Solo Canasta Cup ${yr}`;
+  };
+
+  const initialSelectedLeague = selectedLeagueId
+    ? leagues.find((l) => l.id === selectedLeagueId) ?? leagues[0] ?? null
+    : leagues[0] ?? null;
+
+  const [activeDivision, setActiveDivision] = useState<CupLeagueDivision>(() =>
+    initialSelectedLeague ? getCupLeagueDivision(initialSelectedLeague) : 'solo'
+  );
   const [creating, setCreating] = useState<boolean>(leagues.length === 0);
   const [subView, setSubView] = useState<'standings' | 'schedule' | 'playoffs'>('standings');
   const [scheduleFilter, setScheduleFilter] = useState<'all' | 'upcoming' | 'completed'>('all');
@@ -81,26 +106,44 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
   const [manualAwayScore, setManualAwayScore] = useState<string>('');
 
   // League Creation Form state
-  const [draftName, setDraftName] = useState<string>(() =>
-    fr ? `Coupe Canasta ${new Date().getFullYear()}` : `Canasta Cup ${new Date().getFullYear()}`
-  );
+  const [draftDivision, setDraftDivision] = useState<CupLeagueDivision>('solo');
+  const [draftName, setDraftName] = useState<string>(() => defaultLeagueNameFor('solo'));
   const [draftTeamCount, setDraftTeamCount] = useState<2 | 4 | 6 | 8>(4);
   const [draftMatchesPerTeam, setDraftMatchesPerTeam] = useState<number>(6);
   const [draftPlayoffTeams, setDraftPlayoffTeams] = useState<2 | 4>(4);
   const [draftPlayoffBestOf, setDraftPlayoffBestOf] = useState<CupPlayoffSeriesBestOf>(3);
   const [draftTeams, setDraftTeams] = useState<CupLeagueTeam[]>(() =>
-    buildDefaultCupTeams(4, savedTeamNames, availableRoster, currentHumanName)
+    buildDefaultCupTeams(4, savedTeamNames, availableRoster, currentHumanName, 'solo')
   );
   const [draftError, setDraftError] = useState<string | null>(null);
 
+  const soloLeagues = useMemo(
+    () => leagues.filter((l) => getCupLeagueDivision(l) === 'solo'),
+    [leagues]
+  );
+  const friendsLeagues = useMemo(
+    () => leagues.filter((l) => getCupLeagueDivision(l) === 'friends'),
+    [leagues]
+  );
+  const divisionLeagues = activeDivision === 'friends' ? friendsLeagues : soloLeagues;
+
+  // Sync activeDivision when parent explicitly selects a league (e.g. returning from a match)
+  useEffect(() => {
+    if (!selectedLeagueId) return;
+    const found = leagues.find((l) => l.id === selectedLeagueId);
+    if (found) {
+      setActiveDivision(getCupLeagueDivision(found));
+    }
+  }, [selectedLeagueId, leagues]);
+
   const activeLeague = useMemo(() => {
-    if (leagues.length === 0) return null;
+    if (divisionLeagues.length === 0) return null;
     if (selectedLeagueId) {
-      const found = leagues.find((l) => l.id === selectedLeagueId);
+      const found = divisionLeagues.find((l) => l.id === selectedLeagueId);
       if (found) return found;
     }
-    return leagues[0];
-  }, [leagues, selectedLeagueId]);
+    return divisionLeagues[0];
+  }, [divisionLeagues, selectedLeagueId]);
 
   const standings = useMemo(
     () => (activeLeague ? computeHockeyStandings(activeLeague) : []),
@@ -120,25 +163,49 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     [availableRoster]
   );
 
-  const openCreator = () => {
+  const handleSelectDivision = (nextDiv: CupLeagueDivision) => {
+    setActiveDivision(nextDiv);
+    setConfirmDeleteId(null);
+    setManualScoreKey(null);
+    setCreating(false);
+    const list = nextDiv === 'friends' ? friendsLeagues : soloLeagues;
+    onSelectLeagueId(list[0]?.id ?? null);
+  };
+
+  const openCreator = (targetDivision?: CupLeagueDivision) => {
+    const div = targetDivision ?? activeDivision;
     const count: 2 | 4 | 6 | 8 = 4;
-    setDraftName(
-      fr ? `Coupe Canasta ${new Date().getFullYear()}` : `Canasta Cup ${new Date().getFullYear()}`
-    );
+    setDraftDivision(div);
+    setDraftName(defaultLeagueNameFor(div));
     setDraftTeamCount(count);
     setDraftMatchesPerTeam(6);
     setDraftPlayoffTeams(4);
     setDraftPlayoffBestOf(3);
-    setDraftTeams(buildDefaultCupTeams(count, savedTeamNames, availableRoster, currentHumanName));
+    setDraftTeams(
+      buildDefaultCupTeams(count, savedTeamNames, availableRoster, currentHumanName, div)
+    );
     setDraftError(null);
     setCreating(true);
+  };
+
+  const handleChangeDraftDivision = (nextDiv: CupLeagueDivision) => {
+    if (nextDiv === draftDivision) return;
+    const prevDefault = defaultLeagueNameFor(draftDivision);
+    setDraftDivision(nextDiv);
+    if (!draftName.trim() || draftName.trim() === prevDefault) {
+      setDraftName(defaultLeagueNameFor(nextDiv));
+    }
+    setDraftTeams(
+      buildDefaultCupTeams(draftTeamCount, savedTeamNames, availableRoster, currentHumanName, nextDiv)
+    );
+    setDraftError(null);
   };
 
   const handleChangeDraftTeamCount = (nextCount: 2 | 4 | 6 | 8) => {
     setDraftTeamCount(nextCount);
     if (nextCount < 4) setDraftPlayoffTeams(2);
     setDraftTeams(
-      buildDefaultCupTeams(nextCount, savedTeamNames, availableRoster, currentHumanName)
+      buildDefaultCupTeams(nextCount, savedTeamNames, availableRoster, currentHumanName, draftDivision)
     );
     setDraftError(null);
   };
@@ -148,7 +215,20 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     patch: Partial<Pick<CupLeagueTeam, 'name' | 'type'>>
   ) => {
     setDraftTeams((prev) =>
-      prev.map((team, i) => (i === idx ? { ...team, ...patch } : team))
+      prev.map((team, i) => {
+        if (i !== idx) {
+          // In Solo Practice League, only 1 team can be Human
+          if (draftDivision === 'solo' && patch.type === 'human' && team.type === 'human') {
+            return { ...team, type: 'bot' };
+          }
+          return team;
+        }
+        const safeType =
+          draftDivision === 'friends'
+            ? 'human'
+            : patch.type ?? team.type;
+        return { ...team, ...patch, type: safeType };
+      })
     );
     setDraftError(null);
   };
@@ -188,7 +268,13 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
         players: [t.players[0], t.players[1]] as [string, string],
       }));
       next[teamIdx].name = found.name;
-      next[teamIdx].type = found.category === 'human' ? 'human' : 'bot';
+      // Preserve the division's team type rule (Friends = always human; Solo = slot #0 human / bots elsewhere)
+      next[teamIdx].type =
+        draftDivision === 'friends'
+          ? 'human'
+          : teamIdx === 0 && found.category === 'human'
+            ? 'human'
+            : next[teamIdx].type;
 
       // Apply up to 2 saved members, swapping cleanly if already used on another team
       found.memberNames.slice(0, 2).forEach((member, slotIdx) => {
@@ -213,7 +299,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
   };
 
   const handleCreateLeague = () => {
-    const validation = validateCupLeagueTeams(draftName, draftTeams);
+    const validation = validateCupLeagueTeams(draftName, draftTeams, draftDivision);
     if (!validation.ok) {
       if (validation.reason === 'empty_league_name') {
         setDraftError(fr ? 'Entrez un nom de ligue ou saison.' : 'Enter a league or season name.');
@@ -228,6 +314,18 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
           fr
             ? `Chaque joueur ne peut jouer que dans une seule équipe : ${validation.conflictNames?.join(', ')}.`
             : `Each player can only belong to one team in the league: ${validation.conflictNames?.join(', ')}.`
+        );
+      } else if (validation.reason === 'solo_max_one_human_team') {
+        setDraftError(
+          fr
+            ? 'Une Ligue Solo ne peut contenir qu’une seule équipe humaine (les matchs Humains vs Humains sont séparés dans Championnat Amis).'
+            : 'A Solo Practice League can have at most 1 Human team (use Friends Championship for Humans vs Humans).'
+        );
+      } else if (validation.reason === 'friends_requires_all_human_teams') {
+        setDraftError(
+          fr
+            ? 'Un Championnat Amis est réservé aux équipes humaines uniquement.'
+            : 'A Friends Championship is for Human teams only.'
         );
       } else {
         setDraftError(
@@ -247,6 +345,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
       playoffBestOf: draftPlayoffBestOf,
     });
     onSaveLeague(created);
+    setActiveDivision(getCupLeagueDivision(created));
     onSelectLeagueId(created.id);
     setCreating(false);
     setSubView('standings');
@@ -295,6 +394,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
 
   const handleSimSingleRegularFixture = (fixture: CupRegularFixture) => {
     if (!activeLeague) return;
+    if (!isBotFixtureUnlocked(activeLeague, fixture)) return;
     const home = teamById.get(fixture.homeTeamId);
     const away = teamById.get(fixture.awayTeamId);
     if (!home || !away) return;
@@ -312,25 +412,47 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     );
   };
 
-  const handleSimAllBotGames = () => {
+  const handleSimUnlockedBotGames = () => {
     if (!activeLeague) return;
-    const { league: next, simulatedCount } = simulateBotRegularFixtures(
-      activeLeague,
-      availableRoster
-    );
-    if (simulatedCount === 0) {
+    const hasHumans = hasHumanTeamsInLeague(activeLeague);
+    if (hasHumans) {
+      const { league: next, simulatedCount } = advanceSequentialBotFixtures(
+        activeLeague,
+        availableRoster
+      );
+      if (simulatedCount === 0) {
+        onNotify?.(
+          fr
+            ? 'Jouez d’abord le match humain de la journée en cours pour débloquer les matchs Bot vs Bot.'
+            : "Play the current matchday's human game first to unlock Bot vs Bot matches."
+        );
+        return;
+      }
+      onSaveLeague(next);
       onNotify?.(
         fr
-          ? 'Aucun match Bot vs Bot restant à simuler.'
-          : 'No remaining Bot vs Bot games to simulate.'
+          ? `${simulatedCount} match(s) Bot vs Bot simulé(s) dans l’ordre du calendrier !`
+          : `Simulated ${simulatedCount} Bot vs Bot match(es) in schedule order!`
       );
       return;
     }
+
+    // All-bot league: advance one matchday at a time in sequence
+    const nextDay = activeLeague.regularFixtures
+      .filter((f) => f.status === 'SCHEDULED')
+      .reduce<number | null>((min, f) => (min === null || f.matchday < min ? f.matchday : min), null);
+    if (nextDay === null) return;
+    const { league: next, simulatedCount } = simulateBotRegularFixtures(
+      activeLeague,
+      availableRoster,
+      nextDay
+    );
+    if (simulatedCount === 0) return;
     onSaveLeague(next);
     onNotify?.(
       fr
-        ? `${simulatedCount} match(s) Bot vs Bot simulé(s) !`
-        : `Simulated ${simulatedCount} Bot vs Bot match(es)!`
+        ? `Journée ${nextDay} simulée (${simulatedCount} matchs Bot vs Bot) !`
+        : `Matchday ${nextDay} simulated (${simulatedCount} Bot vs Bot games)!`
     );
   };
 
@@ -341,12 +463,26 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     if (!Number.isFinite(hs) || !Number.isFinite(as) || manualHomeScore.trim() === '' || manualAwayScore.trim() === '') {
       return;
     }
-    const next = recordRegularFixtureResult(activeLeague, fixture.id, hs, as, { simulated: false });
+    const recorded = recordRegularFixtureResult(activeLeague, fixture.id, hs, as, {
+      simulated: false,
+    });
+    const { league: next, simulatedCount } = advanceSequentialBotFixtures(
+      recorded,
+      availableRoster
+    );
     onSaveLeague(next);
     setManualScoreKey(null);
     setManualHomeScore('');
     setManualAwayScore('');
-    onNotify?.(fr ? 'Pointage enregistré au classement !' : 'Score recorded to league standings!');
+    onNotify?.(
+      simulatedCount > 0
+        ? fr
+          ? `Pointage enregistré ! ${simulatedCount} ${simulatedCount === 1 ? 'match Bot vs Bot de la journée simulé' : 'matchs Bot vs Bot de la journée simulés'} automatiquement.`
+          : `Score saved! ${simulatedCount} Matchday Bot vs Bot ${simulatedCount === 1 ? 'game' : 'games'} played automatically.`
+        : fr
+          ? 'Pointage enregistré au classement !'
+          : 'Score recorded to league standings!'
+    );
   };
 
   const handleStartPlayoffs = () => {
@@ -363,6 +499,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
 
   const handleSimPlayoffGame = (series: CupPlayoffSeries) => {
     if (!activeLeague || !series.highSeedTeamId || !series.lowSeedTeamId) return;
+    if (!isBotPlayoffGameUnlocked(activeLeague, series)) return;
     const high = teamById.get(series.highSeedTeamId);
     const low = teamById.get(series.lowSeedTeamId);
     if (!high || !low) return;
@@ -387,16 +524,71 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     if (!Number.isFinite(hs) || !Number.isFinite(as) || manualHomeScore.trim() === '' || manualAwayScore.trim() === '') {
       return;
     }
-    const next = recordPlayoffGameResult(activeLeague, series.id, hs, as, { simulated: false });
+    const recorded = recordPlayoffGameResult(activeLeague, series.id, hs, as, { simulated: false });
+    const { league: next, simulatedCount } = advanceSequentialBotPlayoffGames(
+      recorded,
+      availableRoster
+    );
     onSaveLeague(next);
     setManualScoreKey(null);
     setManualHomeScore('');
     setManualAwayScore('');
-    onNotify?.(fr ? 'Match de série enregistré !' : 'Playoff game recorded!');
+    onNotify?.(
+      simulatedCount > 0
+        ? fr
+          ? `Match de série enregistré ! ${simulatedCount} match(s) Bot vs Bot simulé(s) en parallèle.`
+          : `Playoff game saved! ${simulatedCount} Bot vs Bot playoff game(s) played in sequence.`
+        : fr
+          ? 'Match de série enregistré !'
+          : 'Playoff game recorded!'
+    );
   };
 
+  const renderDivisionTabs = () => (
+    <div
+      role="tablist"
+      aria-label={fr ? 'Division de ligue' : 'League division'}
+      className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-950 border border-white/10 p-1"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeDivision === 'solo'}
+        onClick={() => handleSelectDivision('solo')}
+        className={`min-h-[40px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+          activeDivision === 'solo'
+            ? 'bg-amber-400 text-slate-950'
+            : 'text-slate-300 hover:text-white hover:bg-white/5'
+        }`}
+      >
+        <Bot className="w-3.5 h-3.5 shrink-0" />
+        <span>
+          {fr ? 'Solo vs Bots' : 'Solo vs Bots'}
+          {soloLeagues.length > 0 ? ` (${soloLeagues.length})` : ''}
+        </span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeDivision === 'friends'}
+        onClick={() => handleSelectDivision('friends')}
+        className={`min-h-[40px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+          activeDivision === 'friends'
+            ? 'bg-emerald-400 text-slate-950'
+            : 'text-slate-300 hover:text-white hover:bg-white/5'
+        }`}
+      >
+        <Users className="w-3.5 h-3.5 shrink-0" />
+        <span>
+          {fr ? 'Championnat Amis' : 'Friends League'}
+          {friendsLeagues.length > 0 ? ` (${friendsLeagues.length})` : ''}
+        </span>
+      </button>
+    </div>
+  );
+
   // Show Creator Form
-  if (creating || !activeLeague) {
+  if (creating || leagues.length === 0) {
     const totalScheduled = (draftTeamCount * draftMatchesPerTeam) / 2;
     return (
       <div className="p-4 overflow-y-auto flex-1 space-y-4">
@@ -408,8 +600,8 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               {fr
-                ? 'Créez un classement de style hockey avec saison régulière et séries éliminatoires.'
-                : 'Build a hockey-style standings league with regular season schedule and Canasta Cup playoffs.'}
+                ? 'Choisissez entre une Ligue Solo contre les bots pour vous pratiquer ou un Championnat Amis joué à votre rythme.'
+                : 'Choose a Solo Practice League against AI bots or a separate Friends Championship played whenever friends are free.'}
             </p>
           </div>
           {leagues.length > 0 && (
@@ -421,6 +613,49 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
               {fr ? 'Retour aux Ligues' : 'Back to Leagues'}
             </button>
           )}
+        </div>
+
+        {/* League Division Picker (Solo Practice vs Friends Championship) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => handleChangeDraftDivision('solo')}
+            className={`text-left rounded-xl p-3.5 border cursor-pointer transition-colors space-y-1 ${
+              draftDivision === 'solo'
+                ? 'bg-amber-400/15 border-amber-400 text-white'
+                : 'bg-slate-950/75 border-white/10 text-slate-300 hover:bg-white/5'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-xs font-extrabold">
+              <Bot className={`w-4 h-4 shrink-0 ${draftDivision === 'solo' ? 'text-amber-300' : 'text-slate-400'}`} />
+              <span>{fr ? 'Ligue Pratique Solo (Humain vs Bots)' : 'Solo Practice League (Human vs Bots)'}</span>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {fr
+                ? '1 équipe humaine + équipes bots. Idéal pour vous pratiquer en solo : les bots jouent en séquence après votre match de la journée.'
+                : '1 human team vs AI bot teams. Play solo to sharpen your skills—Bot vs Bot games advance in sequence after your Matchday game.'}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleChangeDraftDivision('friends')}
+            className={`text-left rounded-xl p-3.5 border cursor-pointer transition-colors space-y-1 ${
+              draftDivision === 'friends'
+                ? 'bg-emerald-400/15 border-emerald-400 text-white'
+                : 'bg-slate-950/75 border-white/10 text-slate-300 hover:bg-white/5'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-xs font-extrabold">
+              <Users className={`w-4 h-4 shrink-0 ${draftDivision === 'friends' ? 'text-emerald-300' : 'text-slate-400'}`} />
+              <span>{fr ? 'Championnat Amis (Humains vs Humains)' : 'Friends Championship (Humans vs Humans)'}</span>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {fr
+                ? 'Toutes les équipes sont humaines. Gardé séparé : les matchs planifiés se jouent dans n’importe quel ordre quand vos amis sont disponibles.'
+                : 'All human teams, kept separate from solo play. Scheduled matches can be played over time in any order whenever friends are available.'}
+            </p>
+          </button>
         </div>
 
         {draftError && (
@@ -441,7 +676,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                 maxLength={36}
                 value={draftName}
                 onChange={(e) => setDraftName(e.target.value)}
-                placeholder={fr ? 'ex. Coupe Canasta 2026' : 'e.g. Canasta Cup 2026'}
+                placeholder={defaultLeagueNameFor(draftDivision)}
                 className="w-full min-h-[40px] px-3 rounded-lg bg-slate-900 border border-white/15 text-sm font-bold text-white focus:outline-none focus:border-amber-400"
               />
             </div>
@@ -576,72 +811,90 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {draftTeams.map((team, idx) => (
-              <div
-                key={team.id}
-                className="rounded-xl bg-slate-950/75 border border-white/10 p-3 space-y-2.5"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-mono-num font-extrabold text-slate-400 w-5 shrink-0">
-                    #{idx + 1}
-                  </span>
-                  <input
-                    type="text"
-                    maxLength={24}
-                    value={team.name}
-                    onChange={(e) => handleUpdateDraftTeam(idx, { name: e.target.value })}
-                    className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg bg-slate-900 border border-white/15 text-xs font-extrabold text-white focus:outline-none focus:border-amber-400"
-                  />
-                  <div className="inline-flex rounded-lg bg-slate-900 border border-white/15 p-0.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleUpdateDraftTeam(idx, { type: 'human' })}
-                      className={`min-h-[30px] px-2 rounded-md text-[11px] font-extrabold cursor-pointer ${
-                        team.type === 'human'
-                          ? 'bg-orange-400 text-slate-950'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {fr ? 'Humain' : 'Human'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleUpdateDraftTeam(idx, { type: 'bot' })}
-                      className={`min-h-[30px] px-2 rounded-md text-[11px] font-extrabold cursor-pointer ${
-                        team.type === 'bot'
-                          ? 'bg-purple-400 text-slate-950'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      Bot
-                    </button>
-                  </div>
-                </div>
-
-                {savedTeamNames.length > 0 && (
+            {draftTeams.map((team, idx) => {
+              const filteredSavedForSlot = savedTeamNames.filter((st) =>
+                draftDivision === 'friends'
+                  ? st.category === 'human'
+                  : team.type === 'human'
+                    ? st.category === 'human'
+                    : st.category === 'bot'
+              );
+              return (
+                <div
+                  key={team.id}
+                  className="rounded-xl bg-slate-950/75 border border-white/10 p-3 space-y-2.5"
+                >
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-slate-400 shrink-0">
-                      {fr ? 'Équipe sauvée :' : 'Saved team:'}
+                    <span className="text-xs font-mono-num font-extrabold text-slate-400 w-5 shrink-0">
+                      #{idx + 1}
                     </span>
-                    <select
-                      value=""
-                      onChange={(e) => {
-                        if (e.target.value) handleApplySavedTeamToDraft(idx, e.target.value);
-                      }}
-                      className="flex-1 min-w-0 min-h-[30px] px-2 rounded-lg bg-slate-900 border border-white/10 text-[11px] font-semibold text-slate-200 cursor-pointer"
-                    >
-                      <option value="">
-                        {fr ? '— Charger une équipe sauvegardée —' : '— Load a saved team —'}
-                      </option>
-                      {savedTeamNames.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {st.name}
-                          {st.memberNames.length > 0 ? ` (${st.memberNames.join(' & ')})` : ''}
-                        </option>
-                      ))}
-                    </select>
+                    <input
+                      type="text"
+                      maxLength={24}
+                      value={team.name}
+                      onChange={(e) => handleUpdateDraftTeam(idx, { name: e.target.value })}
+                      className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg bg-slate-900 border border-white/15 text-xs font-extrabold text-white focus:outline-none focus:border-amber-400"
+                    />
+                    {draftDivision === 'friends' ? (
+                      <span className="text-[11px] font-bold text-emerald-300 shrink-0 px-1.5">
+                        {fr ? 'Humain' : 'Human'}
+                      </span>
+                    ) : idx === 0 ? (
+                      <div className="inline-flex rounded-lg bg-slate-900 border border-white/15 p-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateDraftTeam(idx, { type: 'human' })}
+                          className={`min-h-[30px] px-2 rounded-md text-[11px] font-extrabold cursor-pointer ${
+                            team.type === 'human'
+                              ? 'bg-orange-400 text-slate-950'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {fr ? 'Humain' : 'Human'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateDraftTeam(idx, { type: 'bot' })}
+                          className={`min-h-[30px] px-2 rounded-md text-[11px] font-extrabold cursor-pointer ${
+                            team.type === 'bot'
+                              ? 'bg-purple-400 text-slate-950'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Bot
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] font-bold text-purple-300 shrink-0 px-1.5">
+                        Bot
+                      </span>
+                    )}
                   </div>
-                )}
+
+                  {filteredSavedForSlot.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-slate-400 shrink-0">
+                        {fr ? 'Équipe sauvée :' : 'Saved team:'}
+                      </span>
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value) handleApplySavedTeamToDraft(idx, e.target.value);
+                        }}
+                        className="flex-1 min-w-0 min-h-[30px] px-2 rounded-lg bg-slate-900 border border-white/10 text-[11px] font-semibold text-slate-200 cursor-pointer"
+                      >
+                        <option value="">
+                          {fr ? '— Charger une équipe sauvegardée —' : '— Load a saved team —'}
+                        </option>
+                        {filteredSavedForSlot.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {st.name}
+                            {st.memberNames.length > 0 ? ` (${st.memberNames.join(' & ')})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                 <div className="grid grid-cols-2 gap-2">
                   {([0, 1] as const).map((slot) => {
@@ -678,9 +931,10 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                       </div>
                     );
                   })}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -700,14 +954,83 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
             className="min-h-[42px] px-5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-sm flex items-center gap-2 shadow cursor-pointer"
           >
             <Trophy className="w-4 h-4" />
-            <span>{fr ? 'Lancer la Saison Coupe Canasta' : 'Start Canasta Cup Season'}</span>
+            <span>
+              {draftDivision === 'friends'
+                ? fr
+                  ? 'Lancer le Championnat Amis'
+                  : 'Start Friends Championship'
+                : fr
+                  ? 'Lancer la Ligue Solo'
+                  : 'Start Solo Practice League'}
+            </span>
           </button>
         </div>
       </div>
     );
   }
 
+  // Empty state for the currently selected division (when leagues exist in the other division)
+  if (!activeLeague) {
+    const isFriendsTab = activeDivision === 'friends';
+    return (
+      <div className="p-4 overflow-y-auto flex-1 space-y-4">
+        {renderDivisionTabs()}
+        <div className="rounded-2xl bg-slate-950/75 border border-white/10 p-6 sm:p-8 text-center max-w-xl mx-auto space-y-3">
+          <div className="w-11 h-11 rounded-xl bg-white/5 border border-white/10 mx-auto flex items-center justify-center">
+            {isFriendsTab ? (
+              <Users className="w-5 h-5 text-emerald-300" />
+            ) : (
+              <Bot className="w-5 h-5 text-amber-300" />
+            )}
+          </div>
+          <h3 className="text-base font-extrabold text-white">
+            {isFriendsTab
+              ? fr
+                ? 'Aucun Championnat Amis pour le moment'
+                : 'No Friends Championships Yet'
+              : fr
+                ? 'Aucune Ligue Pratique Solo pour le moment'
+                : 'No Solo Practice Leagues Yet'}
+          </h3>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            {isFriendsTab
+              ? fr
+                ? 'Les matchs Humains vs Humains sont gardés séparés ici afin que vos amis puissent jouer leurs parties planifiées à leur rythme, quand tout le monde est disponible.'
+                : 'Humans vs Humans leagues are kept separate here so friends can schedule a season and play matches over time whenever everyone is available.'
+              : fr
+                ? 'Créez une Ligue Solo contre les bots pour perfectionner votre jeu avant vos vraies parties entre amis. Les matchs Bot vs Bot avancent en séquence après votre partie.'
+                : 'Create a Solo Practice League against AI bots to sharpen your skills for real games with friends. Bot vs Bot games play in sequence after each Matchday.'}
+          </p>
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => openCreator(activeDivision)}
+              className={`min-h-[44px] px-5 rounded-xl font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer ${
+                isFriendsTab
+                  ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950'
+                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+              }`}
+            >
+              <Plus className="w-4 h-4" />
+              <span>
+                {isFriendsTab
+                  ? fr
+                    ? 'Créer un Championnat Amis'
+                    : 'Create Friends Championship'
+                  : fr
+                    ? 'Créer une Ligue Solo vs Bots'
+                    : 'Create Solo Practice League'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Active League Dashboard
+  const activeLeagueDivision = getCupLeagueDivision(activeLeague);
+  const isFriendsLeague = activeLeagueDivision === 'friends';
   const completedRegularCount = activeLeague.regularFixtures.filter(
     (f) => f.status === 'COMPLETED'
   ).length;
@@ -721,6 +1044,17 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     const h = teamById.get(f.homeTeamId);
     const a = teamById.get(f.awayTeamId);
     return h?.type === 'bot' && a?.type === 'bot';
+  }).length;
+  const leagueHasHumans = hasHumanTeamsInLeague(activeLeague);
+  const currentActiveMatchday = activeLeague.regularFixtures
+    .filter((f) => f.status === 'SCHEDULED')
+    .reduce<number | null>((min, f) => (min === null || f.matchday < min ? f.matchday : min), null);
+  const unlockedBotVsBotCount = activeLeague.regularFixtures.filter((f) => {
+    if (f.status !== 'SCHEDULED') return false;
+    const h = teamById.get(f.homeTeamId);
+    const a = teamById.get(f.awayTeamId);
+    if (h?.type !== 'bot' || a?.type !== 'bot') return false;
+    return isBotFixtureUnlocked(activeLeague, f);
   }).length;
 
   const filteredFixtures = activeLeague.regularFixtures.filter((f) => {
@@ -879,26 +1213,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                       </span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onPlayMultiplayerCupMatch(
-                        buildMatchContext(
-                          activeLeague,
-                          'PLAYOFF',
-                          series.id,
-                          high,
-                          low,
-                          `${series.label} · ${fr ? 'Match' : 'Game'} ${nextGameNumber}`
-                        )
-                      )
-                    }
-                    className="min-h-[36px] px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Wifi className="w-3.5 h-3.5" />
-                    <span>{fr ? 'En ligne' : 'Online'}</span>
-                  </button>
-                  {onPlayPassAndPlayCupMatch && (
+                  {high.type === 'human' && low.type === 'human' && onPlayPassAndPlayCupMatch && (
                     <button
                       type="button"
                       onClick={() =>
@@ -922,30 +1237,44 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                 </>
               )}
 
-              {high.type === 'bot' && low.type === 'bot' && (
+              {high.type === 'bot' && low.type === 'bot' &&
+                (isBotPlayoffGameUnlocked(activeLeague, series) ? (
+                  <button
+                    type="button"
+                    onClick={() => handleSimPlayoffGame(series)}
+                    className="min-h-[36px] px-3 rounded-lg bg-purple-500/25 hover:bg-purple-500/35 border border-purple-400/45 text-purple-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FastForward className="w-3.5 h-3.5" />
+                    <span>
+                      {fr ? `Simuler Match ${nextGameNumber}` : `Sim Game ${nextGameNumber}`}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="min-h-[36px] px-3 rounded-lg bg-slate-900/90 border border-white/10 text-slate-400 text-xs font-bold flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
+                    <span>
+                      {fr
+                        ? `Joue après le Match ${nextGameNumber} humain`
+                        : `Plays after Human Game ${nextGameNumber}`}
+                    </span>
+                  </span>
+                ))}
+
+              {(high.type === 'human' ||
+                low.type === 'human' ||
+                isBotPlayoffGameUnlocked(activeLeague, series)) && (
                 <button
                   type="button"
-                  onClick={() => handleSimPlayoffGame(series)}
-                  className="min-h-[36px] px-3 rounded-lg bg-purple-500/25 hover:bg-purple-500/35 border border-purple-400/45 text-purple-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => {
+                    setManualScoreKey(isManualOpen ? null : manualKey);
+                    setManualHomeScore('');
+                    setManualAwayScore('');
+                  }}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
                 >
-                  <FastForward className="w-3.5 h-3.5" />
-                  <span>
-                    {fr ? `Simuler Match ${nextGameNumber}` : `Sim Game ${nextGameNumber}`}
-                  </span>
+                  {fr ? 'Saisir Pointage' : 'Enter Score'}
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setManualScoreKey(isManualOpen ? null : manualKey);
-                  setManualHomeScore('');
-                  setManualAwayScore('');
-                }}
-                className="min-h-[36px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
-              >
-                {fr ? 'Saisir Pointage' : 'Enter Score'}
-              </button>
             </div>
 
             {isManualOpen && (
@@ -982,6 +1311,9 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
 
   return (
     <div className="p-4 overflow-y-auto flex-1 space-y-4">
+      {/* Division Switcher (Solo Practice vs Friends Championship) */}
+      {renderDivisionTabs()}
+
       {/* League Switcher & Action Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
         <select
@@ -993,7 +1325,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
           aria-label={fr ? 'Choisir une ligue Coupe Canasta' : 'Select Canasta Cup League'}
           className="w-full sm:w-auto sm:min-w-[210px] sm:max-w-[280px] min-h-[42px] px-3 rounded-xl bg-slate-950 border border-amber-400/40 text-sm font-extrabold text-amber-200 cursor-pointer"
         >
-          {leagues.map((lg) => (
+          {divisionLeagues.map((lg) => (
             <option key={lg.id} value={lg.id} className="bg-slate-950 text-white">
               {lg.name}
             </option>
@@ -1003,11 +1335,19 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={openCreator}
+            onClick={() => openCreator(activeDivision)}
             className="min-h-[38px] px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/45 text-emerald-200 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>{fr ? 'Nouvelle Ligue' : 'New League'}</span>
+            <span>
+              {isFriendsLeague
+                ? fr
+                  ? 'Nouveau Championnat'
+                  : 'New Championship'
+                : fr
+                  ? 'Nouvelle Ligue Solo'
+                  : 'New Solo League'}
+            </span>
           </button>
 
           <button
@@ -1047,6 +1387,18 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
       {/* Season Summary Strip (unboxed clean metadata) */}
       <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-slate-300 border-b border-white/10 pb-3">
         <div className="flex items-center gap-2 flex-wrap">
+          <span className={`font-extrabold ${isFriendsLeague ? 'text-emerald-300' : 'text-amber-300'}`}>
+            {isFriendsLeague
+              ? fr
+                ? 'Championnat Amis'
+                : 'Friends Championship'
+              : fr
+                ? 'Pratique Solo'
+                : 'Solo Practice'}
+          </span>
+          <span aria-hidden="true" className="text-slate-600">
+            ·
+          </span>
           <span className="font-extrabold text-white">
             {activeLeague.status === 'COMPLETED'
               ? fr
@@ -1054,8 +1406,8 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                 : 'Season Complete'
               : activeLeague.status === 'PLAYOFFS'
                 ? fr
-                  ? 'Séries Éliminatoires — Coupe Canasta'
-                  : 'Canasta Cup Playoffs'
+                  ? 'Séries Coupe'
+                  : 'Cup Playoffs'
                 : fr
                   ? 'Saison Régulière'
                   : 'Regular Season'}
@@ -1141,7 +1493,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
           </div>
           <button
             type="button"
-            onClick={openCreator}
+            onClick={() => openCreator(activeDivision)}
             className="min-h-[38px] px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer"
           >
             {fr ? 'Nouvelle Saison' : 'Start Next Season'}
@@ -1343,20 +1695,47 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
               ))}
             </div>
 
-            {remainingBotVsBot > 0 && activeLeague.status === 'REGULAR_SEASON' && (
-              <button
-                type="button"
-                onClick={handleSimAllBotGames}
-                className="min-h-[36px] px-3 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/45 text-purple-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-              >
-                <FastForward className="w-3.5 h-3.5" />
+            {isFriendsLeague && activeLeague.status === 'REGULAR_SEASON' && (
+              <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-emerald-300/80 shrink-0" />
                 <span>
                   {fr
-                    ? `Simuler ${remainingBotVsBot} match(s) Bot vs Bot`
-                    : `Sim ${remainingBotVsBot} Bot vs Bot Game(s)`}
+                    ? 'Jouez n’importe quel match planifié dès que vos amis sont disponibles'
+                    : 'Play any scheduled match in any order whenever friends are available'}
                 </span>
-              </button>
+              </span>
             )}
+
+            {!isFriendsLeague &&
+              remainingBotVsBot > 0 &&
+              activeLeague.status === 'REGULAR_SEASON' &&
+              (unlockedBotVsBotCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={handleSimUnlockedBotGames}
+                  className="min-h-[36px] px-3 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/45 text-purple-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FastForward className="w-3.5 h-3.5" />
+                  <span>
+                    {leagueHasHumans
+                      ? fr
+                        ? `Simuler ${unlockedBotVsBotCount} match(s) Bot débloqué(s)`
+                        : `Sim ${unlockedBotVsBotCount} Unlocked Bot Game(s)`
+                      : fr
+                        ? `Simuler Journée ${currentActiveMatchday ?? 1} (${unlockedBotVsBotCount})`
+                        : `Sim Matchday ${currentActiveMatchday ?? 1} (${unlockedBotVsBotCount})`}
+                  </span>
+                </button>
+              ) : (
+                <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
+                  <span>
+                    {fr
+                      ? 'Les bots jouent automatiquement après le match humain de chaque journée'
+                      : "Bots play in sequence after each Matchday's human game"}
+                  </span>
+                </span>
+              ))}
           </div>
 
           {matchdays.length === 0 ? (
@@ -1367,10 +1746,19 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
             <div className="space-y-4">
               {matchdays.map((day) => {
                 const dayFixtures = filteredFixtures.filter((f) => f.matchday === day);
+                const isCurrentDay =
+                  !isFriendsLeague &&
+                  day === currentActiveMatchday &&
+                  activeLeague.status === 'REGULAR_SEASON';
                 return (
                   <div key={day} className="space-y-2">
-                    <div className="text-xs font-extrabold text-amber-300">
-                      {fr ? `Journée ${day}` : `Matchday ${day}`}
+                    <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
+                      <span>{fr ? `Journée ${day}` : `Matchday ${day}`}</span>
+                      {isCurrentDay && (
+                        <span className="text-[11px] font-bold text-emerald-300">
+                          · {fr ? 'En cours' : 'Current'}
+                        </span>
+                      )}
                     </div>
                     <div className="space-y-2">
                       {dayFixtures.map((fix) => {
@@ -1379,6 +1767,24 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                         if (!home || !away) return null;
                         const isBotVsBot = home.type === 'bot' && away.type === 'bot';
                         const isHumanVsHuman = home.type === 'human' && away.type === 'human';
+                        const botUnlocked = !isBotVsBot || isBotFixtureUnlocked(activeLeague, fix);
+                        const blockingDay = isBotVsBot
+                          ? getBlockingMatchdayForBotFixture(activeLeague, fix.matchday)
+                          : null;
+                        const hasUnplayedHumanOnOwnDay =
+                          isBotVsBot &&
+                          leagueHasHumans &&
+                          activeLeague.regularFixtures.some(
+                            (other) =>
+                              other.matchday === fix.matchday &&
+                              other.status === 'SCHEDULED' &&
+                              isHumanInvolvedFixture(activeLeague, other)
+                          );
+                        const lockLabelDay = leagueHasHumans
+                          ? hasUnplayedHumanOnOwnDay
+                            ? fix.matchday
+                            : (blockingDay ?? fix.matchday)
+                          : Math.max(1, fix.matchday - 1);
                         const manualKey = `reg_${fix.id}`;
                         const isManualOpen = manualScoreKey === manualKey;
 
@@ -1440,98 +1846,72 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                                 activeLeague.status === 'REGULAR_SEASON' && (
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     {isBotVsBot ? (
+                                      botUnlocked ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSimSingleRegularFixture(fix)}
+                                          className="min-h-[34px] px-3 rounded-lg bg-purple-500/25 hover:bg-purple-500/35 border border-purple-400/45 text-purple-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                          <Bot className="w-3.5 h-3.5" />
+                                          <span>{fr ? 'Simuler' : 'Sim Match'}</span>
+                                        </button>
+                                      ) : (
+                                        <span className="min-h-[34px] px-3 rounded-lg bg-slate-900/90 border border-white/10 text-slate-400 text-[11px] font-bold flex items-center gap-1.5">
+                                          <Lock className="w-3.5 h-3.5 text-amber-300/80 shrink-0" />
+                                          <span>
+                                            {leagueHasHumans
+                                              ? fr
+                                                ? `Joue après Journée ${lockLabelDay} (Humain)`
+                                                : `Plays after Matchday ${lockLabelDay} human game`
+                                              : fr
+                                                ? `Joue après Journée ${lockLabelDay}`
+                                                : `Plays after Matchday ${lockLabelDay}`}
+                                          </span>
+                                        </span>
+                                      )
+                                    ) : isHumanVsHuman ? (
                                       <button
                                         type="button"
-                                        onClick={() => handleSimSingleRegularFixture(fix)}
-                                        className="min-h-[34px] px-3 rounded-lg bg-purple-500/25 hover:bg-purple-500/35 border border-purple-400/45 text-purple-100 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                                        onClick={() =>
+                                          onPlayMultiplayerCupMatch(
+                                            buildMatchContext(
+                                              activeLeague,
+                                              'REGULAR',
+                                              fix.id,
+                                              home,
+                                              away,
+                                              `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
+                                            )
+                                          )
+                                        }
+                                        className="min-h-[34px] px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
                                       >
-                                        <Bot className="w-3.5 h-3.5" />
-                                        <span>{fr ? 'Simuler' : 'Sim Match'}</span>
+                                        <Wifi className="w-3.5 h-3.5" />
+                                        <span>{fr ? 'Jouer avec Amis' : 'Play with Friends'}</span>
                                       </button>
-                                    ) : isHumanVsHuman ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            onPlayMultiplayerCupMatch(
-                                              buildMatchContext(
-                                                activeLeague,
-                                                'REGULAR',
-                                                fix.id,
-                                                home,
-                                                away,
-                                                `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
-                                              )
-                                            )
-                                          }
-                                          className="min-h-[34px] px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-                                        >
-                                          <Users className="w-3.5 h-3.5" />
-                                          <span>{fr ? 'Jouer avec Amis' : 'Play with Friends'}</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            onPlaySoloCupMatch(
-                                              buildMatchContext(
-                                                activeLeague,
-                                                'REGULAR',
-                                                fix.id,
-                                                home,
-                                                away,
-                                                `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
-                                              )
-                                            )
-                                          }
-                                          className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
-                                        >
-                                          {fr ? 'Solo' : 'Solo'}
-                                        </button>
-                                      </>
                                     ) : (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            onPlaySoloCupMatch(
-                                              buildMatchContext(
-                                                activeLeague,
-                                                'REGULAR',
-                                                fix.id,
-                                                home,
-                                                away,
-                                                `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
-                                              )
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onPlaySoloCupMatch(
+                                            buildMatchContext(
+                                              activeLeague,
+                                              'REGULAR',
+                                              fix.id,
+                                              home,
+                                              away,
+                                              `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
                                             )
-                                          }
-                                          className="min-h-[34px] px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-                                        >
-                                          <Play className="w-3.5 h-3.5 fill-current" />
-                                          <span>{fr ? 'Jouer' : 'Play Match'}</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            onPlayMultiplayerCupMatch(
-                                              buildMatchContext(
-                                                activeLeague,
-                                                'REGULAR',
-                                                fix.id,
-                                                home,
-                                                away,
-                                                `${fr ? 'Journée' : 'Matchday'} ${fix.matchday}`
-                                              )
-                                            )
-                                          }
-                                          className="min-h-[34px] px-2.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                                        >
-                                          <Wifi className="w-3.5 h-3.5" />
-                                          <span>{fr ? 'Amis' : 'Friends'}</span>
-                                        </button>
-                                      </>
+                                          )
+                                        }
+                                        className="min-h-[34px] px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                                      >
+                                        <Play className="w-3.5 h-3.5 fill-current" />
+                                        <span>{fr ? 'Jouer' : 'Play Match'}</span>
+                                      </button>
                                     )}
 
-                                    {!isBotVsBot && onPlayPassAndPlayCupMatch && (
+                                    {isHumanVsHuman && onPlayPassAndPlayCupMatch && (
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -1553,17 +1933,19 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                                       </button>
                                     )}
 
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setManualScoreKey(isManualOpen ? null : manualKey);
-                                        setManualHomeScore('');
-                                        setManualAwayScore('');
-                                      }}
-                                      className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
-                                    >
-                                      {fr ? 'Pointage' : 'Score'}
-                                    </button>
+                                    {botUnlocked && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setManualScoreKey(isManualOpen ? null : manualKey);
+                                          setManualHomeScore('');
+                                          setManualAwayScore('');
+                                        }}
+                                        className="min-h-[34px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold cursor-pointer"
+                                      >
+                                        {fr ? 'Pointage' : 'Score'}
+                                      </button>
+                                    )}
                                   </div>
                                 )}
                             </div>

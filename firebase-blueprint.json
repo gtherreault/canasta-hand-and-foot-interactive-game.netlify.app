@@ -688,6 +688,98 @@
         "appLang",
         "createdAt"
       ]
+    },
+    "AppRating": {
+      "title": "AppRating",
+      "description": "Per-player 1-to-5 red heart appreciation vote keyed by Firebase Auth UID (zero PII; one vote per player, updatable).",
+      "type": "object",
+      "properties": {
+        "voterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID (anonymous or Google) of the player who rated the game."
+        },
+        "hearts": {
+          "type": "integer",
+          "description": "Appreciation rating from 1 to 5 red hearts."
+        },
+        "appLang": {
+          "type": "string",
+          "enum": ["en", "fr", "es", "de", "it"],
+          "description": "Language active in the app when rated."
+        },
+        "country": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "Optional country selected or detected for the rating."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when first rated."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when rating was last updated."
+        }
+      },
+      "required": ["voterUid", "hearts", "appLang", "createdAt", "updatedAt"]
+    },
+    "AppRatingSummary": {
+      "title": "AppRatingSummary",
+      "description": "Single public aggregate document (/appStats/ratings) tracking total appreciation votes and heart sum across players (zero PII).",
+      "type": "object",
+      "properties": {
+        "statId": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^ratings$",
+          "description": "Fixed document identifier ('ratings')."
+        },
+        "totalVotes": {
+          "type": "integer",
+          "description": "Total number of unique player ratings submitted."
+        },
+        "totalHearts": {
+          "type": "integer",
+          "description": "Sum of all submitted 1-to-5 heart ratings."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest atomic vote update."
+        }
+      },
+      "required": ["statId", "totalVotes", "totalHearts", "updatedAt"]
+    },
+    "AppRatingClicks": {
+      "title": "AppRatingClicks",
+      "description": "Single aggregate counter document (/appStats/ratingClicks) tracking how many times the Rating button dropdown has been opened (zero PII).",
+      "type": "object",
+      "properties": {
+        "statId": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 12,
+          "pattern": "^ratingClicks$",
+          "description": "Fixed document identifier ('ratingClicks')."
+        },
+        "totalClicks": {
+          "type": "integer",
+          "description": "Total number of times players opened the Rating button dropdown (strictly +1 increments)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest rating button click."
+        }
+      },
+      "required": ["statId", "totalClicks", "updatedAt"]
     }
   },
   "firestore": {
@@ -726,6 +818,14 @@
     "/feedback/{feedbackId}": {
       "schema": { "$ref": "#/entities/PlayerFeedback" },
       "description": "Private player comments and feedback inbox (create-only for players, admin-only read/update/delete)."
+    },
+    "/appRatings/{voterUid}": {
+      "schema": { "$ref": "#/entities/AppRating" },
+      "description": "Individual 1-to-5 red heart player rating keyed by Auth UID (owner read/write, admin list/delete)."
+    },
+    "/appStats/{statId}": {
+      "schema": { "$ref": "#/entities/AppRatingSummary" },
+      "description": "Fixed public aggregate counters (/appStats/ratings for atomic heart totals and /appStats/ratingClicks for strictly +1 dropdown open counts)."
     }
   }
 }

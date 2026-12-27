@@ -90,6 +90,8 @@ import {
 import {
   ActiveCupMatchContext,
   CupLeagueSeason,
+  advanceSequentialBotFixtures,
+  advanceSequentialBotPlayoffGames,
   loadCupLeagues,
   recordPlayoffGameResult,
   recordRegularFixtureResult,
@@ -186,6 +188,8 @@ import { TeamsManagerModal } from './components/TeamsManagerModal';
 import { FeedbackModal } from './components/FeedbackModal';
 import { ThemePickerModal } from './components/ThemePickerModal';
 import { CommunityModal } from './components/CommunityModal';
+import { SupportDevelopmentModal } from './components/SupportDevelopmentModal';
+import { AppRatingBar } from './components/AppRatingBar';
 import {
   TableReactionKey,
   TableReactionToast,
@@ -791,6 +795,7 @@ export default function App() {
   const [coachMode, setCoachMode] = useState<boolean>(() => loadSavedCoachMode());
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [communityModalOpen, setCommunityModalOpen] = useState(false);
+  const [supportModalOpen, setSupportModalOpen] = useState(false);
   const [iphoneTipModalOpen, setIphoneTipModalOpen] = useState(false);
   const [reactionsPickerOpen, setReactionsPickerOpen] = useState(false);
   const [reactionCooldown, setReactionCooldown] = useState(false);
@@ -1317,7 +1322,7 @@ export default function App() {
           : activeCupMatch.localUserOnHome
             ? game.teamScores.team2
             : game.teamScores.team1;
-        const updatedLeague =
+        const recordedLeague =
           activeCupMatch.stage === 'REGULAR'
             ? recordRegularFixtureResult(
                 targetLeague,
@@ -1333,6 +1338,12 @@ export default function App() {
                 awayScore,
                 { simulated: false }
               );
+        const rosterForBotSim = getCombinedPlayerRoster(lang, customPlayers);
+        const botAdvance =
+          activeCupMatch.stage === 'REGULAR'
+            ? advanceSequentialBotFixtures(recordedLeague, rosterForBotSim)
+            : advanceSequentialBotPlayoffGames(recordedLeague, rosterForBotSim);
+        const updatedLeague = botAdvance.league;
         const nextLeagues = [
           updatedLeague,
           ...currentLeagues.filter((l) => l.id !== updatedLeague.id),
@@ -1346,9 +1357,13 @@ export default function App() {
         }
         setStandingsInitialTab('cupLeague');
         showFeedback(
-          fr
-            ? 'Résultat enregistré dans le classement Coupe Canasta !'
-            : 'Canasta Cup League result saved to standings!'
+          botAdvance.simulatedCount > 0
+            ? fr
+              ? `Résultat Coupe Canasta enregistré ! ${botAdvance.simulatedCount} ${botAdvance.simulatedCount === 1 ? 'match Bot vs Bot de la journée joué' : 'matchs Bot vs Bot de la journée joués'} en séquence.`
+              : `Canasta Cup result saved! ${botAdvance.simulatedCount} Matchday Bot vs Bot ${botAdvance.simulatedCount === 1 ? 'game' : 'games'} played automatically.`
+            : fr
+              ? 'Résultat enregistré dans le classement Coupe Canasta !'
+              : 'Canasta Cup League result saved to standings!'
         );
       }
       setActiveCupMatch(null);
@@ -1356,6 +1371,7 @@ export default function App() {
   }, [
     game,
     customPlayers,
+    lang,
     isMultiplayer,
     isPassAndPlay,
     myTeamId,
@@ -1476,7 +1492,6 @@ export default function App() {
   useEffect(() => {
     if (game?.status === 'ROUND_SUMMARY' || game?.status === 'GAME_OVER') {
       setRoundStatsModalOpen(false);
-      setMeldTab('both');
       setStatusStripCollapsed(true);
       setSelectedIds([]);
       setActiveHint(null);
@@ -3436,7 +3451,6 @@ export default function App() {
         : `Vous avez pris la pile (${pileCards.length} cartes) et étalé des ${topCard.rank} !`;
     }
     setSelectedIds([]);
-    setMeldTab('team1');
     commitGameState(next);
   };
 
@@ -3689,7 +3703,6 @@ export default function App() {
       );
       setSelectedIds([]);
       clearJustDrawn();
-      setMeldTab('team1');
       commitGameState(next);
       return;
     }
@@ -3728,7 +3741,6 @@ export default function App() {
     clearJustDrawn();
     setActiveHint(null);
     setImpureBuilderOpen(false);
-    setMeldTab('team1');
     commitGameState(next);
   };
 
@@ -4129,18 +4141,12 @@ export default function App() {
     }
     const hint = computeStrategicHint(game, localSeatIndex);
     setActiveHint(hint);
-    if (hint.targetMeldId) {
-      setMeldTab('team1');
-    }
   };
 
   const handleSelectHintCards = () => {
     if (!activeHint || activeHint.cardIds.length === 0) return;
     soundFx.playTap();
     setSelectedIds(activeHint.cardIds);
-    if (activeHint.targetMeldId) {
-      setMeldTab('team1');
-    }
   };
 
   const handleNextRound = () => {
@@ -4157,7 +4163,6 @@ export default function App() {
     setWildPairings({});
     setImpureBuilderOpen(false);
     setPartnerAskModal(null);
-    setMeldTab('both');
     setRoundStatsModalOpen(false);
     setStatusStripCollapsed(false);
     const nextRoundNum = game.roundNumber + 1;
@@ -4625,6 +4630,22 @@ export default function App() {
               </button>
             )}
           </div>
+
+          {/* Unobtrusive Main Menu Footer */}
+          <footer className="w-full pt-1 flex flex-nowrap items-center justify-center gap-2 sm:gap-2.5">
+            <AppRatingBar lang={lang} onOpenFeedback={() => setFeedbackModalOpen(true)} />
+            <button
+              type="button"
+              onClick={() => {
+                soundFx.playTap();
+                setSupportModalOpen(true);
+              }}
+              className="min-h-[38px] px-3 sm:px-4 rounded-xl bg-slate-950/60 hover:bg-slate-900/85 border border-amber-400/30 text-amber-200/95 hover:text-amber-100 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <Heart className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
+              <span>{fr ? 'Soutenir le jeu' : 'Support the Game'}</span>
+            </button>
+          </footer>
         </main>
 
         {/* iPhone / Home Screen Install Tip Modal */}
@@ -5199,12 +5220,21 @@ export default function App() {
           onChangeFeltTheme={handleChangeFeltTheme}
           onChangeCardBackTheme={handleChangeCardBackTheme}
           onToggleCoachMode={handleToggleCoachMode}
+          onOpenSupport={() => {
+            soundFx.playTap();
+            setSupportModalOpen(true);
+          }}
           onClose={() => setThemeModalOpen(false)}
         />
         <CommunityModal
           open={communityModalOpen}
           lang={lang}
           onClose={() => setCommunityModalOpen(false)}
+        />
+        <SupportDevelopmentModal
+          open={supportModalOpen}
+          lang={lang}
+          onClose={() => setSupportModalOpen(false)}
         />
       </div>
     );
@@ -5494,6 +5524,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setMeldTab('both')}
+                  aria-pressed={meldTab === 'both'}
                   className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
                     meldTab === 'both'
                       ? 'bg-emerald-400 text-slate-950 shadow-sm'
@@ -5505,6 +5536,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setMeldTab('team1')}
+                  aria-pressed={meldTab === 'team1'}
                   className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
                     meldTab === 'team1'
                       ? 'bg-orange-300 text-slate-950 shadow-sm'
@@ -5516,6 +5548,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setMeldTab('team2')}
+                  aria-pressed={meldTab === 'team2'}
                   className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
                     meldTab === 'team2'
                       ? 'bg-purple-300 text-slate-950 shadow-sm'
@@ -5528,13 +5561,6 @@ export default function App() {
 
               {game.status !== 'ROUND_SUMMARY' && game.status !== 'GAME_OVER' && (
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <TableReactionsTrigger
-                    open={reactionsPickerOpen}
-                    lang={lang}
-                    cooldownActive={reactionCooldown}
-                    onToggle={() => setReactionsPickerOpen((v) => !v)}
-                    onSelect={handleSendTableReaction}
-                  />
                   <button
                     type="button"
                     onClick={() => setTableViewOpen((v) => !v)}
@@ -5762,7 +5788,7 @@ export default function App() {
       </main>
 
       {/* Bottom Natural Thumb Zone: Post-Round Review Banner OR Always-Visible Hand + Dynamic Right Slot */}
-      <section className="shrink-0 bg-slate-950/92 backdrop-blur-md border-t border-white/15 px-2.5 sm:px-3 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
+      <section className="relative z-20 shrink-0 bg-slate-950/92 backdrop-blur-md border-t border-white/15 px-2.5 sm:px-3 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
         {game.status === 'ROUND_SUMMARY' || game.status === 'GAME_OVER' ? (
           (() => {
             const lastRecord =
@@ -5987,7 +6013,16 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-1 flex-nowrap shrink-0">
+            <div className="relative flex items-center gap-1 flex-nowrap shrink-0">
+              <TableReactionsTrigger
+                open={reactionsPickerOpen}
+                lang={lang}
+                cooldownActive={reactionCooldown}
+                placement="up"
+                onToggle={() => setReactionsPickerOpen((v) => !v)}
+                onClose={() => setReactionsPickerOpen(false)}
+                onSelect={handleSendTableReaction}
+              />
               <button
                 type="button"
                 onClick={() => handleToggleCoachMode(!coachMode)}
@@ -6091,9 +6126,6 @@ export default function App() {
                       onClick={() => {
                         soundFx.playTap();
                         setSelectedIds(shownHint.cardIds);
-                        if (shownHint.targetMeldId) {
-                          setMeldTab('team1');
-                        }
                       }}
                       className="min-h-[32px] px-2.5 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 font-extrabold text-[11px] cursor-pointer"
                     >
@@ -7075,12 +7107,21 @@ export default function App() {
         onChangeFeltTheme={handleChangeFeltTheme}
         onChangeCardBackTheme={handleChangeCardBackTheme}
         onToggleCoachMode={handleToggleCoachMode}
+        onOpenSupport={() => {
+          soundFx.playTap();
+          setSupportModalOpen(true);
+        }}
         onClose={() => setThemeModalOpen(false)}
       />
       <CommunityModal
         open={communityModalOpen}
         lang={lang}
         onClose={() => setCommunityModalOpen(false)}
+      />
+      <SupportDevelopmentModal
+        open={supportModalOpen}
+        lang={lang}
+        onClose={() => setSupportModalOpen(false)}
       />
     </div>
   );

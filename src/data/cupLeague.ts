@@ -7,8 +7,21 @@ import {
 } from './savedTeams';
 
 export type CupTeamType = 'human' | 'bot';
+export type CupLeagueDivision = 'solo' | 'friends';
 export type CupPlayoffSeriesBestOf = 1 | 3 | 5;
 export type CupSeasonStatus = 'REGULAR_SEASON' | 'PLAYOFFS' | 'COMPLETED';
+
+/**
+ * Classifies a league into either:
+ * - 'friends': Humans vs Humans championship (all teams are human; played flexibly whenever friends are available)
+ * - 'solo': Solo practice league (1 human team vs bots & bots vs bots, or all-bot; played sequentially)
+ */
+export function getCupLeagueDivision(league: Pick<CupLeagueSeason, 'teams'>): CupLeagueDivision {
+  if (league.teams.length >= 2 && league.teams.every((t) => t.type === 'human')) {
+    return 'friends';
+  }
+  return 'solo';
+}
 
 export interface CupLeagueTeam {
   id: string;
@@ -116,19 +129,32 @@ export interface CupLeagueValidationResult {
     | 'empty_team_name'
     | 'duplicate_team_name'
     | 'incomplete_roster'
-    | 'duplicate_player_across_teams';
+    | 'duplicate_player_across_teams'
+    | 'solo_max_one_human_team'
+    | 'friends_requires_all_human_teams';
   conflictNames?: string[];
 }
 
 export function validateCupLeagueTeams(
   leagueName: string,
-  teams: readonly CupLeagueTeam[]
+  teams: readonly CupLeagueTeam[],
+  division?: CupLeagueDivision
 ): CupLeagueValidationResult {
   if (!leagueName.trim()) {
     return { ok: false, reason: 'empty_league_name' };
   }
   if (teams.length < 2 || teams.length > MAX_CUP_LEAGUE_TEAMS || teams.length % 2 !== 0) {
     return { ok: false, reason: 'invalid_team_count' };
+  }
+  if (division === 'solo') {
+    const humanCount = teams.filter((t) => t.type === 'human').length;
+    if (humanCount > 1) {
+      return { ok: false, reason: 'solo_max_one_human_team' };
+    }
+  } else if (division === 'friends') {
+    if (teams.some((t) => t.type !== 'human')) {
+      return { ok: false, reason: 'friends_requires_all_human_teams' };
+    }
   }
 
   const teamNamesSeen = new Set<string>();
@@ -174,15 +200,17 @@ export function validateCupLeagueTeams(
 }
 
 /**
- * Generates default teams for a new Canasta Cup League using the user's saved teams first
- * and filling remaining slots from built-in team presets & available roster players
- * with zero duplicate players across the league.
+ * Generates default teams for a new Canasta Cup League in the chosen division:
+ * - 'solo': at most 1 Human team (your team) + AI Bot teams (Human vs Bots & Bots vs Bots).
+ * - 'friends': all Human teams (Humans vs Humans championship played flexibly over time).
+ * Guarantees zero duplicate players across the league.
  */
 export function buildDefaultCupTeams(
   teamCount: 2 | 4 | 6 | 8,
   savedTeams: readonly SavedTeamName[],
   availableRoster: readonly PlayerRosterEntry[],
-  currentHumanName?: string
+  currentHumanName?: string,
+  division: CupLeagueDivision = 'solo'
 ): CupLeagueTeam[] {
   const usedPlayers = new Set<string>();
   const usedTeamNames = new Set<string>();
@@ -194,13 +222,21 @@ export function buildDefaultCupTeams(
     .map((r) => r.name.trim())
     .filter(Boolean);
 
-  const pickUnusedPlayer = (preferred?: string): string => {
+  const pickUnusedPlayer = (preferred?: string, preferHumanProfiles = false): string => {
     if (preferred && preferred.trim() && !usedPlayers.has(preferred.trim().toLowerCase())) {
       const canonical =
         rosterNames.find((n) => n.toLowerCase() === preferred.trim().toLowerCase()) ??
         preferred.trim();
       usedPlayers.add(canonical.toLowerCase());
       return canonical;
+    }
+    if (preferHumanProfiles) {
+      for (const name of humanNames) {
+        if (!usedPlayers.has(name.toLowerCase())) {
+          usedPlayers.add(name.toLowerCase());
+          return name;
+        }
+      }
     }
     for (const name of rosterNames) {
       if (!usedPlayers.has(name.toLowerCase())) {
@@ -215,32 +251,70 @@ export function buildDefaultCupTeams(
     return fallback;
   };
 
-  // Prioritize saved human teams first, then saved bot teams
-  const orderedSaved = [
-    ...savedTeams.filter((t) => t.category === 'human'),
-    ...savedTeams.filter((t) => t.category === 'bot'),
-  ];
+  if (division === 'friends') {
+    const savedHuman = savedTeams.filter((t) => t.category === 'human');
+    for (const st of savedHuman) {
+      if (teams.length >= teamCount) break;
+      const cleanName = st.name.trim().slice(0, 24);
+      if (!cleanName || usedTeamNames.has(cleanName.toLowerCase())) continue;
+      usedTeamNames.add(cleanName.toLowerCase());
+      const p1 = pickUnusedPlayer(
+        st.memberNames[0] ?? (teams.length === 0 ? currentHumanName : undefined),
+        true
+      );
+      const p2 = pickUnusedPlayer(st.memberNames[1], true);
+      teams.push({
+        id: sanitizeFirestoreSafeId(`t_${teams.length + 1}_${cleanName.toLowerCase()}`, 'team'),
+        name: cleanName,
+        type: 'human',
+        players: [p1, p2],
+      });
+    }
 
-  for (const st of orderedSaved) {
-    if (teams.length >= teamCount) break;
-    const cleanName = st.name.trim().slice(0, 24);
-    if (!cleanName || usedTeamNames.has(cleanName.toLowerCase())) continue;
-    usedTeamNames.add(cleanName.toLowerCase());
-    const p1 = pickUnusedPlayer(st.memberNames[0] ?? (teams.length === 0 ? currentHumanName : undefined));
-    const p2 = pickUnusedPlayer(st.memberNames[1]);
-    teams.push({
-      id: sanitizeFirestoreSafeId(`t_${teams.length + 1}_${cleanName.toLowerCase()}`, 'team'),
-      name: cleanName,
-      type: st.category === 'human' ? 'human' : 'bot',
-      players: [p1, p2],
-    });
+    while (teams.length < teamCount) {
+      const p1 = pickUnusedPlayer(teams.length === 0 ? currentHumanName : undefined, true);
+      const p2 = pickUnusedPlayer(undefined, true);
+      let candidateName = `${p1} & ${p2}`.slice(0, 24);
+      if (usedTeamNames.has(candidateName.toLowerCase())) {
+        candidateName = `Team ${teams.length + 1}`;
+      }
+      usedTeamNames.add(candidateName.toLowerCase());
+      teams.push({
+        id: sanitizeFirestoreSafeId(`t_${teams.length + 1}_${candidateName.toLowerCase()}`, 'team'),
+        name: candidateName,
+        type: 'human',
+        players: [p1, p2],
+      });
+    }
+
+    return teams;
   }
 
-  // Ensure at least 1 Human team if none came from saved teams
+  // Solo Practice League: at most 1 Human team (#1) + AI Bot teams (#2..N)
+  const firstSavedHuman = savedTeams.find((t) => t.category === 'human');
+  if (firstSavedHuman) {
+    const cleanName = firstSavedHuman.name.trim().slice(0, 24);
+    if (cleanName) {
+      usedTeamNames.add(cleanName.toLowerCase());
+      const p1 = pickUnusedPlayer(firstSavedHuman.memberNames[0] ?? currentHumanName, true);
+      const p2 = pickUnusedPlayer(firstSavedHuman.memberNames[1], true);
+      teams.push({
+        id: sanitizeFirestoreSafeId(`t_1_${cleanName.toLowerCase()}`, 'team'),
+        name: cleanName,
+        type: 'human',
+        players: [p1, p2],
+      });
+    }
+  }
+
+  // Ensure #1 Human team if none came from saved human teams
   if (teams.length === 0) {
     const primaryHuman = currentHumanName?.trim() || humanNames[0] || pickUnusedPlayer();
-    const p1 = pickUnusedPlayer(primaryHuman);
-    const p2 = pickUnusedPlayer(humanNames.find((n) => n.toLowerCase() !== p1.toLowerCase()));
+    const p1 = pickUnusedPlayer(primaryHuman, true);
+    const p2 = pickUnusedPlayer(
+      humanNames.find((n) => n.toLowerCase() !== p1.toLowerCase()),
+      true
+    );
     const name = `${p1} & ${p2}`.slice(0, 24);
     usedTeamNames.add(name.toLowerCase());
     teams.push({
@@ -251,7 +325,24 @@ export function buildDefaultCupTeams(
     });
   }
 
-  // Fill remaining slots with Bot teams from built-in presets
+  // Fill remaining slots with Saved Bot teams first
+  const savedBots = savedTeams.filter((t) => t.category === 'bot');
+  for (const st of savedBots) {
+    if (teams.length >= teamCount) break;
+    const cleanName = st.name.trim().slice(0, 24);
+    if (!cleanName || usedTeamNames.has(cleanName.toLowerCase())) continue;
+    usedTeamNames.add(cleanName.toLowerCase());
+    const p1 = pickUnusedPlayer(st.memberNames[0]);
+    const p2 = pickUnusedPlayer(st.memberNames[1]);
+    teams.push({
+      id: sanitizeFirestoreSafeId(`t_${teams.length + 1}_${cleanName.toLowerCase()}`, 'team'),
+      name: cleanName,
+      type: 'bot',
+      players: [p1, p2],
+    });
+  }
+
+  // Fill remaining slots with built-in Bot presets
   let presetIdx = 0;
   while (teams.length < teamCount) {
     let teamName = `Bot Club ${teams.length + 1}`;
@@ -766,16 +857,219 @@ export function simulateRimouskiCupMatch(
   return { homeScore, awayScore };
 }
 
+export function isBotVsBotFixture(
+  league: CupLeagueSeason,
+  fixture: CupRegularFixture
+): boolean {
+  const home = league.teams.find((t) => t.id === fixture.homeTeamId);
+  const away = league.teams.find((t) => t.id === fixture.awayTeamId);
+  return Boolean(home && away && home.type === 'bot' && away.type === 'bot');
+}
+
+export function isHumanInvolvedFixture(
+  league: CupLeagueSeason,
+  fixture: CupRegularFixture
+): boolean {
+  const home = league.teams.find((t) => t.id === fixture.homeTeamId);
+  const away = league.teams.find((t) => t.id === fixture.awayTeamId);
+  return Boolean(home && away && (home.type === 'human' || away.type === 'human'));
+}
+
+export function hasHumanTeamsInLeague(league: CupLeagueSeason): boolean {
+  return league.teams.some((t) => t.type === 'human');
+}
+
 /**
- * Simulates all remaining Bot-vs-Bot fixtures in the current matchday (or entire regular season).
+ * Returns the earliest matchday (<= targetMatchday) that still has an unplayed
+ * human-involved match (Human vs Bot or Human vs Human), or null if all human
+ * matches up through targetMatchday are complete.
+ * For all-bot leagues, returns the earliest prior matchday (< targetMatchday)
+ * that still has an unplayed match so bots still progress one matchday at a time.
+ */
+export function getBlockingMatchdayForBotFixture(
+  league: CupLeagueSeason,
+  targetMatchday: number
+): number | null {
+  const hasHumans = hasHumanTeamsInLeague(league);
+  if (hasHumans) {
+    let earliest: number | null = null;
+    for (const f of league.regularFixtures) {
+      if (f.status !== 'SCHEDULED') continue;
+      if (f.matchday > targetMatchday) continue;
+      if (!isHumanInvolvedFixture(league, f)) continue;
+      if (earliest === null || f.matchday < earliest) {
+        earliest = f.matchday;
+      }
+    }
+    return earliest;
+  }
+
+  let earliestPrior: number | null = null;
+  for (const f of league.regularFixtures) {
+    if (f.status !== 'SCHEDULED') continue;
+    if (f.matchday >= targetMatchday) continue;
+    if (earliestPrior === null || f.matchday < earliestPrior) {
+      earliestPrior = f.matchday;
+    }
+  }
+  return earliestPrior;
+}
+
+export function isBotFixtureUnlocked(
+  league: CupLeagueSeason,
+  fixture: CupRegularFixture
+): boolean {
+  if (fixture.status !== 'SCHEDULED') return false;
+  if (!isBotVsBotFixture(league, fixture)) return true;
+  return getBlockingMatchdayForBotFixture(league, fixture.matchday) === null;
+}
+
+/**
+ * Automatically simulates all unlocked Bot-vs-Bot regular-season fixtures in
+ * strict matchday sequence (only for matchdays where human matches through that
+ * matchday have been played).
+ * Note: For all-bot leagues (zero human teams), call simulateBotRegularFixtures
+ * for the current matchday instead so the whole season isn't skipped at once.
+ */
+export function advanceSequentialBotFixtures(
+  league: CupLeagueSeason,
+  roster: readonly PlayerRosterEntry[],
+  rng?: () => number
+): { league: CupLeagueSeason; simulatedCount: number; completedMatchdays: number[] } {
+  if (league.status !== 'REGULAR_SEASON' || !hasHumanTeamsInLeague(league)) {
+    return { league, simulatedCount: 0, completedMatchdays: [] };
+  }
+
+  const teamById = new Map(league.teams.map((t) => [t.id, t]));
+  const orderedMatchdays = Array.from(
+    new Set(league.regularFixtures.map((f) => f.matchday))
+  ).sort((a, b) => a - b);
+
+  let updated = league;
+  let simulatedCount = 0;
+  const completedMatchdays: number[] = [];
+
+  for (const day of orderedMatchdays) {
+    // Stop as soon as we hit a matchday with an unplayed human match
+    if (getBlockingMatchdayForBotFixture(updated, day) !== null) {
+      break;
+    }
+    const dayBotFixtures = updated.regularFixtures.filter((f) => {
+      if (f.status !== 'SCHEDULED' || f.matchday !== day) return false;
+      const h = teamById.get(f.homeTeamId);
+      const a = teamById.get(f.awayTeamId);
+      return h?.type === 'bot' && a?.type === 'bot';
+    });
+    if (dayBotFixtures.length === 0) continue;
+
+    for (const fixture of dayBotFixtures) {
+      const home = teamById.get(fixture.homeTeamId);
+      const away = teamById.get(fixture.awayTeamId);
+      if (!home || !away) continue;
+      const { homeScore, awayScore } = simulateRimouskiCupMatch(home, away, roster, {
+        allowTie: true,
+        rng,
+      });
+      updated = recordRegularFixtureResult(updated, fixture.id, homeScore, awayScore, {
+        simulated: true,
+      });
+      simulatedCount += 1;
+    }
+    completedMatchdays.push(day);
+  }
+
+  return { league: updated, simulatedCount, completedMatchdays };
+}
+
+/**
+ * In a 4-team playoff, a Bot-vs-Bot semifinal stays synchronized with a parallel
+ * Human semifinal so Bot games play in sequence after each Human playoff game.
+ */
+export function isBotPlayoffGameUnlocked(
+  league: CupLeagueSeason,
+  series: CupPlayoffSeries
+): boolean {
+  if (league.status !== 'PLAYOFFS' || series.winnerTeamId) return false;
+  if (!series.highSeedTeamId || !series.lowSeedTeamId) return false;
+  const teamById = new Map(league.teams.map((t) => [t.id, t]));
+  const high = teamById.get(series.highSeedTeamId);
+  const low = teamById.get(series.lowSeedTeamId);
+  if (!high || !low) return false;
+  if (high.type !== 'bot' || low.type !== 'bot') return true;
+  if (series.round !== 'SEMIFINAL') return true;
+
+  const otherSemi = league.playoffSeries.find(
+    (s) => s.round === 'SEMIFINAL' && s.id !== series.id
+  );
+  if (!otherSemi || !otherSemi.highSeedTeamId || !otherSemi.lowSeedTeamId) return true;
+  const otherHigh = teamById.get(otherSemi.highSeedTeamId);
+  const otherLow = teamById.get(otherSemi.lowSeedTeamId);
+  const otherHasHuman = otherHigh?.type === 'human' || otherLow?.type === 'human';
+  if (!otherHasHuman) return true;
+
+  // Once the human semifinal has finished, all remaining games of the Bot semifinal unlock.
+  if (otherSemi.winnerTeamId) return true;
+  // Otherwise bots may only play up to the number of games already played in the human semifinal.
+  return series.games.length < otherSemi.games.length;
+}
+
+/**
+ * Automatically simulates any unlocked Bot-vs-Bot playoff semifinal games
+ * right after a Human playoff game completes so both semifinals advance in lockstep.
+ */
+export function advanceSequentialBotPlayoffGames(
+  league: CupLeagueSeason,
+  roster: readonly PlayerRosterEntry[],
+  rng?: () => number
+): { league: CupLeagueSeason; simulatedCount: number } {
+  if (league.status !== 'PLAYOFFS' || !hasHumanTeamsInLeague(league)) {
+    return { league, simulatedCount: 0 };
+  }
+
+  const teamById = new Map(league.teams.map((t) => [t.id, t]));
+  let updated = league;
+  let simulatedCount = 0;
+
+  for (const s of updated.playoffSeries) {
+    if (s.round !== 'SEMIFINAL' || s.winnerTeamId) continue;
+    if (!s.highSeedTeamId || !s.lowSeedTeamId) continue;
+    const high = teamById.get(s.highSeedTeamId);
+    const low = teamById.get(s.lowSeedTeamId);
+    if (!high || !low || high.type !== 'bot' || low.type !== 'bot') continue;
+
+    let guard = 0;
+    while (guard < 7) {
+      guard += 1;
+      const liveSeries = updated.playoffSeries.find((ps) => ps.id === s.id);
+      if (!liveSeries || liveSeries.winnerTeamId) break;
+      if (!isBotPlayoffGameUnlocked(updated, liveSeries)) break;
+      const { homeScore, awayScore } = simulateRimouskiCupMatch(high, low, roster, {
+        allowTie: false,
+        rng,
+      });
+      updated = recordPlayoffGameResult(updated, liveSeries.id, homeScore, awayScore, {
+        simulated: true,
+      });
+      simulatedCount += 1;
+    }
+  }
+
+  return { league: updated, simulatedCount };
+}
+
+/**
+ * Simulates all remaining unlocked Bot-vs-Bot fixtures in the specified matchday
+ * (or all unlocked matchdays when matchdayOnly is omitted).
  */
 export function simulateBotRegularFixtures(
   league: CupLeagueSeason,
   roster: readonly PlayerRosterEntry[],
   matchdayOnly?: number,
-  rng?: () => number
+  rng?: () => number,
+  options?: { respectSequence?: boolean }
 ): { league: CupLeagueSeason; simulatedCount: number } {
   const teamById = new Map(league.teams.map((t) => [t.id, t]));
+  const respectSequence = options?.respectSequence ?? false;
   let updated = league;
   let simulatedCount = 0;
 
@@ -786,6 +1080,7 @@ export function simulateBotRegularFixtures(
     const away = teamById.get(fixture.awayTeamId);
     if (!home || !away) continue;
     if (home.type !== 'bot' || away.type !== 'bot') continue;
+    if (respectSequence && !isBotFixtureUnlocked(updated, fixture)) continue;
 
     const { homeScore, awayScore } = simulateRimouskiCupMatch(home, away, roster, {
       allowTie: true,
@@ -1031,6 +1326,15 @@ export function buildCupLeagueReportHtml(league: CupLeagueSeason, lang: Language
       </table>`
       : '';
 
+  const divisionLabel =
+    getCupLeagueDivision(league) === 'friends'
+      ? fr
+        ? 'Championnat Amis (Humains vs Humains)'
+        : 'Friends Championship (Humans vs Humans)'
+      : fr
+        ? 'Ligue Pratique Solo (Humain vs Bots)'
+        : 'Solo Practice League (Human vs Bots)';
+
   return `<!DOCTYPE html>
 <html lang="${lang}">
 <head>
@@ -1048,7 +1352,7 @@ export function buildCupLeagueReportHtml(league: CupLeagueSeason, lang: Language
 </head>
 <body>
   <h1>${escapeHtml(league.name)}</h1>
-  <div class="sub">${fr ? 'Ligue Coupe Canasta · Classement de saison régulière (2 pts victoire, 1 pt nulle)' : 'Canasta Cup League · Regular Season Standings (2 pts Win, 1 pt Tie)'} · ${new Date().toLocaleDateString(fr ? 'fr-CA' : 'en-CA')}</div>
+  <div class="sub">${escapeHtml(divisionLabel)} · ${fr ? 'Classement de saison régulière (2 pts victoire, 1 pt nulle)' : 'Regular Season Standings (2 pts Win, 1 pt Tie)'} · ${new Date().toLocaleDateString(fr ? 'fr-CA' : 'en-CA')}</div>
   ${
     champ
       ? `<div class="champ">🏆 ${fr ? 'Champions de la Coupe Canasta' : 'Canasta Cup Champions'}: ${escapeHtml(champ.name)} (${escapeHtml(champ.players.join(' & '))})</div>`

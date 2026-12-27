@@ -25,6 +25,8 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
     '/rooms/{roomCode}',
     '/tournaments/{tournamentId}',
     '/feedback/{feedbackId}',
+    '/appRatings/{voterUid}',
+    '/appStats/{statId}',
   ]);
 
   assert.match(rulesSource, /function isValidUserProfile/);
@@ -36,15 +38,17 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
   assert.match(rulesSource, /function isValidRoom/);
   assert.match(rulesSource, /function isValidTournament/);
   assert.match(rulesSource, /function isValidFeedback/);
+  assert.match(rulesSource, /function isValidAppRating\(/);
+  assert.match(rulesSource, /function isValidAppRatingSummary\(/);
   assert.match(rulesSource, /function isAppAdmin\(\)/);
 
   // Every user subcollection allow list enforces resource.data.ownerId == request.auth.uid
   const listMatches = rulesSource.match(/allow list: if isVerifiedOwner\(userId\)[\s\S]*?resource\.data\.ownerId == request\.auth\.uid/g);
   assert.equal(listMatches?.length, 5);
 
-  // /users and /tournaments forbid collection scraping via list
+  // /users, /tournaments, and /appStats forbid collection scraping via list
   const denyListMatches = rulesSource.match(/allow list: if false;/g);
-  assert.equal(denyListMatches?.length, 2);
+  assert.equal(denyListMatches?.length, 3);
 
   // /rooms enforces member-scoped list queries so users only see their own seated games
   assert.match(
@@ -55,6 +59,10 @@ test('firestore.rules covers every collection in firebase-blueprint.json with va
   // /feedback restricts read/list/update/delete strictly to isAppAdmin()
   assert.match(rulesSource, /match \/feedback\/\{feedbackId\}[\s\S]*?allow get: if isAppAdmin\(\)/);
   assert.match(rulesSource, /match \/feedback\/\{feedbackId\}[\s\S]*?allow list: if isAppAdmin\(\);/);
+
+  // /appRatings restricts list/delete to admin and enforces atomic /appStats/ratings updates
+  assert.match(rulesSource, /match \/appRatings\/\{voterUid\}[\s\S]*?allow list: if isAppAdmin\(\);/);
+  assert.match(rulesSource, /match \/appStats\/\{statId\}[\s\S]*?statId == 'ratings'/);
 });
 
 test('firestore.rules enforces Dirty Dozen schema bounds synchronized with firebase-blueprint.json', () => {
@@ -96,5 +104,11 @@ test('firestore.rules enforces Dirty Dozen schema bounds synchronized with fireb
   assert.match(rulesSource, /data\.regularFixtures\.size\(\)\s*<=\s*120/);
   assert.match(rulesSource, /data\.playoffSeries\.size\(\)\s*<=\s*8/);
   assert.match(rulesSource, /data\.memberNames\.size\(\)\s*<=\s*2/);
+  assert.match(rulesSource, /data\.hearts is int[\s\S]*?data\.hearts >= 1[\s\S]*?data\.hearts <= 5/);
+  assert.match(rulesSource, /function isValidAppRatingClicks\(/);
+  assert.match(rulesSource, /incoming\(\)\.totalClicks == existing\(\)\.totalClicks \+ 1/);
+  assert.match(rulesSource, /data\.country is string && data\.country\.size\(\) <= 64/);
+  assert.match(rulesSource, /data\.totalHearts >= data\.totalVotes[\s\S]*?data\.totalHearts <= data\.totalVotes \* 5/);
+  assert.match(rulesSource, /existsAfter\(\/databases\/\$\(database\)\/documents\/appStats\/ratings\)/);
   assert.match(rulesSource, /affectedKeys\(\)\.hasOnly\(/);
 });

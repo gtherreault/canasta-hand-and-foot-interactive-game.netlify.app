@@ -6,10 +6,12 @@ import {
   Cpu,
   Download,
   Globe,
+  Heart,
   Layers,
   Lock,
   Mail,
   MessageSquare,
+  MousePointerClick,
   Play,
   Plus,
   Printer,
@@ -45,6 +47,19 @@ import {
   listPlayerFeedbackAdmin,
   setFeedbackStatusAdmin,
 } from '../data/feedback';
+import {
+  AppRatingRecord,
+  AppRatingSummary,
+  computeAverageHearts,
+  computeCountryBreakdown,
+  computeHeartDistribution,
+  formatAverageHearts,
+  formatCountryWithFlag,
+  listAppRatingsAdmin,
+  loadAppRatingState,
+  readLocalRatingClicks,
+  readLocalRatingSummary,
+} from '../data/appRatings';
 import { LeagueStatsViewer, printLeagueReportHtml } from './LeagueStatsViewer';
 import {
   ReleaseInfo,
@@ -83,9 +98,17 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 }) => {
   const [selectedTrainingId, setSelectedTrainingId] = useState<TrainingLeagueId | null>(null);
   const [viewingFeedbackInbox, setViewingFeedbackInbox] = useState<boolean>(false);
+  const [viewingRatings, setViewingRatings] = useState<boolean>(false);
   const [feedbackItems, setFeedbackItems] = useState<PlayerFeedbackRecord[]>([]);
   const [feedbackLoading, setFeedbackLoading] = useState<boolean>(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [ratingSummary, setRatingSummary] = useState<AppRatingSummary | null>(() =>
+    readLocalRatingSummary()
+  );
+  const [ratingClicks, setRatingClicks] = useState<number>(() => readLocalRatingClicks());
+  const [ratingRecords, setRatingRecords] = useState<AppRatingRecord[]>([]);
+  const [ratingsLoading, setRatingsLoading] = useState<boolean>(false);
+  const [ratingsError, setRatingsError] = useState<string | null>(null);
   const [trainingStore, setTrainingStore] = useState<AiTrainingStore>(() => loadAiTrainingStore());
   const [simMode, setSimMode] = useState<'fixed' | 'all_combos'>('fixed');
   const [simCount, setSimCount] = useState<number>(1000);
@@ -125,6 +148,31 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     }
   }, [isVerifiedAdmin, lang]);
 
+  const loadRatingsAnalytics = useCallback(async () => {
+    setRatingsLoading(true);
+    setRatingsError(null);
+    try {
+      const state = await loadAppRatingState();
+      setRatingSummary(state.summary);
+      setRatingClicks(state.totalClicks);
+      if (isVerifiedAdmin) {
+        const rows = await listAppRatingsAdmin(250);
+        setRatingRecords(rows);
+      } else {
+        setRatingRecords([]);
+      }
+    } catch (err) {
+      console.error('Failed to load ratings analytics:', err);
+      setRatingsError(
+        lang === 'fr'
+          ? 'Impossible de charger le détail des évaluations.'
+          : 'Could not load individual rating details.'
+      );
+    } finally {
+      setRatingsLoading(false);
+    }
+  }, [isVerifiedAdmin, lang]);
+
   useEffect(() => {
     if (open) {
       setTrainingStore(loadAiTrainingStore());
@@ -133,13 +181,15 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       setDraftBuildNumber(currentRelease.buildNumber);
       setDraftDate(currentRelease.date);
       setReleaseSavedNotice(false);
+      void loadRatingsAnalytics();
       if (isVerifiedAdmin) {
         void loadFeedbackInbox();
       }
     } else {
       setViewingFeedbackInbox(false);
+      setViewingRatings(false);
     }
-  }, [open, isVerifiedAdmin, loadFeedbackInbox, releaseInfo]);
+  }, [open, isVerifiedAdmin, loadFeedbackInbox, loadRatingsAnalytics, releaseInfo]);
 
   const handleSaveReleaseInfo = () => {
     const saved = saveReleaseInfoOverride({
@@ -215,7 +265,42 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     }
   };
 
+  const handleExportRatingsCsv = () => {
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const header = ['UpdatedAt', 'Hearts', 'Country', 'Lang'];
+    const rows = ratingRecords.map((r) => [
+      new Date(r.updatedAtMs).toISOString(),
+      String(r.hearts),
+      r.country || 'Unspecified',
+      r.appLang,
+    ]);
+    const csv = [header, ...rows].map((r) => r.map(esc).join(',')).join('\n');
+    try {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `canasta-ratings-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  };
+
   const unreadFeedbackCount = feedbackItems.filter((f) => f.status === 'new').length;
+  const ratingAverage = computeAverageHearts(ratingSummary);
+  const formattedRatingAverage =
+    ratingAverage !== null ? formatAverageHearts(ratingAverage, lang) : null;
+  const heartDistribution = computeHeartDistribution(ratingRecords);
+  const countryBreakdown = computeCountryBreakdown(ratingRecords);
+  const totalVotesCount = ratingSummary?.totalVotes ?? ratingRecords.length;
+  const voteRatePercent =
+    ratingClicks > 0 && totalVotesCount > 0
+      ? Math.min(100, Math.round((totalVotesCount / ratingClicks) * 100))
+      : null;
 
   const handleSortedChange = useCallback(
     (teams: TeamStatRecord[], players: PlayerStatRecord[]) => {
@@ -362,12 +447,13 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2 bg-slate-950/75">
           <div className="flex items-center gap-2.5 min-w-0">
-            {selectedTrainingId || viewingFeedbackInbox ? (
+            {selectedTrainingId || viewingFeedbackInbox || viewingRatings ? (
               <button
                 type="button"
                 onClick={() => {
                   setSelectedTrainingId(null);
                   setViewingFeedbackInbox(false);
+                  setViewingRatings(false);
                 }}
                 className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-sky-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
                 aria-label={fr ? 'Retour à Admin' : 'Back to Admin'}
@@ -381,31 +467,62 @@ export const AdminModal: React.FC<AdminModalProps> = ({
             )}
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-extrabold text-white truncate">
-                {viewingFeedbackInbox
+                {viewingRatings
                   ? fr
-                    ? 'Boîte de Commentaires des Joueurs'
-                    : 'Player Comments & Feedback Inbox'
-                  : selectedTrainingId
-                    ? trainingLabels[selectedTrainingId][fr ? 'fr' : 'en']
-                    : fr
-                      ? 'Admin · Bots IA & Commentaires'
-                      : 'Admin · AI Bots & Feedback'}
+                    ? 'Évaluations & Clics des Joueurs'
+                    : 'Player Ratings & Button Clicks'
+                  : viewingFeedbackInbox
+                    ? fr
+                      ? 'Boîte de Commentaires des Joueurs'
+                      : 'Player Comments & Feedback Inbox'
+                    : selectedTrainingId
+                      ? trainingLabels[selectedTrainingId][fr ? 'fr' : 'en']
+                      : fr
+                        ? 'Admin · Bots IA, Notes & Commentaires'
+                        : 'Admin · AI Bots, Ratings & Feedback'}
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
-                {viewingFeedbackInbox
+                {viewingRatings
                   ? fr
-                    ? 'Visible uniquement avec votre compte Google créateur.'
-                    : 'Private creator inbox — visible only to your verified Google account.'
-                  : selectedTrainingId
-                    ? trainingLabels[selectedTrainingId][fr ? 'descFr' : 'descEn']
-                    : fr
-                      ? 'Entraînement des bots IA et commentaires reçus des joueurs.'
-                      : 'AI bot training benchmarks and private player feedback inbox.'}
+                    ? 'Cœurs rouges (1 à 5), clics sur le bouton Noter et répartition par pays.'
+                    : '1–5 red heart breakdown, Rating button opens, and votes by country.'
+                  : viewingFeedbackInbox
+                    ? fr
+                      ? 'Visible uniquement avec votre compte Google créateur.'
+                      : 'Private creator inbox — visible only to your verified Google account.'
+                    : selectedTrainingId
+                      ? trainingLabels[selectedTrainingId][fr ? 'descFr' : 'descEn']
+                      : fr
+                        ? 'Entraînement des bots IA, notes des joueurs et commentaires.'
+                        : 'AI bot training benchmarks, player heart ratings, and private feedback inbox.'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {viewingRatings && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void loadRatingsAnalytics()}
+                  className="min-h-[34px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  title={fr ? 'Rafraîchir' : 'Refresh'}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${ratingsLoading ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">{fr ? 'Rafraîchir' : 'Refresh'}</span>
+                </button>
+                {isVerifiedAdmin && ratingRecords.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportRatingsCsv}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV</span>
+                  </button>
+                )}
+              </>
+            )}
             {viewingFeedbackInbox && isVerifiedAdmin && (
               <>
                 <button
@@ -429,7 +546,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 )}
               </>
             )}
-            {selectedTrainingId && !viewingFeedbackInbox && (
+            {selectedTrainingId && !viewingFeedbackInbox && !viewingRatings && (
               <button
                 type="button"
                 onClick={handlePrint}
@@ -453,7 +570,207 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         </div>
 
         {/* Body */}
-        {viewingFeedbackInbox ? (
+        {viewingRatings ? (
+          <div data-testid="admin-ratings-view" className="p-4 overflow-y-auto flex-1 space-y-4">
+            {/* Top Aggregate KPIs (always visible) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="rounded-xl bg-slate-950/85 border border-rose-400/35 p-3.5 space-y-1">
+                <div className="text-[11px] font-bold text-slate-400 flex items-center gap-1.5">
+                  <Heart className="w-3.5 h-3.5 text-red-500 fill-red-500" />
+                  <span>{fr ? 'Moyenne' : 'Average Score'}</span>
+                </div>
+                <div className="text-xl font-extrabold text-white tabular-nums">
+                  {formattedRatingAverage ? `${formattedRatingAverage} / 5` : '—'}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-950/85 border border-rose-400/30 p-3.5 space-y-1">
+                <div className="text-[11px] font-bold text-slate-400">
+                  {fr ? 'Votes uniques' : 'Unique Voters'}
+                </div>
+                <div
+                  data-testid="admin-ratings-votes"
+                  className="text-xl font-extrabold text-rose-200 tabular-nums"
+                >
+                  {totalVotesCount}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-950/85 border border-amber-400/30 p-3.5 space-y-1">
+                <div className="text-[11px] font-bold text-slate-400 flex items-center gap-1.5">
+                  <MousePointerClick className="w-3.5 h-3.5 text-amber-300" />
+                  <span>{fr ? 'Clics bouton Noter' : 'Button Clicks'}</span>
+                </div>
+                <div
+                  data-testid="admin-ratings-clicks"
+                  className="text-xl font-extrabold text-amber-200 tabular-nums"
+                >
+                  {ratingClicks}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-950/85 border border-emerald-400/30 p-3.5 space-y-1">
+                <div className="text-[11px] font-bold text-slate-400">
+                  {fr ? 'Taux de vote' : 'Vote Rate'}
+                </div>
+                <div className="text-xl font-extrabold text-emerald-200 tabular-nums">
+                  {voteRatePercent !== null ? `${voteRatePercent}%` : '—'}
+                </div>
+              </div>
+            </div>
+
+            {!isVerifiedAdmin ? (
+              <div className="rounded-2xl bg-slate-950/80 border border-amber-400/40 p-5 text-center space-y-3 max-w-md mx-auto">
+                <div className="w-11 h-11 mx-auto rounded-2xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <h3 className="text-sm sm:text-base font-extrabold text-white">
+                  {fr
+                    ? 'Détail par cœurs et par pays (Créateur)'
+                    : 'Heart & Country Breakdown (Creator Only)'}
+                </h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {fr
+                    ? 'Connectez-vous avec votre compte Google créateur pour voir la répartition détaillée 1 à 5 cœurs et les votes par pays.'
+                    : 'Sign in with your verified creator Google account to inspect the 1–5 heart distribution, votes by country, and recent ratings.'}
+                </p>
+                {onRequestAdminSignIn && (
+                  <button
+                    type="button"
+                    onClick={onRequestAdminSignIn}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer"
+                  >
+                    {fr ? 'Connexion Google' : 'Sign in with Google'}
+                  </button>
+                )}
+              </div>
+            ) : ratingsError ? (
+              <div className="rounded-xl bg-rose-950/60 border border-rose-400/40 p-4 text-xs text-rose-200">
+                {ratingsError}
+              </div>
+            ) : ratingsLoading && ratingRecords.length === 0 ? (
+              <div className="text-center py-8 text-sm text-slate-400">
+                {fr ? 'Chargement des évaluations...' : 'Loading ratings breakdown...'}
+              </div>
+            ) : ratingRecords.length === 0 ? (
+              <div className="rounded-2xl bg-slate-950/60 border border-white/10 p-6 text-center text-sm text-slate-400">
+                {fr
+                  ? 'Aucune évaluation individuelle enregistrée pour le moment.'
+                  : 'No individual player ratings recorded yet.'}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {/* 1-5 Heart Distribution */}
+                  <div className="rounded-xl bg-slate-950/80 border border-white/10 p-4 space-y-2.5">
+                    <h3 className="text-xs font-extrabold text-rose-300 uppercase tracking-wider">
+                      {fr ? 'Répartition 1 à 5 Cœurs' : '1–5 Heart Breakdown'}
+                    </h3>
+                    <div className="space-y-2">
+                      {heartDistribution.map((row) => (
+                        <div key={row.hearts} className="flex items-center gap-2.5 text-xs">
+                          <div className="w-12 flex items-center gap-1 font-extrabold text-slate-100 tabular-nums shrink-0">
+                            <span>{row.hearts}</span>
+                            <Heart className="w-3.5 h-3.5 fill-red-500 text-red-500" />
+                          </div>
+                          <div className="flex-1 h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-rose-500 to-red-500 transition-all"
+                              style={{ width: `${row.percentage}%` }}
+                            />
+                          </div>
+                          <div className="w-16 text-right font-bold text-slate-300 tabular-nums shrink-0">
+                            {row.count} <span className="text-slate-500">({row.percentage}%)</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Ratings by Country */}
+                  <div className="rounded-xl bg-slate-950/80 border border-white/10 p-4 space-y-2.5">
+                    <h3 className="text-xs font-extrabold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>{fr ? 'Notes par Pays' : 'Ratings by Country'}</span>
+                    </h3>
+                    <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                      {countryBreakdown.map((entry) => (
+                        <div
+                          key={entry.country || '__unspecified__'}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/80 border border-white/5 px-3 py-2 text-xs"
+                        >
+                          <span className="font-bold text-slate-100 truncate">
+                            {formatCountryWithFlag(
+                              entry.country,
+                              fr ? 'Non précisé' : 'Unspecified'
+                            )}
+                          </span>
+                          <div className="flex items-center gap-2.5 shrink-0 tabular-nums">
+                            <span className="text-slate-400 font-semibold">
+                              {entry.votes}{' '}
+                              {fr
+                                ? entry.votes > 1
+                                  ? 'votes'
+                                  : 'vote'
+                                : entry.votes === 1
+                                  ? 'vote'
+                                  : 'votes'}
+                            </span>
+                            <span className="inline-flex items-center gap-1 font-extrabold text-rose-200">
+                              <Heart className="w-3 h-3 fill-red-500 text-red-500" />
+                              {formatAverageHearts(entry.averageHearts, lang)}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Recent Individual Ratings */}
+                <div className="rounded-xl bg-slate-950/80 border border-white/10 p-4 space-y-2.5">
+                  <h3 className="text-xs font-extrabold text-slate-300 uppercase tracking-wider">
+                    {fr
+                      ? `Évaluations récentes (${ratingRecords.length})`
+                      : `Recent Ratings (${ratingRecords.length})`}
+                  </h3>
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                    {ratingRecords.slice(0, 50).map((rec) => (
+                      <div
+                        key={rec.voterUid}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-900/75 border border-white/5 px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="inline-flex items-center gap-0.5">
+                            {[1, 2, 3, 4, 5].map((n) => (
+                              <Heart
+                                key={n}
+                                className={`w-3.5 h-3.5 ${
+                                  n <= rec.hearts
+                                    ? 'fill-red-500 text-red-500'
+                                    : 'text-slate-600'
+                                }`}
+                              />
+                            ))}
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 border border-white/10 text-[11px] font-semibold text-amber-200">
+                            {formatCountryWithFlag(rec.country, fr ? 'Non précisé' : 'Unspecified')}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-white/5 text-[10px] font-bold uppercase text-slate-400">
+                            {rec.appLang}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-slate-400 tabular-nums">
+                          {new Date(rec.updatedAtMs).toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : viewingFeedbackInbox ? (
           <div className="p-4 overflow-y-auto flex-1 space-y-3">
             {!isVerifiedAdmin ? (
               <div className="rounded-2xl bg-slate-950/80 border border-amber-400/40 p-6 text-center space-y-3 max-w-md mx-auto my-6">
@@ -510,8 +827,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-sm font-extrabold text-white">{item.name}</span>
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 border border-white/10 text-[11px] font-semibold text-amber-200">
-                              <Globe className="w-3 h-3" />
-                              {item.country}
+                              {formatCountryWithFlag(item.country, fr ? 'Non précisé' : 'Unspecified')}
                             </span>
                             <span className="px-2 py-0.5 rounded-md bg-sky-500/20 border border-sky-400/35 text-[10px] font-extrabold uppercase text-sky-200">
                               {item.category}
@@ -713,6 +1029,48 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   </div>
                 </div>
               </div>
+            </div>
+
+            {/* Player Appreciation Ratings & Clicks Card */}
+            <div className="space-y-2.5">
+              <div className="text-xs font-extrabold text-rose-300 uppercase tracking-wider">
+                {fr ? 'Appréciation des Joueurs (1 à 5 Cœurs)' : 'Player Appreciation & Ratings'}
+              </div>
+              <button
+                type="button"
+                data-testid="admin-open-ratings-btn"
+                onClick={() => {
+                  setViewingRatings(true);
+                  void loadRatingsAnalytics();
+                }}
+                className="w-full rounded-xl p-4 bg-slate-950/85 hover:bg-slate-950 border border-rose-400/45 hover:border-rose-300 flex items-center justify-between gap-3 text-left transition-all group shadow-md cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-11 h-11 rounded-xl bg-rose-500/20 border border-rose-400/40 flex items-center justify-center text-red-400 group-hover:scale-105 transition-transform shrink-0">
+                    <Heart className="w-5 h-5 fill-red-500 text-red-500" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm sm:text-base font-extrabold text-white group-hover:text-rose-200 transition-colors">
+                        {fr ? 'Évaluations, Clics & Pays' : 'Heart Ratings, Clicks & Countries'}
+                      </span>
+                      {formattedRatingAverage && (
+                        <span className="px-2 py-0.5 rounded-md bg-rose-500/25 border border-rose-400/40 text-rose-200 text-[11px] font-black tabular-nums">
+                          {formattedRatingAverage}/5
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                      {fr
+                        ? `${totalVotesCount} vote(s) · ${ratingClicks} clic(s) sur le bouton Noter · Répartition 1–5 et pays`
+                        : `${totalVotesCount} vote(s) · ${ratingClicks} Rating button click(s) · 1–5 & country breakdown`}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-xs font-extrabold text-rose-300 group-hover:translate-x-1 transition-transform shrink-0">
+                  {fr ? 'Ouvrir →' : 'View →'}
+                </span>
+              </button>
             </div>
 
             {/* Creator Private Feedback Inbox Card */}

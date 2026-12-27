@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
-  Globe,
+  Heart,
   Mail,
   MessageSquare,
   Send,
@@ -17,6 +17,15 @@ import {
   submitPlayerFeedback,
   validateFeedbackInput,
 } from '../data/feedback';
+import {
+  HeartCount,
+  getCountryFlag,
+  getHeartRatingLabel,
+  readLocalUserHeartRating,
+  readSavedPlayerCountry,
+  savePlayerCountry,
+  submitUserHeartRating,
+} from '../data/appRatings';
 
 export interface FeedbackModalProps {
   open: boolean;
@@ -36,8 +45,16 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
   const fr = lang === 'fr';
   const [name, setName] = useState(defaultName);
   const [email, setEmail] = useState(defaultEmail);
-  const [countryChoice, setCountryChoice] = useState<string>('Canada');
-  const [customCountry, setCustomCountry] = useState<string>('');
+  const [countryChoice, setCountryChoice] = useState<string>(() => {
+    const saved = readSavedPlayerCountry();
+    if (!saved) return 'Canada';
+    return POPULAR_COUNTRIES.includes(saved) && saved !== 'Other' ? saved : 'Other';
+  });
+  const [customCountry, setCustomCountry] = useState<string>(() => {
+    const saved = readSavedPlayerCountry();
+    return saved && (!POPULAR_COUNTRIES.includes(saved) || saved === 'Other') ? saved : '';
+  });
+  const [heartRating, setHeartRating] = useState<HeartCount | null>(() => readLocalUserHeartRating());
   const [category, setCategory] = useState<FeedbackCategory>('suggestion');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -52,6 +69,16 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
       if (!email.trim() && defaultEmail.trim()) {
         setEmail(defaultEmail.trim());
       }
+      const savedCountry = readSavedPlayerCountry();
+      if (savedCountry) {
+        if (POPULAR_COUNTRIES.includes(savedCountry) && savedCountry !== 'Other') {
+          setCountryChoice(savedCountry);
+        } else {
+          setCountryChoice('Other');
+          setCustomCountry(savedCountry);
+        }
+      }
+      setHeartRating(readLocalUserHeartRating());
       setErrorText(null);
       setSubmitted(false);
     }
@@ -117,6 +144,10 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
     setSubmitting(true);
     try {
       await submitPlayerFeedback(check.sanitized);
+      savePlayerCountry(check.sanitized.country);
+      if (heartRating !== null) {
+        await submitUserHeartRating(heartRating, lang, check.sanitized.country);
+      }
       setSubmitted(true);
       setMessage('');
     } catch (err) {
@@ -244,11 +275,13 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
               </label>
             </div>
 
-            {/* Country */}
+            {/* Country & Optional 1-5 Heart Rating */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block space-y-1">
                 <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                  <Globe className="w-3.5 h-3.5 text-amber-300" />
+                  <span className="text-sm leading-none" aria-hidden="true">
+                    {getCountryFlag(resolvedCountry)}
+                  </span>
                   {fr ? 'Pays *' : 'Country *'}
                 </span>
                 <select
@@ -258,15 +291,20 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 >
                   {POPULAR_COUNTRIES.map((c) => (
                     <option key={c} value={c}>
-                      {c === 'Other' ? (fr ? 'Autre...' : 'Other...') : c}
+                      {c === 'Other'
+                        ? `🌐 ${fr ? 'Autre...' : 'Other...'}`
+                        : `${getCountryFlag(c)} ${c}`}
                     </option>
                   ))}
                 </select>
               </label>
 
-              {countryChoice === 'Other' && (
+              {countryChoice === 'Other' ? (
                 <label className="block space-y-1">
-                  <span className="text-xs font-bold text-slate-300">
+                  <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                    <span className="text-sm leading-none" aria-hidden="true">
+                      {getCountryFlag(customCountry)}
+                    </span>
                     {fr ? 'Précisez votre pays *' : 'Enter your country *'}
                   </span>
                   <input
@@ -275,10 +313,56 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                     required
                     value={customCountry}
                     onChange={(e) => setCustomCountry(e.target.value)}
-                    placeholder={fr ? 'ex. Belgique' : 'e.g. Ireland'}
+                    placeholder={fr ? 'ex. Irlande' : 'e.g. Ireland'}
                     className="w-full rounded-xl bg-slate-950/80 border border-white/15 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
                   />
                 </label>
+              ) : (
+                <div className="space-y-1">
+                  <span className="text-xs font-bold text-slate-300 flex items-center justify-between gap-1.5">
+                    <span className="flex items-center gap-1.5">
+                      <Heart className="w-3.5 h-3.5 text-red-400 fill-red-500" />
+                      {fr ? 'Votre note (optionnel)' : 'Game rating (optional)'}
+                    </span>
+                    {heartRating && (
+                      <span className="text-[11px] font-bold text-rose-300">
+                        {getHeartRatingLabel(heartRating, lang)}
+                      </span>
+                    )}
+                  </span>
+                  <div
+                    role="group"
+                    aria-label={fr ? 'Évaluer le jeu de 1 à 5 cœurs rouges' : 'Rate this game from 1 to 5 red hearts'}
+                    className="h-[42px] rounded-xl bg-slate-950/80 border border-white/15 px-2.5 flex items-center justify-between"
+                  >
+                    {([1, 2, 3, 4, 5] as const).map((lvl) => {
+                      const filled = heartRating !== null && lvl <= heartRating;
+                      return (
+                        <button
+                          key={lvl}
+                          type="button"
+                          aria-label={
+                            fr
+                              ? `Noter ${lvl} sur 5 cœurs`
+                              : `Rate ${lvl} out of 5 hearts`
+                          }
+                          aria-pressed={heartRating === lvl}
+                          onClick={() => setHeartRating(lvl)}
+                          className="w-8 h-8 rounded-lg flex items-center justify-center hover:scale-110 active:scale-95 transition-transform cursor-pointer"
+                        >
+                          <Heart
+                            aria-hidden="true"
+                            className={`w-4 h-4 ${
+                              filled
+                                ? 'fill-red-500 text-red-500'
+                                : 'text-slate-500 hover:text-red-300'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               )}
             </div>
 

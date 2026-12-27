@@ -634,6 +634,86 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAppRating(data, voterUid) {
+      return data.keys().hasAll([
+          'voterUid',
+          'hearts',
+          'appLang',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'voterUid',
+          'hearts',
+          'appLang',
+          'country',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.voterUid is string
+        && isValidId(data.voterUid)
+        && data.voterUid == voterUid
+        && data.hearts is int
+        && data.hearts >= 1
+        && data.hearts <= 5
+        && data.appLang is string
+        && (
+          data.appLang == 'en'
+          || data.appLang == 'fr'
+          || data.appLang == 'es'
+          || data.appLang == 'de'
+          || data.appLang == 'it'
+        )
+        && (!('country' in data) || (data.country is string && data.country.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppRatingSummary(data, statId) {
+      return data.keys().hasAll([
+          'statId',
+          'totalVotes',
+          'totalHearts',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'statId',
+          'totalVotes',
+          'totalHearts',
+          'updatedAt'
+        ])
+        && data.statId is string
+        && data.statId == 'ratings'
+        && data.statId == statId
+        && data.totalVotes is int
+        && data.totalVotes >= 1
+        && data.totalVotes <= 10000000
+        && data.totalHearts is int
+        && data.totalHearts >= data.totalVotes
+        && data.totalHearts <= data.totalVotes * 5
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppRatingClicks(data, statId) {
+      return data.keys().hasAll([
+          'statId',
+          'totalClicks',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'statId',
+          'totalClicks',
+          'updatedAt'
+        ])
+        && data.statId is string
+        && data.statId == 'ratingClicks'
+        && data.statId == statId
+        && data.totalClicks is int
+        && data.totalClicks >= 1
+        && data.totalClicks <= 100000000
+        && data.updatedAt is timestamp;
+    }
+
     // Root user ownership document (Cloud Save — requires verified Google account)
     match /users/{userId} {
       allow get: if isVerifiedOwner(userId) && isValidId(userId);
@@ -982,6 +1062,102 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
       allow delete: if isAppAdmin() && isValidId(feedbackId);
+    }
+
+    // Per-Player 1-to-5 Red Heart Appreciation Ratings (zero PII; one updatable vote per Auth UID)
+    match /appRatings/{voterUid} {
+      allow get: if isSignedIn()
+        && isValidId(voterUid)
+        && (request.auth.uid == voterUid || isAppAdmin());
+      allow list: if isAppAdmin();
+      allow create: if isSignedIn()
+        && isValidId(voterUid)
+        && request.auth.uid == voterUid
+        && isValidAppRating(incoming(), voterUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/appStats/ratings);
+      allow update: if isSignedIn()
+        && isValidId(voterUid)
+        && request.auth.uid == voterUid
+        && isValidAppRating(incoming(), voterUid)
+        && incoming().voterUid == existing().voterUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['hearts', 'appLang', 'country', 'updatedAt'])
+        && existsAfter(/databases/$(database)/documents/appStats/ratings);
+      allow delete: if isAppAdmin() && isValidId(voterUid);
+    }
+
+    // Public Aggregate Heart Rating Summary & Click Counter (/appStats/ratings, /appStats/ratingClicks)
+    match /appStats/{statId} {
+      allow get: if isSignedIn()
+        && isValidId(statId)
+        && (statId == 'ratings' || statId == 'ratingClicks');
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(statId)
+        && (
+          (
+            statId == 'ratings'
+            && isValidAppRatingSummary(incoming(), statId)
+            && incoming().updatedAt == request.time
+            && !exists(/databases/$(database)/documents/appRatings/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/appRatings/$(request.auth.uid))
+            && incoming().totalVotes == 1
+            && incoming().totalHearts == getAfter(/databases/$(database)/documents/appRatings/$(request.auth.uid)).data.hearts
+          )
+          || (
+            statId == 'ratingClicks'
+            && isValidAppRatingClicks(incoming(), statId)
+            && incoming().updatedAt == request.time
+            && incoming().totalClicks == 1
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(statId)
+        && (
+          (
+            statId == 'ratings'
+            && isValidAppRatingSummary(incoming(), statId)
+            && incoming().statId == existing().statId
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalVotes',
+              'totalHearts',
+              'updatedAt'
+            ])
+            && (
+              // Action 1: First-time voter adds their heart rating atomically
+              (
+                !exists(/databases/$(database)/documents/appRatings/$(request.auth.uid))
+                && existsAfter(/databases/$(database)/documents/appRatings/$(request.auth.uid))
+                && incoming().totalVotes == existing().totalVotes + 1
+                && incoming().totalHearts == existing().totalHearts + getAfter(/databases/$(database)/documents/appRatings/$(request.auth.uid)).data.hearts
+              )
+              // Action 2: Returning voter updates their existing heart rating atomically
+              || (
+                exists(/databases/$(database)/documents/appRatings/$(request.auth.uid))
+                && existsAfter(/databases/$(database)/documents/appRatings/$(request.auth.uid))
+                && incoming().totalVotes == existing().totalVotes
+                && incoming().totalHearts == existing().totalHearts - get(/databases/$(database)/documents/appRatings/$(request.auth.uid)).data.hearts + getAfter(/databases/$(database)/documents/appRatings/$(request.auth.uid)).data.hearts
+              )
+            )
+          )
+          || (
+            // Action 3: Strict +1 increment for rating button dropdown opens
+            statId == 'ratingClicks'
+            && isValidAppRatingClicks(incoming(), statId)
+            && incoming().statId == existing().statId
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalClicks',
+              'updatedAt'
+            ])
+            && incoming().totalClicks == existing().totalClicks + 1
+          )
+        );
+      allow delete: if isAppAdmin() && isValidId(statId);
     }
   }
 }

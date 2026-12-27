@@ -2,10 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CupLeagueTeam,
+  advanceSequentialBotFixtures,
+  advanceSequentialBotPlayoffGames,
   buildDefaultCupTeams,
   computeHockeyStandings,
   createCupLeagueSeason,
   generateBalancedSchedule,
+  getBlockingMatchdayForBotFixture,
+  getCupLeagueDivision,
+  isBotFixtureUnlocked,
+  isBotPlayoffGameUnlocked,
   isRegularSeasonComplete,
   recordPlayoffGameResult,
   recordRegularFixtureResult,
@@ -170,4 +176,163 @@ test('playoff bracket seeds #1 vs #4 and #2 vs #3, advances winners to Canasta C
   league = recordPlayoffGameResult(league, 'cup_final', 10700, 9800);
   assert.equal(league.status, 'COMPLETED');
   assert.equal(league.championTeamId, sf1.highSeedTeamId);
+});
+
+test('sequential Bot vs Bot progression stays locked until each Matchday human match finishes', () => {
+  const roster = getDefaultProfilesForLanguage('en');
+  let league = createCupLeagueSeason({
+    name: 'Sequential Cup',
+    teams: makeTeams(4), // 1 Human team + 3 Bot teams
+    matchesPerTeam: 3,
+    playoffTeamCount: 4,
+    playoffBestOf: 3,
+  });
+
+  const md1Bot = league.regularFixtures.find(
+    (f) => f.matchday === 1 && f.homeTeamId !== 't_1' && f.awayTeamId !== 't_1'
+  )!;
+  const md1Human = league.regularFixtures.find(
+    (f) => f.matchday === 1 && (f.homeTeamId === 't_1' || f.awayTeamId === 't_1')
+  )!;
+  const md2Bot = league.regularFixtures.find(
+    (f) => f.matchday === 2 && f.homeTeamId !== 't_1' && f.awayTeamId !== 't_1'
+  )!;
+  const md2Human = league.regularFixtures.find(
+    (f) => f.matchday === 2 && (f.homeTeamId === 't_1' || f.awayTeamId === 't_1')
+  )!;
+
+  // Before Human plays Matchday 1, ALL Bot vs Bot games are locked
+  assert.equal(isBotFixtureUnlocked(league, md1Bot), false);
+  assert.equal(isBotFixtureUnlocked(league, md2Bot), false);
+  assert.equal(getBlockingMatchdayForBotFixture(league, 1), 1);
+  assert.equal(getBlockingMatchdayForBotFixture(league, 2), 1);
+
+  let seq = 0;
+  const rng = () => ((++seq * 0.29) % 1);
+  const earlyAttempt = advanceSequentialBotFixtures(league, roster, rng);
+  assert.equal(earlyAttempt.simulatedCount, 0);
+
+  // Human completes Matchday 1 -> Matchday 1 Bot vs Bot plays automatically, Matchday 2 stays locked!
+  league = recordRegularFixtureResult(league, md1Human.id, 10200, 8800);
+  assert.equal(isBotFixtureUnlocked(league, md1Bot), true);
+  assert.equal(isBotFixtureUnlocked(league, md2Bot), false);
+
+  const afterMd1 = advanceSequentialBotFixtures(league, roster, rng);
+  assert.equal(afterMd1.simulatedCount, 1);
+  assert.deepEqual(afterMd1.completedMatchdays, [1]);
+  league = afterMd1.league;
+
+  // Every team now has exactly GP = 1!
+  const standingsAfter1 = computeHockeyStandings(league);
+  for (const row of standingsAfter1) {
+    assert.equal(row.gp, 1);
+  }
+
+  // Matchday 2 Bot vs Bot is still locked until Human plays Matchday 2
+  assert.equal(isBotFixtureUnlocked(league, md2Bot), false);
+  league = recordRegularFixtureResult(league, md2Human.id, 9900, 9100);
+  const afterMd2 = advanceSequentialBotFixtures(league, roster, rng);
+  assert.equal(afterMd2.simulatedCount, 1);
+  assert.deepEqual(afterMd2.completedMatchdays, [2]);
+  league = afterMd2.league;
+  for (const row of computeHockeyStandings(league)) {
+    assert.equal(row.gp, 2);
+  }
+});
+
+test('playoff Bot vs Bot semifinal advances game-by-game in lockstep with Human semifinal', () => {
+  const roster = getDefaultProfilesForLanguage('en');
+  let league = createCupLeagueSeason({
+    name: 'Sequential Playoffs',
+    teams: makeTeams(4), // t_1 is Human, t_2/t_3/t_4 are Bots
+    matchesPerTeam: 3,
+    playoffTeamCount: 4,
+    playoffBestOf: 3,
+  });
+
+  // Finish regular season so t_1 is #1 seed
+  let seq = 0;
+  const rng = () => ((++seq * 0.41) % 1);
+  for (let day = 1; day <= 3; day++) {
+    const humanFix = league.regularFixtures.find(
+      (f) => f.matchday === day && (f.homeTeamId === 't_1' || f.awayTeamId === 't_1')
+    )!;
+    const hs = humanFix.homeTeamId === 't_1' ? 11500 : 7500;
+    const as = humanFix.awayTeamId === 't_1' ? 11500 : 7500;
+    league = recordRegularFixtureResult(league, humanFix.id, hs, as);
+    league = advanceSequentialBotFixtures(league, roster, rng).league;
+  }
+
+  league = startPlayoffsForLeague(league);
+  const sf1 = league.playoffSeries.find((s) => s.id === 'sf_1')!;
+  const sf2 = league.playoffSeries.find((s) => s.id === 'sf_2')!;
+  // SF1 has Human (#1), SF2 is Bot vs Bot (#2 vs #3)
+  assert.equal(sf1.highSeedTeamId, 't_1');
+  assert.equal(isBotPlayoffGameUnlocked(league, sf2), false);
+
+  // Human plays Game 1 of SF1 -> Bot SF2 automatically plays Game 1 only
+  league = recordPlayoffGameResult(league, 'sf_1', 10500, 9000);
+  const afterG1 = advanceSequentialBotPlayoffGames(league, roster, rng);
+  assert.equal(afterG1.simulatedCount, 1);
+  league = afterG1.league;
+  assert.equal(league.playoffSeries.find((s) => s.id === 'sf_2')!.games.length, 1);
+  assert.equal(isBotPlayoffGameUnlocked(league, league.playoffSeries.find((s) => s.id === 'sf_2')!), false);
+
+  // Human wins Game 2 to sweep SF1 -> Bot SF2 finishes its series so Canasta Cup Final is populated!
+  league = recordPlayoffGameResult(league, 'sf_1', 10800, 8900);
+  const afterG2 = advanceSequentialBotPlayoffGames(league, roster, rng);
+  league = afterG2.league;
+  assert.ok(league.playoffSeries.find((s) => s.id === 'sf_2')!.winnerTeamId);
+  assert.ok(league.playoffSeries.find((s) => s.id === 'cup_final')!.highSeedTeamId);
+  assert.ok(league.playoffSeries.find((s) => s.id === 'cup_final')!.lowSeedTeamId);
+});
+
+test('Solo Practice and Friends Championship divisions stay strictly separated with valid rosters', () => {
+  const roster = getDefaultProfilesForLanguage('en');
+  const savedTeams = [
+    { id: 'h1', name: 'Rimouski Aces', category: 'human' as const, memberNames: ['Gilles', 'Johanne'] },
+    { id: 'h2', name: 'Montreal Melds', category: 'human' as const, memberNames: ['Marc', 'Julie'] },
+    { id: 'b1', name: 'Snowbirds', category: 'bot' as const, memberNames: ['Dolly', 'Janis'] },
+  ];
+
+  // Solo division caps human teams at 1 even when multiple saved human teams exist
+  const soloTeams = buildDefaultCupTeams(4, savedTeams, roster, 'Gilles', 'solo');
+  assert.equal(soloTeams.filter((t) => t.type === 'human').length, 1);
+  assert.equal(soloTeams.filter((t) => t.type === 'bot').length, 3);
+  assert.equal(validateCupLeagueTeams('Solo Practice 2026', soloTeams, 'solo').ok, true);
+  assert.equal(getCupLeagueDivision({ teams: soloTeams }), 'solo');
+
+  // Solo division rejects adding a 2nd human team
+  const mixedInvalid = soloTeams.map((t, idx) => (idx <= 1 ? { ...t, type: 'human' as const } : t));
+  assert.equal(
+    validateCupLeagueTeams('Mixed Invalid', mixedInvalid, 'solo').reason,
+    'solo_max_one_human_team'
+  );
+
+  // Friends division builds all-human teams and rejects bot teams
+  const friendsTeams = buildDefaultCupTeams(4, savedTeams, roster, 'Gilles', 'friends');
+  assert.equal(friendsTeams.every((t) => t.type === 'human'), true);
+  assert.equal(new Set(friendsTeams.flatMap((t) => t.players.map((p) => p.toLowerCase()))).size, 8);
+  assert.equal(validateCupLeagueTeams('Friends Cup 2026', friendsTeams, 'friends').ok, true);
+  assert.equal(getCupLeagueDivision({ teams: friendsTeams }), 'friends');
+  assert.equal(
+    validateCupLeagueTeams('Bad Friends', mixedInvalid, 'friends').reason,
+    'friends_requires_all_human_teams'
+  );
+
+  // Friends Championship allows playing any scheduled matchday out-of-order whenever friends are free
+  let friendsLeague = createCupLeagueSeason({
+    name: 'Friends Cup 2026',
+    teams: friendsTeams,
+    matchesPerTeam: 3,
+    playoffTeamCount: 4,
+    playoffBestOf: 3,
+  });
+  const md3Fixture = friendsLeague.regularFixtures.find((f) => f.matchday === 3)!;
+  friendsLeague = recordRegularFixtureResult(friendsLeague, md3Fixture.id, 10200, 9400);
+  const botAdvance = advanceSequentialBotFixtures(friendsLeague, roster);
+  assert.equal(botAdvance.simulatedCount, 0);
+  const standings = computeHockeyStandings(friendsLeague);
+  assert.equal(standings.filter((r) => r.gp === 1).length, 2);
+  assert.equal(standings.filter((r) => r.gp === 0).length, 2);
 });
