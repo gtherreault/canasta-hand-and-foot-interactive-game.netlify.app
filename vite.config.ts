@@ -33,35 +33,8 @@ function readBuildInfoFile(): BuildInfoData {
   }
 }
 
-function incrementBuildInfoOnBuild(): BuildInfoData {
-  const buildInfoPath = path.resolve(__dirname, 'src/data/buildInfo.json');
-  try {
-    const raw = fs.readFileSync(buildInfoPath, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<BuildInfoData>;
-    const current = Number(parsed.buildNumber);
-    const nextBuildNumber =
-      Number.isFinite(current) && current >= 0 ? Math.floor(current) + 1 : 1;
-    const nextData: BuildInfoData = {
-      version:
-        typeof parsed.version === 'string' && parsed.version.trim()
-          ? parsed.version.trim()
-          : 'v1.05',
-      buildNumber: nextBuildNumber,
-      date:
-        typeof parsed.date === 'string' && parsed.date.trim()
-          ? parsed.date.trim()
-          : '25/12/26',
-    };
-    fs.writeFileSync(buildInfoPath, `${JSON.stringify(nextData, null, 2)}\n`, 'utf-8');
-    return nextData;
-  } catch {
-    return readBuildInfoFile();
-  }
-}
-
 export default defineConfig(({command}) => {
-  const activeBuildInfo =
-    command === 'build' ? incrementBuildInfoOnBuild() : readBuildInfoFile();
+  const activeBuildInfo = readBuildInfoFile();
   const builtAt = Date.now();
   const appBuildId =
     command === 'build'

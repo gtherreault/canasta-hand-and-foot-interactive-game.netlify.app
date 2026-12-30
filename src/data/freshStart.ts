@@ -36,6 +36,7 @@ export const FRESH_START_GAME_AND_STATS_KEYS: readonly string[] = [
   'canasta_iphone_match_logs_v1',
   'canasta_iphone_synced_match_ids_v1',
   'canasta_cup_leagues_v1',
+  'canasta_quick_league_opt_out_v1',
   'canasta_iphone_lineup_v1',
   'canasta_iphone_team_names_v1',
   'canasta_iphone_ai_weights_v1',

@@ -441,6 +441,7 @@ service cloud.firestore {
           || rx.reactionKey == 'one_sec'
           || rx.reactionKey == 'your_turn'
           || rx.reactionKey == 'cheers'
+          || rx.reactionKey == 'pas_de_classe'
         )
         && rx.senderUid is string
         && isValidId(rx.senderUid)

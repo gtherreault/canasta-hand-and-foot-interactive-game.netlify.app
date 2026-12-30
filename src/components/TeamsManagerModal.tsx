@@ -1580,7 +1580,7 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                         }
                       }}
                       placeholder={buildCombinedPairTeamName(
-                        humanDisplayName || (fr ? 'Joueur 1' : 'Player 1'),
+                        humanDisplayName || availableRoster[0]?.name || 'Jimmy',
                         selectedBots[1]
                       )}
                       className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg bg-white/90 border border-orange-400/80 text-xs font-extrabold text-orange-950"

@@ -5,18 +5,24 @@ import {
   advanceSequentialBotFixtures,
   advanceSequentialBotPlayoffGames,
   buildDefaultCupTeams,
+  completeCupLeagueMatchAndAdvance,
   computeHockeyStandings,
   createCupLeagueSeason,
+  createDefaultQuickGameLeague,
+  ensureDefaultQuickGameLeague,
   generateBalancedSchedule,
   getBlockingMatchdayForBotFixture,
   getCupLeagueDivision,
+  getNextHumanCupMatchContext,
   isBotFixtureUnlocked,
   isBotPlayoffGameUnlocked,
+  isQuickGameLeague,
   isRegularSeasonComplete,
   recordPlayoffGameResult,
   recordRegularFixtureResult,
   simulateBotRegularFixtures,
   startPlayoffsForLeague,
+  syncUnplayedQuickLeagueHumanName,
   validateCupLeagueTeams,
 } from './cupLeague';
 import { getDefaultProfilesForLanguage } from './players';
@@ -398,4 +404,126 @@ test('Solo Practice and Friends Championship divisions stay strictly separated w
   const standings = computeHockeyStandings(friendsLeague);
   assert.equal(standings.filter((r) => r.gp === 1).length, 2);
   assert.equal(standings.filter((r) => r.gp === 0).length, 2);
+});
+
+test('createDefaultQuickGameLeague builds an 8-team, 12-game, 4-semis, Best-of-5 Solo league', () => {
+  const roster = getDefaultProfilesForLanguage('en');
+  const league = createDefaultQuickGameLeague({
+    lang: 'en',
+    savedTeams: [],
+    availableRoster: roster,
+    currentHumanName: 'Jimmy',
+    nowMs: 1700000000000,
+  });
+
+  assert.equal(isQuickGameLeague(league), true);
+  assert.equal(league.name, 'Quick Game League');
+  assert.equal(getCupLeagueDivision(league), 'solo');
+  assert.equal(league.teams.length, 8);
+  assert.equal(league.teams.filter((t) => t.type === 'human').length, 1);
+  assert.equal(league.teams.filter((t) => t.type === 'bot').length, 7);
+  assert.equal(league.matchesPerTeam, 12);
+  assert.equal(league.regularFixtures.length, 48); // 4 games/matchday * 12 matchdays
+  assert.equal(league.playoffTeamCount, 4);
+  assert.equal(league.playoffBestOf, 5);
+  assert.equal(validateCupLeagueTeams(league.name, league.teams, 'solo').ok, true);
+});
+
+test('ensureDefaultQuickGameLeague seeds only when no solo league exists and user has not opted out', () => {
+  const roster = getDefaultProfilesForLanguage('en');
+  const seeded = ensureDefaultQuickGameLeague([], {
+    lang: 'en',
+    savedTeams: [],
+    availableRoster: roster,
+    currentHumanName: 'Jimmy',
+    optedOut: false,
+    nowMs: 1700000001000,
+  });
+  assert.ok(seeded.created);
+  assert.equal(seeded.leagues.length, 1);
+  assert.equal(isQuickGameLeague(seeded.leagues[0]), true);
+
+  // Calling again with existing solo league does not duplicate
+  const second = ensureDefaultQuickGameLeague(seeded.leagues, {
+    lang: 'en',
+    savedTeams: [],
+    availableRoster: roster,
+    currentHumanName: 'Jimmy',
+    optedOut: false,
+  });
+  assert.equal(second.created, null);
+  assert.equal(second.leagues.length, 1);
+
+  // Opted-out user stays empty
+  const optedOut = ensureDefaultQuickGameLeague([], {
+    lang: 'en',
+    savedTeams: [],
+    availableRoster: roster,
+    currentHumanName: 'Jimmy',
+    optedOut: true,
+  });
+  assert.equal(optedOut.created, null);
+  assert.equal(optedOut.leagues.length, 0);
+});
+
+test('Quick Game League auto-advances bots each matchday and launches 4-team Best-of-5 playoffs after Game 12', () => {
+  const roster = getDefaultProfilesForLanguage('en');
+  let league = createDefaultQuickGameLeague({
+    lang: 'en',
+    savedTeams: [],
+    availableRoster: roster,
+    currentHumanName: 'Gilles',
+    nowMs: 1700000002000,
+  });
+
+  // Sync human name before Game 1 works cleanly
+  league = syncUnplayedQuickLeagueHumanName(league, 'Marc');
+  assert.equal(league.teams[0].players[0], 'Marc');
+
+  const rng = () => 0.42;
+  for (let day = 1; day <= 12; day++) {
+    const nextCtx = getNextHumanCupMatchContext(league, 'en');
+    assert.ok(nextCtx, `Expected human fixture on matchday ${day}`);
+    assert.equal(nextCtx.stage, 'REGULAR');
+    assert.equal(nextCtx.label, `Matchday ${day}`);
+
+    // Human wins every regular-season game to clinch #1 seed
+    const homeScore = nextCtx.localUserOnHome ? 11200 : 8400;
+    const awayScore = nextCtx.localUserOnHome ? 8400 : 11200;
+    const step = completeCupLeagueMatchAndAdvance({
+      league,
+      stage: 'REGULAR',
+      fixtureOrSeriesId: nextCtx.fixtureOrSeriesId,
+      homeScore,
+      awayScore,
+      roster,
+      autoStartPlayoffs: true,
+      rng,
+      playedAtMs: 1700000002000 + day * 1000,
+    });
+    assert.equal(step.simulatedCount, 3, `Expected 3 bot-vs-bot games simulated on matchday ${day}`);
+    league = step.league;
+    if (day < 12) {
+      assert.equal(step.playoffsStarted, false);
+      assert.equal(league.status, 'REGULAR_SEASON');
+    } else {
+      assert.equal(step.playoffsStarted, true);
+      assert.equal(league.status, 'PLAYOFFS');
+    }
+  }
+
+  // Every team played all 12 regular-season games
+  const standings = computeHockeyStandings(league);
+  assert.equal(standings.length, 8);
+  assert.ok(standings.every((row) => row.gp === 12));
+  assert.equal(standings[0].team.type, 'human');
+  assert.equal(standings[0].w, 12);
+
+  // Playoffs are 4-team Semifinals + Cup Final, all Best of 5 (first to 3 wins)
+  assert.equal(league.playoffSeries.length, 3);
+  assert.ok(league.playoffSeries.every((s) => s.bestOf === 5));
+  const playoffCtx = getNextHumanCupMatchContext(league, 'en');
+  assert.ok(playoffCtx);
+  assert.equal(playoffCtx.stage, 'PLAYOFF');
+  assert.match(playoffCtx.label, /Semifinal 1 .*Game 1/);
 });

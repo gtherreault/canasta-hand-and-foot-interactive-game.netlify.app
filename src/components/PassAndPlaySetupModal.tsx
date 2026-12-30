@@ -121,7 +121,7 @@ export const PassAndPlaySetupModal: React.FC<PassAndPlaySetupModalProps> = ({
 
   const humanProfiles = useMemo(() => {
     const map = new Map<string, { name: string; gender: PlayerGender; avatarId: string }>();
-    const mainName = humanSetup.name.trim() || 'Player 1';
+    const mainName = humanSetup.name.trim() || DEFAULT_PLAYER_PROFILES[0].name;
     map.set(mainName.toLowerCase(), {
       name: mainName,
       gender: humanSetup.gender,
@@ -174,7 +174,7 @@ export const PassAndPlaySetupModal: React.FC<PassAndPlaySetupModalProps> = ({
   const [seats, setSeats] = useState<PassAndPlayMatchConfig['seats']>(() => [
     buildSeatFromName({
       seatIndex: 0,
-      name: humanSetup.name.trim() || 'Player 1',
+      name: humanSetup.name.trim() || DEFAULT_PLAYER_PROFILES[0].name,
       isHuman: true,
       customPlayers,
       savedPhotos: savedPlayerPhotos,

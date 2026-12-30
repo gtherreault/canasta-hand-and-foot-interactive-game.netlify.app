@@ -24,6 +24,8 @@ import {
 interface AppRatingBarProps {
   lang: Language;
   onOpenFeedback?: () => void;
+  variant?: 'pill' | 'square';
+  popoverAlign?: 'left' | 'center' | 'right';
 }
 
 const HEART_LEVELS: readonly HeartCount[] = [1, 2, 3, 4, 5];
@@ -38,7 +40,12 @@ function splitSavedCountry(saved: string): { choice: string; custom: string } {
   return { choice: 'Other', custom: cleaned };
 }
 
-export const AppRatingBar: React.FC<AppRatingBarProps> = ({ lang, onOpenFeedback }) => {
+export const AppRatingBar: React.FC<AppRatingBarProps> = ({
+  lang,
+  onOpenFeedback,
+  variant = 'pill',
+  popoverAlign = 'left',
+}) => {
   const fr = lang === 'fr';
   const [userHearts, setUserHearts] = useState<HeartCount | null>(() => readLocalUserHeartRating());
   const initialCountry = splitSavedCountry(readSavedPlayerCountry());
@@ -238,8 +245,14 @@ export const AppRatingBar: React.FC<AppRatingBarProps> = ({ lang, onOpenFeedback
       ? 'Noter'
       : 'Rate';
 
+  const isSquare = variant === 'square';
+
   return (
-    <div ref={containerRef} data-testid="app-rating-bar" className="relative shrink-0">
+    <div
+      ref={containerRef}
+      data-testid="app-rating-bar"
+      className={isSquare ? 'relative w-full' : 'relative shrink-0'}
+    >
       <button
         type="button"
         data-testid="app-rating-trigger"
@@ -263,34 +276,55 @@ export const AppRatingBar: React.FC<AppRatingBarProps> = ({ lang, onOpenFeedback
             void recordRatingButtonClick();
           }
         }}
-        className="min-h-[38px] px-3 rounded-xl bg-slate-950/60 hover:bg-slate-900/85 border border-rose-400/35 text-rose-100 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+        className={
+          isSquare
+            ? 'aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-rose-400/60 text-rose-50 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400'
+            : 'min-h-[38px] px-3 rounded-xl bg-slate-950/60 hover:bg-slate-900/85 border border-rose-400/35 text-rose-100 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400'
+        }
       >
         <Heart
           aria-hidden="true"
-          className={`w-3.5 h-3.5 shrink-0 transition-colors ${
+          className={`${isSquare ? 'w-5 h-5 sm:w-6 sm:h-6' : 'w-3.5 h-3.5'} shrink-0 transition-colors ${
             userHearts || formattedAverage
               ? 'fill-red-500 text-red-500'
               : 'text-rose-300'
           }`}
         />
-        <span data-testid="app-rating-status" className={justRated ? 'text-rose-300' : undefined}>
+        <span
+          data-testid="app-rating-status"
+          className={
+            isSquare
+              ? `font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center ${justRated ? 'text-rose-300' : ''}`
+              : justRated
+                ? 'text-rose-300'
+                : undefined
+          }
+        >
           {triggerLabel}
         </span>
         {formattedAverage && summary && !justRated && (
           <span
             data-testid="app-rating-summary"
-            className="text-[11px] font-bold text-rose-200/90 tabular-nums"
+            className={
+              isSquare
+                ? 'text-[9px] sm:text-[10px] font-bold text-rose-200/90 leading-none tabular-nums'
+                : 'text-[11px] font-bold text-rose-200/90 tabular-nums'
+            }
           >
             {formattedAverage}{' '}
-            <span className="text-slate-400 font-semibold">({summary.totalVotes})</span>
+            <span className={isSquare ? 'text-rose-200/70 font-semibold' : 'text-slate-400 font-semibold'}>
+              ({summary.totalVotes})
+            </span>
           </span>
         )}
-        <ChevronDown
-          aria-hidden="true"
-          className={`w-3.5 h-3.5 text-rose-200/80 shrink-0 transition-transform duration-150 ${
-            open ? 'rotate-180' : ''
-          }`}
-        />
+        {!isSquare && (
+          <ChevronDown
+            aria-hidden="true"
+            className={`w-3.5 h-3.5 text-rose-200/80 shrink-0 transition-transform duration-150 ${
+              open ? 'rotate-180' : ''
+            }`}
+          />
+        )}
       </button>
 
       {open && (
@@ -298,7 +332,13 @@ export const AppRatingBar: React.FC<AppRatingBarProps> = ({ lang, onOpenFeedback
           data-testid="app-rating-dropdown"
           role="dialog"
           aria-label={fr ? 'Choisir une note de 1 à 5 cœurs rouges' : 'Choose a 1 to 5 red heart rating'}
-          className="absolute bottom-full left-0 mb-2 z-40 w-[264px] rounded-2xl bg-slate-900/95 backdrop-blur-md border border-rose-400/35 shadow-2xl p-3 space-y-2.5"
+          className={`absolute bottom-full ${
+            popoverAlign === 'right'
+              ? 'right-0'
+              : popoverAlign === 'center'
+                ? 'left-1/2 -translate-x-1/2'
+                : 'left-0'
+          } mb-2 z-40 w-[264px] rounded-2xl bg-slate-900/95 backdrop-blur-md border border-rose-400/35 shadow-2xl p-3 space-y-2.5`}
         >
           <div className="flex items-center justify-between gap-2">
             <span

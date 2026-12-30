@@ -10,7 +10,8 @@ export type TableReactionKey =
   | 'uh_oh'
   | 'one_sec'
   | 'your_turn'
-  | 'cheers';
+  | 'cheers'
+  | 'pas_de_classe';
 
 export interface TableReactionPreset {
   key: TableReactionKey;
@@ -28,6 +29,7 @@ export const TABLE_REACTION_PRESETS: readonly TableReactionPreset[] = [
   { key: 'one_sec', emoji: '⏳', labelEn: 'One sec!', labelFr: 'Une seconde !' },
   { key: 'your_turn', emoji: '👋', labelEn: 'Your turn!', labelFr: 'À ton tour !' },
   { key: 'cheers', emoji: '🎉', labelEn: 'Cheers!', labelFr: 'Bravo !' },
+  { key: 'pas_de_classe', emoji: '😤', labelEn: 'Pas de classe!', labelFr: 'Pas de classe !' },
 ] as const;
 
 export function getTableReactionPreset(key: string): TableReactionPreset | null {
@@ -119,20 +121,27 @@ export const TableReactionsTrigger: React.FC<TableReactionsPickerProps> = ({
             </button>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            {TABLE_REACTION_PRESETS.map((preset) => (
-              <button
-                key={preset.key}
-                type="button"
-                disabled={cooldownActive}
-                onClick={() => onSelect(preset.key)}
-                className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-95 disabled:opacity-50 border border-white/10 text-left flex items-center gap-1.5 text-[11px] font-bold text-white cursor-pointer transition-all"
-              >
-                <span className="text-sm shrink-0" aria-hidden="true">
-                  {preset.emoji}
-                </span>
-                <span className="truncate">{fr ? preset.labelFr : preset.labelEn}</span>
-              </button>
-            ))}
+            {TABLE_REACTION_PRESETS.map((preset) => {
+              const isPasDeClasse = preset.key === 'pas_de_classe';
+              return (
+                <button
+                  key={preset.key}
+                  type="button"
+                  disabled={cooldownActive}
+                  onClick={() => onSelect(preset.key)}
+                  className={`min-h-[38px] px-2.5 py-1.5 rounded-xl active:scale-95 disabled:opacity-50 border flex items-center gap-1.5 text-[11px] font-bold text-white cursor-pointer transition-all ${
+                    isPasDeClasse
+                      ? 'col-span-2 justify-center bg-rose-950/70 hover:bg-rose-900/80 border-rose-400/45 text-rose-100'
+                      : 'bg-slate-900 hover:bg-slate-800 border-white/10 text-left'
+                  }`}
+                >
+                  <span className="text-sm shrink-0" aria-hidden="true">
+                    {preset.emoji}
+                  </span>
+                  <span className="truncate">{fr ? preset.labelFr : preset.labelEn}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

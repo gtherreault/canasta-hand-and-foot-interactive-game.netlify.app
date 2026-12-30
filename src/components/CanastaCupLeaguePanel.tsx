@@ -26,18 +26,22 @@ import {
   CupPlayoffSeries,
   CupPlayoffSeriesBestOf,
   CupRegularFixture,
+  QUICK_LEAGUE_DEFAULTS,
   advanceSequentialBotFixtures,
   advanceSequentialBotPlayoffGames,
   buildCupLeagueReportHtml,
   buildDefaultCupTeams,
   computeHockeyStandings,
   createCupLeagueSeason,
+  createDefaultQuickGameLeague,
   getBlockingMatchdayForBotFixture,
   getCupLeagueDivision,
+  getNextHumanCupMatchContext,
   hasHumanTeamsInLeague,
   isBotFixtureUnlocked,
   isBotPlayoffGameUnlocked,
   isHumanInvolvedFixture,
+  isQuickGameLeague,
   isRegularSeasonComplete,
   recordPlayoffGameResult,
   recordRegularFixtureResult,
@@ -108,12 +112,24 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
   // League Creation Form state
   const [draftDivision, setDraftDivision] = useState<CupLeagueDivision>('solo');
   const [draftName, setDraftName] = useState<string>(() => defaultLeagueNameFor('solo'));
-  const [draftTeamCount, setDraftTeamCount] = useState<2 | 4 | 6 | 8>(4);
-  const [draftMatchesPerTeam, setDraftMatchesPerTeam] = useState<number>(6);
-  const [draftPlayoffTeams, setDraftPlayoffTeams] = useState<2 | 4>(4);
-  const [draftPlayoffBestOf, setDraftPlayoffBestOf] = useState<CupPlayoffSeriesBestOf>(3);
+  const [draftTeamCount, setDraftTeamCount] = useState<2 | 4 | 6 | 8>(QUICK_LEAGUE_DEFAULTS.teamCount);
+  const [draftMatchesPerTeam, setDraftMatchesPerTeam] = useState<number>(
+    QUICK_LEAGUE_DEFAULTS.matchesPerTeam
+  );
+  const [draftPlayoffTeams, setDraftPlayoffTeams] = useState<2 | 4>(
+    QUICK_LEAGUE_DEFAULTS.playoffTeamCount
+  );
+  const [draftPlayoffBestOf, setDraftPlayoffBestOf] = useState<CupPlayoffSeriesBestOf>(
+    QUICK_LEAGUE_DEFAULTS.playoffBestOf
+  );
   const [draftTeams, setDraftTeams] = useState<CupLeagueTeam[]>(() =>
-    buildDefaultCupTeams(4, savedTeamNames, availableRoster, currentHumanName, 'solo')
+    buildDefaultCupTeams(
+      QUICK_LEAGUE_DEFAULTS.teamCount,
+      savedTeamNames,
+      availableRoster,
+      currentHumanName,
+      'solo'
+    )
   );
   const [draftError, setDraftError] = useState<string | null>(null);
 
@@ -172,15 +188,37 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     onSelectLeagueId(list[0]?.id ?? null);
   };
 
+  const handleCreateQuickGameSeason = () => {
+    const existingQuickCount = leagues.filter((l) => isQuickGameLeague(l)).length;
+    const created = createDefaultQuickGameLeague({
+      lang,
+      savedTeams: savedTeamNames,
+      availableRoster,
+      currentHumanName,
+      seasonNumber: existingQuickCount + 1,
+    });
+    onSaveLeague(created);
+    setActiveDivision('solo');
+    onSelectLeagueId(created.id);
+    setCreating(false);
+    setSubView('standings');
+    onNotify?.(
+      fr
+        ? `Nouvelle ${created.name} créée (8 équipes · 12 matchs · Top 4, 3 de 5) !`
+        : `${created.name} created (8 teams · 12 games · Top 4 Best of 5)!`
+    );
+  };
+
   const openCreator = (targetDivision?: CupLeagueDivision) => {
     const div = targetDivision ?? activeDivision;
-    const count: 2 | 4 | 6 | 8 = 4;
+    const isSolo = div === 'solo';
+    const count: 2 | 4 | 6 | 8 = isSolo ? QUICK_LEAGUE_DEFAULTS.teamCount : 4;
     setDraftDivision(div);
     setDraftName(defaultLeagueNameFor(div));
     setDraftTeamCount(count);
-    setDraftMatchesPerTeam(6);
+    setDraftMatchesPerTeam(isSolo ? QUICK_LEAGUE_DEFAULTS.matchesPerTeam : 6);
     setDraftPlayoffTeams(4);
-    setDraftPlayoffBestOf(3);
+    setDraftPlayoffBestOf(isSolo ? QUICK_LEAGUE_DEFAULTS.playoffBestOf : 3);
     setDraftTeams(
       buildDefaultCupTeams(count, savedTeamNames, availableRoster, currentHumanName, div)
     );
@@ -1001,7 +1039,22 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                 ? 'Créez une Ligue Solo contre les bots pour perfectionner votre jeu avant vos vraies parties entre amis. Les matchs Bot vs Bot avancent en séquence après votre partie.'
                 : 'Create a Solo Practice League against AI bots to sharpen your skills for real games with friends. Bot vs Bot games play in sequence after each Matchday.'}
           </p>
-          <div className="pt-1">
+          <div className="pt-1 flex items-center justify-center gap-2 flex-wrap">
+            {!isFriendsTab && (
+              <button
+                type="button"
+                data-testid="create-quick-league-btn"
+                onClick={handleCreateQuickGameSeason}
+                className="min-h-[44px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Trophy className="w-4 h-4" />
+                <span>
+                  {fr
+                    ? 'Ligue Partie Rapide (8 éq. · 12 matchs)'
+                    : 'Quick Game League (8 Teams · 12 Games)'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => openCreator(activeDivision)}
@@ -1018,8 +1071,8 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                     ? 'Créer un Championnat Amis'
                     : 'Create Friends Championship'
                   : fr
-                    ? 'Créer une Ligue Solo vs Bots'
-                    : 'Create Solo Practice League'}
+                    ? 'Personnaliser une Ligue Solo'
+                    : 'Customize Solo League'}
               </span>
             </button>
           </div>
@@ -1031,6 +1084,10 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
   // Active League Dashboard
   const activeLeagueDivision = getCupLeagueDivision(activeLeague);
   const isFriendsLeague = activeLeagueDivision === 'friends';
+  const isActiveQuickLeague = isQuickGameLeague(activeLeague);
+  const nextHumanSoloMatch = !isFriendsLeague
+    ? getNextHumanCupMatchContext(activeLeague, lang)
+    : null;
   const completedRegularCount = activeLeague.regularFixtures.filter(
     (f) => f.status === 'COMPLETED'
   ).length;
@@ -1384,6 +1441,72 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
         </div>
       </div>
 
+      {/* Quick Game League / Next Solo Match Quick-Launch Strip */}
+      {!isFriendsLeague && (nextHumanSoloMatch || (isActiveQuickLeague && activeLeague.status === 'COMPLETED')) && (
+        <div
+          data-testid="cup-next-match-banner"
+          className="rounded-xl border border-emerald-400/35 bg-emerald-950/30 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
+        >
+          {nextHumanSoloMatch ? (
+            <>
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap text-xs font-extrabold text-emerald-200">
+                  <span>
+                    {isActiveQuickLeague
+                      ? fr
+                        ? 'Suivi automatique · Partie Rapide'
+                        : 'Auto-Tracked · Quick Game'
+                      : fr
+                        ? 'Prochain match'
+                        : 'Next Match'}
+                  </span>
+                  <span aria-hidden="true" className="text-emerald-500/60">
+                    ·
+                  </span>
+                  <span className="text-white">{nextHumanSoloMatch.label}</span>
+                </div>
+                <div className="text-xs text-slate-200 truncate">
+                  <span className="font-bold text-white">{nextHumanSoloMatch.homeTeamName}</span>
+                  <span className="text-slate-400 mx-1.5">vs</span>
+                  <span className="font-bold text-white">{nextHumanSoloMatch.awayTeamName}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="cup-play-next-match-btn"
+                onClick={() => onPlaySoloCupMatch(nextHumanSoloMatch)}
+                className="min-h-[38px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Play className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true" />
+                <span>{fr ? 'Jouer ce match' : 'Play Next Match'}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="min-w-0 text-xs text-emerald-100">
+                <span className="font-extrabold">
+                  {fr ? 'Saison Partie Rapide terminée !' : 'Quick Game League Season Complete!'}
+                </span>{' '}
+                <span className="text-slate-300">
+                  {fr
+                    ? 'Lancez une nouvelle saison 8 équipes · 12 matchs ou créez votre ligue personnalisée.'
+                    : 'Start a fresh 8-team, 12-game season or customize your own league.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="new-quick-season-btn"
+                onClick={handleCreateQuickGameSeason}
+                className="min-h-[38px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{fr ? 'Nouvelle Saison Rapide' : 'New Quick Season'}</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Season Summary Strip (unboxed clean metadata) */}
       <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-slate-300 border-b border-white/10 pb-3">
         <div className="flex items-center gap-2 flex-wrap">
@@ -1392,9 +1515,13 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
               ? fr
                 ? 'Championnat Amis'
                 : 'Friends Championship'
-              : fr
-                ? 'Pratique Solo'
-                : 'Solo Practice'}
+              : isActiveQuickLeague
+                ? fr
+                  ? 'Ligue Partie Rapide'
+                  : 'Quick Game League'
+                : fr
+                  ? 'Pratique Solo'
+                  : 'Solo Practice'}
           </span>
           <span aria-hidden="true" className="text-slate-600">
             ·
@@ -1422,7 +1549,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
             ·
           </span>
           <span className="font-mono-num">
-            {completedRegularCount}/{totalRegularCount} {fr ? 'matchs joués' : 'games played'}
+            {activeLeague.matchesPerTeam} {fr ? 'matchs/éq.' : 'games/team'} ({completedRegularCount}/{totalRegularCount})
           </span>
           <span aria-hidden="true" className="text-slate-600">
             ·
@@ -1430,7 +1557,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
           <span>
             {fr
               ? `Top ${activeLeague.playoffTeamCount} en séries (${activeLeague.playoffBestOf === 1 ? '1 match' : `3 de ${activeLeague.playoffBestOf}`})`
-              : `Top ${activeLeague.playoffTeamCount} make Playoffs (${activeLeague.playoffBestOf === 1 ? '1-game' : `Best of ${activeLeague.playoffBestOf}`})`}
+              : `Top ${activeLeague.playoffTeamCount} Semis (${activeLeague.playoffBestOf === 1 ? '1-game' : `Best of ${activeLeague.playoffBestOf}`})`}
           </span>
         </div>
 

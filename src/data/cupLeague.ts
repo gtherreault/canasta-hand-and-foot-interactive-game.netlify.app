@@ -118,9 +118,43 @@ export interface ActiveCupMatchContext {
 }
 
 export const STORAGE_CUP_LEAGUES_KEY = 'canasta_cup_leagues_v1';
+export const STORAGE_QUICK_LEAGUE_OPT_OUT_KEY = 'canasta_quick_league_opt_out_v1';
+export const DEFAULT_QUICK_LEAGUE_ID_PREFIX = 'cup_quick_game_league';
+export const QUICK_LEAGUE_DEFAULTS = {
+  teamCount: 8 as const,
+  matchesPerTeam: 12,
+  playoffTeamCount: 4 as const,
+  playoffBestOf: 5 as const,
+};
 export const MAX_CUP_LEAGUE_TEAMS = 8;
 export const MAX_CUP_MATCHES_PER_TEAM = 20;
 export const MAX_CUP_LEAGUES_STORED = 24;
+
+export function isQuickGameLeague(league: Pick<CupLeagueSeason, 'id'>): boolean {
+  return league.id.startsWith(DEFAULT_QUICK_LEAGUE_ID_PREFIX);
+}
+
+export function readQuickLeagueOptOut(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(STORAGE_QUICK_LEAGUE_OPT_OUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setQuickLeagueOptOut(optedOut: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (optedOut) {
+      localStorage.setItem(STORAGE_QUICK_LEAGUE_OPT_OUT_KEY, '1');
+    } else {
+      localStorage.removeItem(STORAGE_QUICK_LEAGUE_OPT_OUT_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export interface CupLeagueValidationResult {
   ok: boolean;
@@ -467,6 +501,7 @@ export function createCupLeagueSeason(params: {
   playoffTeamCount: 2 | 4;
   playoffBestOf: CupPlayoffSeriesBestOf;
   nowMs?: number;
+  idOverride?: string;
 }): CupLeagueSeason {
   const now = params.nowMs ?? Date.now();
   const cleanName = params.name.trim().slice(0, 36) || 'Canasta Cup Season';
@@ -488,7 +523,7 @@ export function createCupLeagueSeason(params: {
       .slice(0, 28) || 'cup';
 
   return {
-    id: sanitizeFirestoreSafeId(`cup_${slug}_${now}`, 'cup'),
+    id: sanitizeFirestoreSafeId(params.idOverride ?? `cup_${slug}_${now}`, 'cup'),
     name: cleanName,
     status: 'REGULAR_SEASON',
     createdAtMs: now,
@@ -500,6 +535,256 @@ export function createCupLeagueSeason(params: {
     regularFixtures: generateBalancedSchedule(safeTeams, params.matchesPerTeam),
     playoffSeries: [],
     championTeamId: null,
+  };
+}
+
+/**
+ * Creates the default Quick Game League for solo players so stats accumulate automatically:
+ * 8 Teams (1 Human team + 7 AI Bot teams), 12 Regular Season Games per team,
+ * Top 4 Semifinals, Best of 5 Playoff Series.
+ */
+export function createDefaultQuickGameLeague(params: {
+  lang: Language;
+  savedTeams: readonly SavedTeamName[];
+  availableRoster: readonly PlayerRosterEntry[];
+  currentHumanName?: string;
+  nowMs?: number;
+  seasonNumber?: number;
+}): CupLeagueSeason {
+  const now = params.nowMs ?? Date.now();
+  const fr = params.lang === 'fr';
+  const season = params.seasonNumber && params.seasonNumber > 1 ? Math.floor(params.seasonNumber) : 1;
+  const baseName = fr ? 'Ligue Partie Rapide' : 'Quick Game League';
+  const name = season > 1 ? `${baseName} · S${season}` : baseName;
+  const teams = buildDefaultCupTeams(
+    QUICK_LEAGUE_DEFAULTS.teamCount,
+    params.savedTeams,
+    params.availableRoster,
+    params.currentHumanName,
+    'solo'
+  );
+
+  return createCupLeagueSeason({
+    name,
+    teams,
+    matchesPerTeam: QUICK_LEAGUE_DEFAULTS.matchesPerTeam,
+    playoffTeamCount: QUICK_LEAGUE_DEFAULTS.playoffTeamCount,
+    playoffBestOf: QUICK_LEAGUE_DEFAULTS.playoffBestOf,
+    nowMs: now,
+    idOverride: `${DEFAULT_QUICK_LEAGUE_ID_PREFIX}_${now}`,
+  });
+}
+
+/**
+ * Ensures a default Quick Game League exists in Standings when no Solo Practice league
+ * exists yet and the player has not explicitly deleted it.
+ */
+export function ensureDefaultQuickGameLeague(
+  leagues: readonly CupLeagueSeason[],
+  params: {
+    lang: Language;
+    savedTeams: readonly SavedTeamName[];
+    availableRoster: readonly PlayerRosterEntry[];
+    currentHumanName?: string;
+    optedOut?: boolean;
+    nowMs?: number;
+  }
+): { leagues: CupLeagueSeason[]; created: CupLeagueSeason | null } {
+  if (params.optedOut || leagues.some((l) => getCupLeagueDivision(l) === 'solo')) {
+    return { leagues: [...leagues], created: null };
+  }
+  const created = createDefaultQuickGameLeague({
+    lang: params.lang,
+    savedTeams: params.savedTeams,
+    availableRoster: params.availableRoster,
+    currentHumanName: params.currentHumanName,
+    nowMs: params.nowMs,
+  });
+  return {
+    leagues: [created, ...leagues],
+    created,
+  };
+}
+
+/**
+ * Keeps Team #1's human player name in sync with Game Setup if zero games have been
+ * played yet in the default Quick Game League (never alters a season already in progress).
+ */
+export function syncUnplayedQuickLeagueHumanName(
+  league: CupLeagueSeason,
+  nextHumanName: string
+): CupLeagueSeason {
+  const clean = nextHumanName.trim().slice(0, 18);
+  if (!clean || !isQuickGameLeague(league)) return league;
+  if (league.status !== 'REGULAR_SEASON') return league;
+  if (league.regularFixtures.some((f) => f.status === 'COMPLETED')) return league;
+
+  const humanIdx = league.teams.findIndex((t) => t.type === 'human');
+  if (humanIdx === -1) return league;
+  const humanTeam = league.teams[humanIdx];
+  if (humanTeam.players[0].trim().toLowerCase() === clean.toLowerCase()) return league;
+
+  // Avoid creating a duplicate player name if the chosen name is already on another team
+  const otherPlayerNorms = new Set<string>();
+  league.teams.forEach((team, idx) => {
+    team.players.forEach((p, pi) => {
+      if (idx === humanIdx && pi === 0) return;
+      otherPlayerNorms.add(p.trim().toLowerCase());
+    });
+  });
+  if (otherPlayerNorms.has(clean.toLowerCase())) return league;
+
+  const partner = humanTeam.players[1];
+  const prevDefaultTeamName = buildCombinedPairTeamName(humanTeam.players[0], partner);
+  const shouldRenameTeam =
+    humanTeam.name.trim().toLowerCase() === prevDefaultTeamName.trim().toLowerCase();
+  const nextTeamName = shouldRenameTeam
+    ? buildCombinedPairTeamName(clean, partner) || humanTeam.name
+    : humanTeam.name;
+
+  const nextTeams = league.teams.map((t, idx) =>
+    idx === humanIdx
+      ? { ...t, name: nextTeamName, players: [clean, partner] as [string, string] }
+      : t
+  );
+  return {
+    ...league,
+    teams: nextTeams,
+  };
+}
+
+/**
+ * Resolves the next playable match for the solo human team in a Cup League
+ * (earliest scheduled Regular Season matchday, or active Best-of-5 Playoff game).
+ */
+export function getNextHumanCupMatchContext(
+  league: CupLeagueSeason,
+  lang: Language
+): ActiveCupMatchContext | null {
+  const fr = lang === 'fr';
+  const teamById = new Map(league.teams.map((t) => [t.id, t]));
+
+  if (league.status === 'REGULAR_SEASON') {
+    const nextFixture = league.regularFixtures
+      .filter((f) => f.status === 'SCHEDULED' && isHumanInvolvedFixture(league, f))
+      .slice()
+      .sort((a, b) => a.matchday - b.matchday)[0];
+    if (!nextFixture) return null;
+    const home = teamById.get(nextFixture.homeTeamId);
+    const away = teamById.get(nextFixture.awayTeamId);
+    if (!home || !away) return null;
+    return {
+      leagueId: league.id,
+      leagueName: league.name,
+      stage: 'REGULAR',
+      fixtureOrSeriesId: nextFixture.id,
+      homeTeamId: home.id,
+      awayTeamId: away.id,
+      homeTeamName: home.name,
+      awayTeamName: away.name,
+      homeTeamType: home.type,
+      awayTeamType: away.type,
+      homePlayers: home.players,
+      awayPlayers: away.players,
+      label: fr ? `Journée ${nextFixture.matchday}` : `Matchday ${nextFixture.matchday}`,
+      localUserOnHome: home.type === 'human',
+    };
+  }
+
+  if (league.status === 'PLAYOFFS') {
+    const nextSeries = league.playoffSeries.find((s) => {
+      if (s.winnerTeamId || !s.highSeedTeamId || !s.lowSeedTeamId) return false;
+      const high = teamById.get(s.highSeedTeamId);
+      const low = teamById.get(s.lowSeedTeamId);
+      return Boolean(high && low && (high.type === 'human' || low.type === 'human'));
+    });
+    if (!nextSeries || !nextSeries.highSeedTeamId || !nextSeries.lowSeedTeamId) return null;
+    const high = teamById.get(nextSeries.highSeedTeamId);
+    const low = teamById.get(nextSeries.lowSeedTeamId);
+    if (!high || !low) return null;
+    const gameNum = nextSeries.games.length + 1;
+    return {
+      leagueId: league.id,
+      leagueName: league.name,
+      stage: 'PLAYOFF',
+      fixtureOrSeriesId: nextSeries.id,
+      homeTeamId: high.id,
+      awayTeamId: low.id,
+      homeTeamName: high.name,
+      awayTeamName: low.name,
+      homeTeamType: high.type,
+      awayTeamType: low.type,
+      homePlayers: high.players,
+      awayPlayers: low.players,
+      label: `${nextSeries.label} · ${fr ? 'Match' : 'Game'} ${gameNum}`,
+      localUserOnHome: high.type === 'human',
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Records a completed human league/playoff match, automatically simulates all unlocked
+ * Bot-vs-Bot matches for that matchday/playoff step, and optionally starts Playoffs
+ * automatically as soon as the final regular-season matchday finishes.
+ */
+export function completeCupLeagueMatchAndAdvance(params: {
+  league: CupLeagueSeason;
+  stage: 'REGULAR' | 'PLAYOFF';
+  fixtureOrSeriesId: string;
+  homeScore: number;
+  awayScore: number;
+  roster: readonly PlayerRosterEntry[];
+  autoStartPlayoffs?: boolean;
+  rng?: () => number;
+  playedAtMs?: number;
+}): { league: CupLeagueSeason; simulatedCount: number; playoffsStarted: boolean } {
+  const {
+    league,
+    stage,
+    fixtureOrSeriesId,
+    homeScore,
+    awayScore,
+    roster,
+    autoStartPlayoffs = false,
+    rng,
+    playedAtMs,
+  } = params;
+
+  const recorded =
+    stage === 'REGULAR'
+      ? recordRegularFixtureResult(league, fixtureOrSeriesId, homeScore, awayScore, {
+          simulated: false,
+          playedAtMs,
+        })
+      : recordPlayoffGameResult(league, fixtureOrSeriesId, homeScore, awayScore, {
+          simulated: false,
+          playedAtMs,
+        });
+
+  const botAdvance =
+    stage === 'REGULAR'
+      ? advanceSequentialBotFixtures(recorded, roster, rng)
+      : advanceSequentialBotPlayoffGames(recorded, roster, rng);
+
+  let updatedLeague = botAdvance.league;
+  let playoffsStarted = false;
+
+  if (
+    autoStartPlayoffs &&
+    stage === 'REGULAR' &&
+    updatedLeague.status === 'REGULAR_SEASON' &&
+    isRegularSeasonComplete(updatedLeague)
+  ) {
+    updatedLeague = startPlayoffsForLeague(updatedLeague, playedAtMs);
+    playoffsStarted = updatedLeague.status === 'PLAYOFFS';
+  }
+
+  return {
+    league: updatedLeague,
+    simulatedCount: botAdvance.simulatedCount,
+    playoffsStarted,
   };
 }
 

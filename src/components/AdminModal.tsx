@@ -983,8 +983,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <p className="text-[11px] text-slate-400">
                     {fr
-                      ? 'Le numéro de Build augmente automatiquement de +1 à chaque nouvelle compilation (dès 001).'
-                      : 'Build number automatically increments by +1 on every new build starting at 001.'}
+                      ? 'Le numéro de Build est suivi de façon continue pour ne jamais reculer entre les mises à jour.'
+                      : 'Build number is tracked continuously so it never resets backwards between updates.'}
                   </p>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {releaseSavedNotice && (

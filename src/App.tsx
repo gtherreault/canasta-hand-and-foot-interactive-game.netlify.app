@@ -26,6 +26,7 @@ import {
   Lock,
   ArrowUp,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Trophy,
   BarChart3,
@@ -45,7 +46,16 @@ import {
   Compass,
   Share,
   PlusSquare,
+  Zap,
 } from 'lucide-react';
+import { buildQuickGameSetup } from './utils/quickGame';
+import {
+  getDefaultFallbackHumanName,
+  getDefaultFallbackHumanProfile,
+  isPlaceholderHumanName,
+  resolveEffectiveHumanName,
+  restoreInitialHumanSetup,
+} from './utils/humanSetup';
 import {
   User as FirebaseUser,
   getRedirectResult,
@@ -104,12 +114,16 @@ import {
 import {
   ActiveCupMatchContext,
   CupLeagueSeason,
-  advanceSequentialBotFixtures,
-  advanceSequentialBotPlayoffGames,
+  completeCupLeagueMatchAndAdvance,
+  createDefaultQuickGameLeague,
+  ensureDefaultQuickGameLeague,
+  getNextHumanCupMatchContext,
+  isQuickGameLeague,
   loadCupLeagues,
-  recordPlayoffGameResult,
-  recordRegularFixtureResult,
+  readQuickLeagueOptOut,
   saveCupLeagues,
+  setQuickLeagueOptOut,
+  syncUnplayedQuickLeagueHumanName,
 } from './data/cupLeague';
 import {
   buildMatchLogEntryFromGame,
@@ -201,7 +215,6 @@ import {
 import { TeamsManagerModal } from './components/TeamsManagerModal';
 import { FeedbackModal } from './components/FeedbackModal';
 import { ThemePickerModal } from './components/ThemePickerModal';
-import { CommunityModal } from './components/CommunityModal';
 import { SupportDevelopmentModal } from './components/SupportDevelopmentModal';
 import { AppRatingBar } from './components/AppRatingBar';
 import {
@@ -432,50 +445,23 @@ export default function App() {
   botOverridesRef.current = botNameOverrides;
   const lastSyncedUidRef = useRef<string | null>(null);
 
-  const [humanSetup, setHumanSetup] = useState<HumanPlayerSetup>(() => {
+  const initialHumanRestore = useMemo(() => {
     const photos = loadSavedPlayerPhotos();
     const savedCustom = loadSavedCustomPlayers();
+    let rawStoredPlayer: string | null = null;
     try {
-      const raw = localStorage.getItem(STORAGE_PLAYER_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as HumanPlayerSetup;
-        if (parsed && typeof parsed.name === 'string' && parsed.name.trim()) {
-          const name = parsed.name.trim();
-          const prof = getDefaultProfileByName(name, savedCustom);
-          // Only restore custom human profiles so a legacy saved bot name (e.g. Freddie) never hijacks a bot slot
-          if (prof && prof.isCustom) {
-            const storedPhoto =
-              getSavedPhotoForName(photos, name) ??
-              (parsed.avatarId === 'custom' ? parsed.customAvatarDataUrl : undefined);
-            return {
-              name: prof.name,
-              gender: prof.gender,
-              avatarId: storedPhoto ? 'custom' : prof.defaultAvatarId,
-              customAvatarDataUrl: storedPhoto,
-            };
-          }
-        }
-      }
+      rawStoredPlayer = localStorage.getItem(STORAGE_PLAYER_KEY);
     } catch {
-      // ignore
+      rawStoredPlayer = null;
     }
-    const customHuman = savedCustom.find((cp) => cp.isHumanProfile);
-    if (customHuman) {
-      const photo = getSavedPhotoForName(photos, customHuman.name);
-      return {
-        name: customHuman.name,
-        gender: customHuman.gender,
-        avatarId: photo ? 'custom' : customHuman.defaultAvatarId,
-        customAvatarDataUrl: photo,
-      };
-    }
-    return {
-      name: '',
-      gender: 'male',
-      avatarId: normalizeSkillAvatarId(undefined, 'male', 'guru'),
-      customAvatarDataUrl: undefined,
-    };
-  });
+    return restoreInitialHumanSetup({
+      rawStoredPlayer,
+      savedCustomPlayers: savedCustom,
+      savedPhotos: photos,
+    });
+  }, []);
+  const userExplicitlyPickedPlayerRef = useRef<boolean>(initialHumanRestore.explicitlySaved);
+  const [humanSetup, setHumanSetup] = useState<HumanPlayerSetup>(() => initialHumanRestore.setup);
 
   // [West Opponent (Left), Partner (Your Team), East Opponent (Right)]
   const [selectedBots, setSelectedBots] = useState<[string, string, string]>(() => {
@@ -639,7 +625,21 @@ export default function App() {
   const [standingsInitialTab, setStandingsInitialTab] = useState<
     'standings' | 'cupLeague' | 'log'
   >('cupLeague');
-  const [cupLeagues, setCupLeagues] = useState<CupLeagueSeason[]>(() => loadCupLeagues());
+  const [cupLeagues, setCupLeagues] = useState<CupLeagueSeason[]>(() => {
+    const loaded = loadCupLeagues();
+    const initialRoster = getCombinedPlayerRoster(lang, customPlayers);
+    const ensured = ensureDefaultQuickGameLeague(loaded, {
+      lang,
+      savedTeams: savedTeamNames,
+      availableRoster: initialRoster,
+      currentHumanName: humanSetup.name,
+      optedOut: readQuickLeagueOptOut(),
+    });
+    if (ensured.created) {
+      saveCupLeagues(ensured.leagues);
+    }
+    return ensured.leagues;
+  });
   const [activeCupMatch, setActiveCupMatch] = useState<ActiveCupMatchContext | null>(null);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [localAdminUnlocked, setLocalAdminUnlocked] = useState<boolean>(() => {
@@ -749,7 +749,6 @@ export default function App() {
   const [cardBackTheme, setCardBackTheme] = useState<CardBackThemeId>(() => loadSavedCardBackTheme());
   const [coachMode, setCoachMode] = useState<boolean>(() => loadSavedCoachMode());
   const [themeModalOpen, setThemeModalOpen] = useState(false);
-  const [communityModalOpen, setCommunityModalOpen] = useState(false);
   const [supportModalOpen, setSupportModalOpen] = useState(false);
   const [iphoneTipModalOpen, setIphoneTipModalOpen] = useState(false);
   const [iosShortcutMode, setIosShortcutMode] = useState<IosShortcutMode>(() =>
@@ -834,8 +833,8 @@ export default function App() {
     []
   );
 
-  const handleSendTableReaction = (reactionKey: TableReactionKey) => {
-    if (reactionCooldown) return;
+  const handleSendTableReaction = (reactionKey: TableReactionKey, bypassCooldown = false) => {
+    if (reactionCooldown && !bypassCooldown) return;
     setReactionsPickerOpen(false);
     setReactionCooldown(true);
     if (reactionCooldownTimerRef.current) {
@@ -932,6 +931,7 @@ export default function App() {
   }, [lang]);
 
   useEffect(() => {
+    if (!userExplicitlyPickedPlayerRef.current) return;
     try {
       localStorage.setItem(STORAGE_PLAYER_KEY, JSON.stringify(humanSetup));
     } catch {
@@ -1026,7 +1026,10 @@ export default function App() {
           const firstHuman = merged.humanPlayers.find((cp) => cp.isHumanProfile);
           if (firstHuman) {
             setHumanSetup((prev) => {
-              if (prev.name.trim()) return prev;
+              if (userExplicitlyPickedPlayerRef.current && !isPlaceholderHumanName(prev.name)) {
+                return prev;
+              }
+              userExplicitlyPickedPlayerRef.current = true;
               return {
                 name: firstHuman.name,
                 gender: firstHuman.gender,
@@ -1079,8 +1082,15 @@ export default function App() {
               }
               return loadAndMergeCloudCupLeagues(googleUser.uid, loadCupLeagues()).then(
                 (mergedCupLeagues) => {
-                  setCupLeagues(mergedCupLeagues);
-                  saveCupLeagues(mergedCupLeagues);
+                  const ensured = ensureDefaultQuickGameLeague(mergedCupLeagues, {
+                    lang,
+                    savedTeams: savedTeamNamesRef.current,
+                    availableRoster: getCombinedPlayerRoster(lang, customPlayersRef.current),
+                    currentHumanName: humanSetup.name,
+                    optedOut: readQuickLeagueOptOut(),
+                  });
+                  setCupLeagues(ensured.leagues);
+                  saveCupLeagues(ensured.leagues);
                 }
               );
             }
@@ -1301,28 +1311,17 @@ export default function App() {
           : activeCupMatch.localUserOnHome
             ? game.teamScores.team2
             : game.teamScores.team1;
-        const recordedLeague =
-          activeCupMatch.stage === 'REGULAR'
-            ? recordRegularFixtureResult(
-                targetLeague,
-                activeCupMatch.fixtureOrSeriesId,
-                homeScore,
-                awayScore,
-                { simulated: false }
-              )
-            : recordPlayoffGameResult(
-                targetLeague,
-                activeCupMatch.fixtureOrSeriesId,
-                homeScore,
-                awayScore,
-                { simulated: false }
-              );
         const rosterForBotSim = getCombinedPlayerRoster(lang, customPlayers);
-        const botAdvance =
-          activeCupMatch.stage === 'REGULAR'
-            ? advanceSequentialBotFixtures(recordedLeague, rosterForBotSim)
-            : advanceSequentialBotPlayoffGames(recordedLeague, rosterForBotSim);
-        const updatedLeague = botAdvance.league;
+        const completion = completeCupLeagueMatchAndAdvance({
+          league: targetLeague,
+          stage: activeCupMatch.stage,
+          fixtureOrSeriesId: activeCupMatch.fixtureOrSeriesId,
+          homeScore,
+          awayScore,
+          roster: rosterForBotSim,
+          autoStartPlayoffs: isQuickGameLeague(targetLeague),
+        });
+        const updatedLeague = completion.league;
         const nextLeagues = [
           updatedLeague,
           ...currentLeagues.filter((l) => l.id !== updatedLeague.id),
@@ -1336,13 +1335,17 @@ export default function App() {
         }
         setStandingsInitialTab('cupLeague');
         showFeedback(
-          botAdvance.simulatedCount > 0
+          completion.playoffsStarted
             ? fr
-              ? `Résultat Coupe Canasta enregistré ! ${botAdvance.simulatedCount} ${botAdvance.simulatedCount === 1 ? 'match Bot vs Bot de la journée joué' : 'matchs Bot vs Bot de la journée joués'} en séquence.`
-              : `Canasta Cup result saved! ${botAdvance.simulatedCount} Matchday Bot vs Bot ${botAdvance.simulatedCount === 1 ? 'game' : 'games'} played automatically.`
-            : fr
-              ? 'Résultat enregistré dans le classement Coupe Canasta !'
-              : 'Canasta Cup League result saved to standings!'
+              ? 'Saison régulière terminée ! Les Séries 3 de 5 (Top 4) commencent dans le Classement !'
+              : 'Regular season complete! Top 4 Best-of-5 Playoffs have started in Standings!'
+            : completion.simulatedCount > 0
+              ? fr
+                ? `Résultat enregistré ! ${completion.simulatedCount} ${completion.simulatedCount === 1 ? 'match Bot vs Bot de la journée joué' : 'matchs Bot vs Bot de la journée joués'} en séquence.`
+                : `League result saved! ${completion.simulatedCount} Matchday Bot vs Bot ${completion.simulatedCount === 1 ? 'game' : 'games'} played automatically.`
+              : fr
+                ? 'Résultat enregistré dans le classement de la ligue !'
+                : 'League result saved to standings!'
         );
       }
       setActiveCupMatch(null);
@@ -1365,6 +1368,9 @@ export default function App() {
 
   const handleSaveCupLeague = useCallback(
     (league: CupLeagueSeason) => {
+      if (isQuickGameLeague(league)) {
+        setQuickLeagueOptOut(false);
+      }
       setCupLeagues((prev) => {
         const next = [league, ...prev.filter((item) => item.id !== league.id)].sort(
           (a, b) => b.updatedAtMs - a.updatedAtMs
@@ -1384,6 +1390,10 @@ export default function App() {
   const handleDeleteCupLeague = useCallback(
     (leagueId: string) => {
       setCupLeagues((prev) => {
+        const target = prev.find((item) => item.id === leagueId);
+        if (target && isQuickGameLeague(target)) {
+          setQuickLeagueOptOut(true);
+        }
         const next = prev.filter((item) => item.id !== leagueId);
         saveCupLeagues(next);
         return next;
@@ -1426,7 +1436,6 @@ export default function App() {
       setBotNameOverrides({});
       setGame(null);
       setStats({ gamesPlayed: 0, gamesWon: 0, bestScore: 0 });
-      setCupLeagues([]);
       setActiveCupMatch(null);
       setMpSession(null);
       setMpRoom(null);
@@ -1445,19 +1454,33 @@ export default function App() {
         team2: resolveDefaultBotTeamName(freshBots[0], freshBots[2]),
       });
 
+      const nextCustomPlayers = includeHumanProfiles ? [] : customPlayersRef.current;
+      const nextSavedTeams = includeHumanProfiles
+        ? []
+        : savedTeamNamesRef.current.filter((item) => item.category === 'human');
+      const nextHumanName = includeHumanProfiles
+        ? getDefaultFallbackHumanProfile().name
+        : humanSetup.name;
+
       if (includeHumanProfiles) {
         setCustomPlayers([]);
         setSavedTeamNames([]);
         setSavedPlayerPhotos({});
-        setHumanSetup({
-          name: '',
-          gender: 'male',
-          avatarId: normalizeSkillAvatarId(undefined, 'male', 'guru'),
-          customAvatarDataUrl: undefined,
-        });
+        userExplicitlyPickedPlayerRef.current = false;
+        setHumanSetup(getDefaultFallbackHumanProfile());
       } else {
-        setSavedTeamNames((prev) => prev.filter((item) => item.category === 'human'));
+        setSavedTeamNames(nextSavedTeams);
       }
+
+      setQuickLeagueOptOut(false);
+      const freshQuickLeague = createDefaultQuickGameLeague({
+        lang,
+        savedTeams: nextSavedTeams,
+        availableRoster: getCombinedPlayerRoster(lang, nextCustomPlayers),
+        currentHumanName: nextHumanName,
+      });
+      setCupLeagues([freshQuickLeague]);
+      saveCupLeagues([freshQuickLeague]);
 
       setStandingsRevision((v) => v + 1);
 
@@ -1470,7 +1493,7 @@ export default function App() {
         }
       }
     },
-    [cloudUser, lang]
+    [cloudUser, lang, humanSetup.name]
   );
 
   const handleDeleteCloudMatchLog = useCallback(
@@ -1549,9 +1572,16 @@ export default function App() {
     for (let i = 0; i < game.players.length; i += 1) {
       const pl = game.players[i];
       if (!prevFlags[i] && pl.inFoot && game.status === 'PLAYING') {
-        const canContinue = pl.isHuman
-          ? game.currentPlayerIndex === i
-          : game.lastActionText.includes('kept playing');
+        const recentFootAction = [...(game.actionLog ?? [])]
+          .reverse()
+          .find((ev) => ev.type === 'foot' && ev.teamId === pl.teamId);
+        const canContinue =
+          recentFootAction?.directContinuation === true
+            ? true
+            : pl.isHuman
+              ? game.currentPlayerIndex === i
+              : game.lastActionText.includes('kept playing');
+        const isOpponentDirectPlay = canContinue && pl.teamId !== myTeamId;
         setFootPopup({
           player: pl,
           playerName: pl.name,
@@ -1560,12 +1590,15 @@ export default function App() {
         });
         soundFx.playCanasta();
         if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
-        footPopupTimerRef.current = window.setTimeout(() => setFootPopup(null), 4500);
+        footPopupTimerRef.current = window.setTimeout(
+          () => setFootPopup(null),
+          isOpponentDirectPlay ? 8500 : 4500
+        );
         break;
       }
     }
     prevInFootRef.current = game.players.map((p) => p.inFoot);
-  }, [game, fr]);
+  }, [game, fr, myTeamId]);
 
   const availableRoster = useMemo(
     () => getCombinedPlayerRoster(lang, customPlayers),
@@ -1647,6 +1680,7 @@ export default function App() {
     setTeamNameFeedback(null);
     const prevHumanName = humanSetup.name.trim();
     const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, prof.name);
+    userExplicitlyPickedPlayerRef.current = true;
     setHumanSetup({
       name: prof.name,
       gender: prof.gender,
@@ -1723,8 +1757,9 @@ export default function App() {
     }
     const existingHumanCount = customPlayers.filter((c) => c.isHumanProfile).length;
     const isCurrentNameEmptyOrDefault =
-      !humanSetup.name.trim() || humanSetup.name.trim().toLowerCase() === 'player';
+      !userExplicitlyPickedPlayerRef.current || isPlaceholderHumanName(humanSetup.name);
     if (isHumanProfile && (isCurrentNameEmptyOrDefault || existingHumanCount === 0)) {
+      userExplicitlyPickedPlayerRef.current = true;
       setHumanSetup({
         name: entry.name,
         gender: entry.gender,
@@ -2322,12 +2357,8 @@ export default function App() {
           customAvatarDataUrl: nextPhoto,
         });
       } else {
-        setHumanSetup({
-          name: '',
-          gender: 'male',
-          avatarId: normalizeSkillAvatarId(undefined, 'male', 'guru'),
-          customAvatarDataUrl: undefined,
-        });
+        userExplicitlyPickedPlayerRef.current = false;
+        setHumanSetup(getDefaultFallbackHumanProfile());
       }
     }
 
@@ -2550,25 +2581,13 @@ export default function App() {
     }
   };
 
-  const startNewMatch = () => {
-    const fallbackName = fr ? 'Joueur 1' : 'Player 1';
-    const cleanName = humanSetup.name.trim() || fallbackName;
-    const finalBots = reconcileBotLineup(cleanName, lang, customPlayers, selectedBots);
-    const dupCheck = validateTableLineupNoDuplicates(
-      [cleanName, finalBots[1]],
-      [finalBots[0], finalBots[2]]
-    );
-    if (!dupCheck.ok) {
-      setTeamNameFeedback(
-        fr
-          ? `Conflit d’équipe : ${dupCheck.duplicateNames.join(', ')} ne peut pas jouer dans les deux équipes en même temps.`
-          : `Team conflict: ${dupCheck.duplicateNames.join(', ')} cannot play on both teams at the same time.`
-      );
-      setTeamSetupModalOpen(true);
-      return;
-    }
-
+  const launchSoloMatch = (
+    finalBots: [string, string, string],
+    cleanSetup: HumanPlayerSetup,
+    resolvedTeamNames: Record<TeamId, string>
+  ) => {
     setActiveCupMatch(null);
+    setGameSetupModalOpen(false);
     soundFx.playMeld();
     setSelectedIds([]);
     clearJustDrawn();
@@ -2589,18 +2608,6 @@ export default function App() {
     setActionLogOpen(false);
     setSeenActionIds([]);
     setPendingMeldChoiceRanks(null);
-    const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, cleanName);
-    const cleanSetup: HumanPlayerSetup = {
-      ...humanSetup,
-      name: cleanName,
-      avatarId: savedPhoto ? 'custom' : humanSetup.avatarId,
-      customAvatarDataUrl: savedPhoto,
-    };
-    const resolvedTeamNames: Record<TeamId, string> = {
-      team1: teamNamesSetup.team1.trim() || `${cleanName} & ${finalBots[1]}`,
-      team2:
-        teamNamesSetup.team2.trim() || resolveDefaultBotTeamName(finalBots[0], finalBots[2]),
-    };
     const fresh = createInitialRoundState(
       1,
       { team1: 0, team2: 0 },
@@ -2613,6 +2620,73 @@ export default function App() {
       resolvedTeamNames
     );
     setGame(fresh);
+  };
+
+  const startNewMatch = () => {
+    const cleanName = resolveEffectiveHumanName(humanSetup.name);
+    const finalBots = reconcileBotLineup(cleanName, lang, customPlayers, selectedBots);
+    const dupCheck = validateTableLineupNoDuplicates(
+      [cleanName, finalBots[1]],
+      [finalBots[0], finalBots[2]]
+    );
+    if (!dupCheck.ok) {
+      setTeamNameFeedback(
+        fr
+          ? `Conflit d’équipe : ${dupCheck.duplicateNames.join(', ')} ne peut pas jouer dans les deux équipes en même temps.`
+          : `Team conflict: ${dupCheck.duplicateNames.join(', ')} cannot play on both teams at the same time.`
+      );
+      setTeamSetupModalOpen(true);
+      return;
+    }
+
+    const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, cleanName);
+    const cleanSetup: HumanPlayerSetup = {
+      ...humanSetup,
+      name: cleanName,
+      avatarId: savedPhoto ? 'custom' : humanSetup.avatarId,
+      customAvatarDataUrl: savedPhoto,
+    };
+    const resolvedTeamNames: Record<TeamId, string> = {
+      team1: teamNamesSetup.team1.trim() || `${cleanName} & ${finalBots[1]}`,
+      team2:
+        teamNamesSetup.team2.trim() || resolveDefaultBotTeamName(finalBots[0], finalBots[2]),
+    };
+    launchSoloMatch(finalBots, cleanSetup, resolvedTeamNames);
+  };
+
+  const startQuickGame = () => {
+    const activeQuickLeague = cupLeagues.find(
+      (league) => isQuickGameLeague(league) && league.status !== 'COMPLETED'
+    );
+    if (activeQuickLeague) {
+      const syncedLeague = syncUnplayedQuickLeagueHumanName(activeQuickLeague, humanSetup.name);
+      const nextQuickMatch = getNextHumanCupMatchContext(syncedLeague, lang);
+      if (nextQuickMatch) {
+        if (syncedLeague !== activeQuickLeague) {
+          setCupLeagues((prev) => {
+            const next = prev.map((item) => (item.id === syncedLeague.id ? syncedLeague : item));
+            saveCupLeagues(next);
+            return next;
+          });
+        }
+        handlePlaySoloCupMatch(nextQuickMatch);
+        return;
+      }
+    }
+
+    const quick = buildQuickGameSetup({
+      humanName: humanSetup.name,
+      roster: availableRoster,
+      lang,
+    });
+    const savedPhoto = getSavedPhotoForName(savedPlayerPhotos, quick.humanName);
+    const cleanSetup: HumanPlayerSetup = {
+      ...humanSetup,
+      name: quick.humanName,
+      avatarId: savedPhoto ? 'custom' : humanSetup.avatarId,
+      customAvatarDataUrl: savedPhoto,
+    };
+    launchSoloMatch(quick.bots, cleanSetup, quick.teamNames);
   };
 
   const handlePlaySoloCupMatch = (ctx: ActiveCupMatchContext) => {
@@ -3501,6 +3575,7 @@ export default function App() {
         type: 'foot',
         playerName: isMultiplayer ? p.name : 'You',
         teamId: myTeamId,
+        directContinuation: true,
         textEn: isMultiplayer
           ? `${p.name} picked up their 11-card Foot and keeps playing!`
           : `You picked up your 11-card Foot and keep playing!`,
@@ -3760,6 +3835,7 @@ export default function App() {
         type: 'foot',
         playerName: isMultiplayer ? p.name : 'You',
         teamId: myTeamId,
+        directContinuation: true,
         textEn: isMultiplayer
           ? `${p.name} picked up their 11-card Foot and keeps playing!`
           : `You picked up your 11-card Foot and keep playing!`,
@@ -4058,6 +4134,7 @@ export default function App() {
         type: 'foot',
         playerName: isMultiplayer ? p.name : 'You',
         teamId: myTeamId,
+        directContinuation: true,
         textEn: isMultiplayer
           ? `${p.name} picked up their 11-card Foot and keeps playing!`
           : `You picked up your 11-card Foot and keep playing!`,
@@ -4332,6 +4409,59 @@ export default function App() {
               ? ['Inizia', 'Gioco']
               : ['Start', 'Game'];
 
+    const quickGameLines: [string, string] =
+      lang === 'fr'
+        ? ['Partie', 'Rapide']
+        : lang === 'es'
+          ? ['Partida', 'Rápida']
+          : lang === 'de'
+            ? ['Schnelles', 'Spiel']
+            : lang === 'it'
+              ? ['Partita', 'Rapida']
+              : ['Quick', 'Game'];
+    const activeQuickLeagueForTitle = cupLeagues.find(
+      (league) => isQuickGameLeague(league) && league.status !== 'COMPLETED'
+    );
+    const nextQuickMatchForTitle = activeQuickLeagueForTitle
+      ? getNextHumanCupMatchContext(activeQuickLeagueForTitle, lang)
+      : null;
+    const quickGameSub = nextQuickMatchForTitle && activeQuickLeagueForTitle
+      ? nextQuickMatchForTitle.stage === 'PLAYOFF'
+        ? fr
+          ? 'Ligue Rapide · Séries 3 de 5'
+          : 'Quick League · Playoffs'
+        : fr
+          ? `Ligue Rapide · ${nextQuickMatchForTitle.label}/${activeQuickLeagueForTitle.matchesPerTeam}`
+          : `Quick League · ${nextQuickMatchForTitle.label}/${activeQuickLeagueForTitle.matchesPerTeam}`
+      : lang === 'fr'
+        ? '3 bots au hasard'
+        : lang === 'es'
+          ? '3 bots al azar'
+          : lang === 'de'
+            ? '3 Zufalls-Bots'
+            : lang === 'it'
+              ? '3 bot casuali'
+              : '3 Random Bots';
+    const gameSetupSub =
+      lang === 'fr'
+        ? 'Joueurs & Équipes'
+        : lang === 'es'
+          ? 'Jugadores y Equipos'
+          : lang === 'de'
+            ? 'Spieler & Teams'
+            : lang === 'it'
+              ? 'Giocatori e Squadre'
+              : 'Players & Teams';
+    const startGameSub =
+      lang === 'fr'
+        ? 'Votre config'
+        : lang === 'es'
+          ? 'Tu ajuste'
+          : lang === 'de'
+            ? 'Dein Setup'
+            : lang === 'it'
+              ? 'Il tuo setup'
+              : 'Your Setup';
     const gameSetupLines: [string, string] =
       lang === 'fr'
         ? ['Options', 'Partie']
@@ -4468,110 +4598,71 @@ export default function App() {
             </div>
           </div>
 
-          {/* Utility Toolbar positioned directly above the 4x2 square action boxes */}
-          <div
-            data-testid="title-toolbar"
-            className="w-full rounded-2xl bg-slate-950/60 border border-white/12 p-1.5 sm:p-2"
-          >
+          {/* Main Page 4-Row Layout */}
+          <div className="w-full space-y-2 sm:space-y-3">
+            {/* Row 1: Rules, Table Setup, Quick Game (larger 2-col box) */}
             <div
-              className={`grid gap-1.5 sm:gap-2 ${canAccessAdmin ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}
+              data-testid="title-row-1"
+              className="w-full grid grid-cols-4 gap-2 sm:gap-3"
             >
               <button
                 type="button"
-                onClick={() => setRulesOpen(true)}
-                className="min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs sm:text-sm font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <BookOpen className="w-4 h-4 text-amber-300 shrink-0" />
-                {t.rulesBtn}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowStandingsModal(true)}
-                className="min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-xs sm:text-sm font-bold text-amber-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Trophy className="w-4 h-4 text-amber-300 shrink-0" />
-                {fr ? 'Classements' : 'Standings'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setFeedbackModalOpen(true)}
-                className="min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/45 text-xs sm:text-sm font-bold text-emerald-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <MessageSquare className="w-4 h-4 text-emerald-300 shrink-0" />
-                {fr ? 'Commentaires' : 'Feedback'}
-              </button>
-              <button
-                type="button"
+                data-testid="rules-box-btn"
                 onClick={() => {
                   soundFx.playTap();
-                  setCommunityModalOpen(true);
+                  setRulesOpen(true);
                 }}
-                className="min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                aria-label={t.rulesBtn}
+                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-white/25 text-white flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
               >
-                <Heart className="w-4 h-4 text-sky-300 shrink-0" />
-                {fr ? 'Communauté' : 'Community'}
+                <BookOpen className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
+                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
+                  {t.rulesBtn}
+                </span>
               </button>
-              {canAccessAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setShowAdminModal(true)}
-                  className="col-span-2 sm:col-span-1 min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3 rounded-xl bg-sky-400/20 hover:bg-sky-400/30 border border-sky-400/45 text-xs sm:text-sm font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <Shield className="w-4 h-4 text-sky-300 shrink-0" />
-                  Admin
-                </button>
-              )}
-            </div>
-          </div>
 
-          {/* Pre-Match Flow: 4x2 Square Action Boxes */}
-          <div className="w-full space-y-2 sm:space-y-3">
+              <button
+                type="button"
+                data-testid="table-setup-box-btn"
+                onClick={() => {
+                  soundFx.playTap();
+                  setThemeModalOpen(true);
+                }}
+                aria-label={fr ? 'Style de table & Coach' : 'Table Setup & Theme'}
+                title={fr ? 'Style de table & Coach débutant' : 'Table Style & Beginner Coach'}
+                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-purple-500/20 hover:bg-purple-500/30 active:scale-[0.97] border-2 border-purple-400/60 text-purple-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-300"
+              >
+                <Palette className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
+                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
+                  <span className="block">{fr ? 'Table &' : 'Table'}</span>
+                  <span className="block">{fr ? 'Style' : 'Setup'}</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="quick-game-btn"
+                onClick={startQuickGame}
+                aria-label={`${quickGameLines[0]} ${quickGameLines[1]} — ${quickGameSub}`}
+                className="col-span-2 h-full w-full px-3 py-2 sm:px-5 sm:py-3 rounded-2xl bg-gradient-to-br from-emerald-400 via-emerald-400 to-teal-300 hover:from-emerald-300 hover:to-teal-200 active:scale-[0.98] border-2 border-emerald-200/90 text-slate-950 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-xl shadow-black/30 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+              >
+                <div className="flex items-center justify-center gap-1.5 sm:gap-2">
+                  <Zap className="w-5 h-5 sm:w-7 sm:h-7 fill-current shrink-0" aria-hidden="true" />
+                  <span className="font-extrabold text-sm sm:text-lg md:text-xl leading-tight text-center">
+                    {fr ? 'Partie Rapide' : 'Quick Game'}
+                  </span>
+                </div>
+                <span className="text-[10px] sm:text-xs font-extrabold text-slate-900/80 leading-tight text-center">
+                  {quickGameSub}
+                </span>
+              </button>
+            </div>
+
+            {/* Row 2: Game Setup, Play with Friends, Pass & Play, Start Game */}
             <div
               data-testid="title-action-squares"
-              className="grid grid-cols-4 gap-2 sm:gap-3"
+              className="w-full grid grid-cols-4 gap-2 sm:gap-3"
             >
-              <button
-                type="button"
-                onClick={() => {
-                  soundFx.playTap();
-                  setAvatarPhotosModalOpen(true);
-                }}
-                aria-label={`${createPlayerLines[0]} ${createPlayerLines[1]}`}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 active:scale-[0.97] border-2 border-sky-400/60 text-sky-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
-              >
-                <div className="flex items-center justify-center gap-1 sm:gap-1.5">
-                  <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-sky-400 text-slate-950 text-[10px] sm:text-[11px] font-black flex items-center justify-center shrink-0">
-                    1
-                  </span>
-                  <UserPlus className="w-4 h-4 sm:w-6 sm:h-6 text-sky-300 shrink-0" aria-hidden="true" />
-                </div>
-                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
-                  <span className="block">{createPlayerLines[0]}</span>
-                  <span className="block">{createPlayerLines[1]}</span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  soundFx.playTap();
-                  setTeamSetupModalOpen(true);
-                }}
-                aria-label={`${createTeamsLines[0]} ${createTeamsLines[1]}`}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-orange-500/20 hover:bg-orange-500/30 active:scale-[0.97] border-2 border-orange-400/65 text-orange-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-300"
-              >
-                <div className="flex items-center justify-center gap-1 sm:gap-1.5">
-                  <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-orange-400 text-slate-950 text-[10px] sm:text-[11px] font-black flex items-center justify-center shrink-0">
-                    2
-                  </span>
-                  <Users className="w-4 h-4 sm:w-6 sm:h-6 text-orange-300 shrink-0" aria-hidden="true" />
-                </div>
-                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
-                  <span className="block">{createTeamsLines[0]}</span>
-                  <span className="block">{createTeamsLines[1]}</span>
-                </span>
-              </button>
-
               <button
                 type="button"
                 data-testid="game-setup-box-btn"
@@ -4579,42 +4670,16 @@ export default function App() {
                   soundFx.playTap();
                   setGameSetupModalOpen(true);
                 }}
-                aria-label={gameSetupTitle}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-amber-300/60 text-amber-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                aria-label={`${gameSetupTitle} — ${gameSetupSub}`}
+                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-950/80 hover:bg-slate-900/95 active:scale-[0.97] border-2 border-amber-300/65 text-amber-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
               >
-                <div className="flex items-center justify-center gap-1 sm:gap-1.5">
-                  <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-amber-300 text-slate-950 text-[10px] sm:text-[11px] font-black flex items-center justify-center shrink-0">
-                    3
-                  </span>
-                  <SlidersHorizontal className="w-4 h-4 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
-                </div>
+                <SlidersHorizontal className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
                 <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
                   <span className="block">{gameSetupLines[0]}</span>
                   <span className="block">{gameSetupLines[1]}</span>
                 </span>
               </button>
 
-              <button
-                type="button"
-                onClick={startNewMatch}
-                aria-label={`${startGameLines[0]} ${startGameLines[1]}`}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-emerald-400 hover:bg-emerald-300 active:scale-[0.97] border-2 border-emerald-200/80 text-slate-950 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-xl shadow-black/30 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
-              >
-                <div className="flex items-center justify-center gap-1 sm:gap-1.5">
-                  <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-slate-950 text-emerald-300 text-[10px] sm:text-[11px] font-black flex items-center justify-center shrink-0">
-                    4
-                  </span>
-                  <Play className="w-4 h-4 sm:w-6 sm:h-6 fill-current shrink-0" aria-hidden="true" />
-                </div>
-                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
-                  <span className="block">{startGameLines[0]}</span>
-                  <span className="block">{startGameLines[1]}</span>
-                </span>
-              </button>
-            </div>
-
-            {/* Row 2: 4 Matching Square Boxes — Play with Friends, Pass & Play, Table Setup, iPhone Tip */}
-            <div className="w-full grid grid-cols-4 gap-2 sm:gap-3">
               <button
                 type="button"
                 data-testid="play-with-friends-btn"
@@ -4664,19 +4729,60 @@ export default function App() {
 
               <button
                 type="button"
-                data-testid="table-setup-box-btn"
+                data-testid="start-game-btn"
+                onClick={startNewMatch}
+                aria-label={`${startGameLines[0]} ${startGameLines[1]} — ${startGameSub}`}
+                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-emerald-500/25 hover:bg-emerald-500/35 active:scale-[0.97] border-2 border-emerald-400/75 text-emerald-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+              >
+                <Play className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-300 fill-current shrink-0" aria-hidden="true" />
+                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
+                  <span className="block">{startGameLines[0]}</span>
+                  <span className="block">{startGameLines[1]}</span>
+                </span>
+              </button>
+            </div>
+
+            {/* Row 3: League and Tournament Standings */}
+            <button
+              type="button"
+              data-testid="standings-box-btn"
+              onClick={() => {
+                soundFx.playTap();
+                setShowStandingsModal(true);
+              }}
+              aria-label={fr ? 'Classements de Ligue et Tournois' : 'League and Tournament Standings'}
+              className="w-full min-h-[52px] sm:min-h-[58px] px-4 py-2.5 rounded-2xl bg-amber-400/20 hover:bg-amber-400/30 active:scale-[0.99] border-2 border-amber-400/65 text-amber-100 flex items-center justify-between gap-3 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+            >
+              <span className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <Trophy className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
+                <span className="font-extrabold text-xs sm:text-base md:text-lg leading-tight text-left truncate">
+                  {fr ? 'Classements de Ligue et Tournois' : 'League and Tournament Standings'}
+                </span>
+              </span>
+              <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300/90 shrink-0" aria-hidden="true" />
+            </button>
+
+            {/* Row 4: Feedback, iPhone Tip, Support, Rate */}
+            <div
+              data-testid="title-utility-squares"
+              className="w-full grid grid-cols-4 gap-2 sm:gap-3"
+            >
+              <button
+                type="button"
+                data-testid="feedback-box-btn"
                 onClick={() => {
                   soundFx.playTap();
-                  setThemeModalOpen(true);
+                  setFeedbackModalOpen(true);
                 }}
-                aria-label={fr ? 'Style de table & Coach' : 'Table Setup & Theme'}
-                title={fr ? 'Style de table & Coach débutant' : 'Table Style & Beginner Coach'}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-purple-500/20 hover:bg-purple-500/30 active:scale-[0.97] border-2 border-purple-400/60 text-purple-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-300"
+                aria-label={fr ? 'Commentaires & Communauté' : 'Feedback & Community'}
+                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 active:scale-[0.97] border-2 border-emerald-400/55 text-emerald-50 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
               >
-                <Palette className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
-                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
-                  <span className="block">{fr ? 'Table &' : 'Table'}</span>
-                  <span className="block">{fr ? 'Style' : 'Setup'}</span>
+                <MessageSquare className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-300 shrink-0" aria-hidden="true" />
+                <span className="font-extrabold text-[10px] sm:text-sm md:text-base leading-tight text-center">
+                  {fr ? 'Commentaires' : 'Feedback'}
+                </span>
+                <span className="text-[9px] sm:text-[10px] font-bold text-sky-300/90 leading-none text-center">
+                  {fr ? 'Communauté' : 'Community'}
                 </span>
               </button>
 
@@ -4697,6 +4803,29 @@ export default function App() {
                   <span className="block">{fr ? 'iPhone' : 'Tip'}</span>
                 </span>
               </button>
+
+              <button
+                type="button"
+                data-testid="support-box-btn"
+                onClick={() => {
+                  soundFx.playTap();
+                  setSupportModalOpen(true);
+                }}
+                aria-label={fr ? 'Soutenir le jeu' : 'Support the Game'}
+                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-amber-400/55 text-amber-100 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+              >
+                <Heart className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
+                <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
+                  {fr ? 'Soutien' : 'Support'}
+                </span>
+              </button>
+
+              <AppRatingBar
+                lang={lang}
+                variant="square"
+                popoverAlign="right"
+                onOpenFeedback={() => setFeedbackModalOpen(true)}
+              />
             </div>
 
             {savedGame && (
@@ -4710,21 +4839,22 @@ export default function App() {
             )}
           </div>
 
-          {/* Unobtrusive Main Menu Footer */}
-          <footer className="w-full pt-1 flex flex-nowrap items-center justify-center gap-2 sm:gap-2.5">
-            <AppRatingBar lang={lang} onOpenFeedback={() => setFeedbackModalOpen(true)} />
-            <button
-              type="button"
-              onClick={() => {
-                soundFx.playTap();
-                setSupportModalOpen(true);
-              }}
-              className="min-h-[38px] px-3 sm:px-4 rounded-xl bg-slate-950/60 hover:bg-slate-900/85 border border-amber-400/30 text-amber-200/95 hover:text-amber-100 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          {/* Conditional Admin Footer */}
+          {canAccessAdmin && (
+            <footer
+              data-testid="title-footer"
+              className="w-full pt-1 flex flex-wrap items-center justify-center gap-2"
             >
-              <Heart className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
-              <span>{fr ? 'Soutenir le jeu' : 'Support the Game'}</span>
-            </button>
-          </footer>
+              <button
+                type="button"
+                onClick={() => setShowAdminModal(true)}
+                className="min-h-[38px] px-3 rounded-xl bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/40 text-xs font-bold text-sky-200 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                <Shield className="w-3.5 h-3.5 text-sky-300 shrink-0" aria-hidden="true" />
+                <span>Admin</span>
+              </button>
+            </footer>
+          )}
         </main>
 
         {/* iPhone / Home Screen Install Tip Modal */}
@@ -4903,42 +5033,68 @@ export default function App() {
 
               {/* Scrollable Modal Body */}
               <div className="p-4 overflow-y-auto space-y-4">
-                {/* Game Overview Text moved from title screen */}
-                <p className="rounded-xl bg-emerald-950/55 border border-emerald-400/20 px-3.5 py-2.5 text-xs sm:text-sm text-emerald-100/90 leading-relaxed">
-                  {t.heroDescription}
-                </p>
+                {/* Player & Team Creation Actions moved inside Game Setup */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    data-testid="setup-create-player-btn"
+                    onClick={() => {
+                      soundFx.playTap();
+                      setAvatarPhotosModalOpen(true);
+                    }}
+                    className="p-3 rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 active:scale-[0.98] border-2 border-sky-400/60 text-sky-50 text-left flex flex-col gap-1.5 shadow-md transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="w-5 h-5 rounded-full bg-sky-400 text-slate-950 text-[11px] font-black flex items-center justify-center shrink-0">
+                        1
+                      </span>
+                      <UserPlus className="w-4 h-4 text-sky-300 shrink-0" aria-hidden="true" />
+                      <span className="font-extrabold text-xs sm:text-sm leading-tight">
+                        {`${createPlayerLines[0]} ${createPlayerLines[1]}`}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-sky-200/85 leading-snug truncate">
+                      {fr
+                        ? `Actif : ${resolveEffectiveHumanName(humanSetup.name)}`
+                        : `Active: ${resolveEffectiveHumanName(humanSetup.name)}`}
+                    </span>
+                  </button>
 
-                {/* Team Setup (2 vs 2) & Edit Teams */}
+                  <button
+                    type="button"
+                    data-testid="setup-create-teams-btn"
+                    onClick={() => {
+                      soundFx.playTap();
+                      setTeamSetupModalOpen(true);
+                    }}
+                    className="p-3 rounded-2xl bg-orange-500/20 hover:bg-orange-500/30 active:scale-[0.98] border-2 border-orange-400/65 text-orange-50 text-left flex flex-col gap-1.5 shadow-md transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-300"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="w-5 h-5 rounded-full bg-orange-400 text-slate-950 text-[11px] font-black flex items-center justify-center shrink-0">
+                        2
+                      </span>
+                      <Users className="w-4 h-4 text-orange-300 shrink-0" aria-hidden="true" />
+                      <span className="font-extrabold text-xs sm:text-sm leading-tight">
+                        {`${createTeamsLines[0]} ${createTeamsLines[1]}`}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-orange-200/85 leading-snug truncate">
+                      {fr ? 'Bots, partenaire & équipes' : 'Bots, partner & teams'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Team Setup (2 vs 2) Preview */}
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-xs sm:text-sm font-bold text-amber-300 flex items-center gap-1.5">
                       <Users className="w-4 h-4 shrink-0" />
                       {t.chooseThreePlayers}
                     </h3>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundFx.playTap();
-                        setTeamSetupModalOpen(true);
-                      }}
-                      className="min-h-[32px] px-2.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 border border-orange-400/55 text-[11px] font-extrabold text-orange-100 flex items-center gap-1 cursor-pointer transition-colors shrink-0"
-                    >
-                      <Users className="w-3 h-3 text-orange-300" />
-                      {lang === 'fr'
-                        ? 'Modifier'
-                        : lang === 'es'
-                          ? 'Editar'
-                          : lang === 'de'
-                            ? 'Ändern'
-                            : lang === 'it'
-                              ? 'Modifica'
-                              : 'Edit Teams'}
-                    </button>
                   </div>
 
                   {(() => {
-                    const humanDisplayName =
-                      humanSetup.name.trim() || (fr ? 'Joueur 1' : 'Player 1');
+                    const humanDisplayName = resolveEffectiveHumanName(humanSetup.name);
                     const partnerName = selectedBots[1];
                     const opp1Name = selectedBots[0];
                     const opp2Name = selectedBots[2];
@@ -5074,6 +5230,26 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+              </div>
+
+              {/* Modal Footer: Start Configured Game directly from Game Setup */}
+              <div className="px-4 py-3 border-t border-white/10 bg-slate-950/80 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setGameSetupModalOpen(false)}
+                  className="min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 font-bold text-xs sm:text-sm cursor-pointer transition-colors"
+                >
+                  {fr ? 'Fermer' : 'Close'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="setup-start-game-btn"
+                  onClick={startNewMatch}
+                  className="min-h-[42px] px-5 rounded-xl bg-emerald-400 hover:bg-emerald-300 active:scale-[0.98] text-slate-950 font-extrabold text-xs sm:text-sm flex items-center gap-1.5 shadow-lg cursor-pointer transition-all"
+                >
+                  <Play className="w-4 h-4 fill-current shrink-0" aria-hidden="true" />
+                  <span>{`${startGameLines[0]} ${startGameLines[1]}`}</span>
+                </button>
               </div>
             </section>
           </div>
@@ -5385,11 +5561,6 @@ export default function App() {
           }}
           onClose={() => setThemeModalOpen(false)}
         />
-        <CommunityModal
-          open={communityModalOpen}
-          lang={lang}
-          onClose={() => setCommunityModalOpen(false)}
-        />
         <SupportDevelopmentModal
           open={supportModalOpen}
           lang={lang}
@@ -5591,19 +5762,6 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={openActionLog}
-              className="relative min-h-[38px] min-w-[34px] px-1.5 sm:px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 flex items-center justify-center gap-1 text-xs font-extrabold cursor-pointer transition-all"
-              aria-label={fr ? 'Actions récentes' : 'Table Actions'}
-            >
-              <Bell className="w-4 h-4" />
-              {unreadActions.length > 0 && (
-                <span className="px-1 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-mono-num leading-tight">
-                  {unreadActions.length}
-                </span>
-              )}
-            </button>
             <select
               value={lang}
               onChange={(e) => {
@@ -5752,197 +5910,247 @@ export default function App() {
             )}
           </div>
 
-          {/* Toggle Handle Bar right below Melds — Hidden during post-round table review */}
-          {game.status !== 'ROUND_SUMMARY' && game.status !== 'GAME_OVER' && (
-          <div className="shrink-0 flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setStatusStripCollapsed((v) => !v)}
-              aria-expanded={!statusStripCollapsed}
-              className={`flex-1 min-w-0 flex items-center justify-between gap-2 py-1 px-2.5 rounded-xl border text-[11px] font-extrabold transition-all cursor-pointer active:scale-[0.99] ${
-                statusStripCollapsed
-                  ? 'bg-slate-900/95 hover:bg-slate-800 border-emerald-400/40 text-slate-100'
-                  : 'bg-slate-900/85 hover:bg-slate-800 border-white/15 text-slate-200'
-              }`}
-            >
-              <span className="inline-flex items-center gap-1 min-w-0 truncate">
-                {statusStripCollapsed ? (
-                  <ChevronDown className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                ) : (
-                  <ChevronUp className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                )}
-                {statusStripCollapsed ? (
-                  <span className="truncate">
-                    {feedbackMsg ? (
-                      <span className="text-amber-300">{feedbackMsg}</span>
-                    ) : isHumanTurn ? (
-                      <span className="text-emerald-300">
-                        {game.turnPhase === 'DRAW' ? t.yourTurnDraw : t.yourTurnPlay}
-                      </span>
-                    ) : (
-                      <span>
-                        <span className="text-emerald-400">{currentPlayer?.name}</span>{' '}
-                        <span className="text-slate-300">
-                          {botPaused ? t.pausedTag : t.waitingFor}
-                        </span>
-                      </span>
-                    )}
-                  </span>
-                ) : (
-                  <span className="truncate">
-                    {lang === 'fr'
-                      ? 'Masquer infos & défausse · Voir melds'
-                      : lang === 'es'
-                        ? 'Ocultar estado y descarte · Ver melds'
-                        : lang === 'de'
-                          ? 'Info & Ablage ausblenden · Melds'
-                          : lang === 'it'
-                            ? 'Nascondi info e scarti · Vedi melds'
-                            : 'Hide Info & Discard · More Melds'}
-                  </span>
-                )}
-              </span>
+          {/* Unified Game Activity & Discard Panel — Flowing 3-4 Line Message Feed + Up/Down Arrows */}
+          {game.status !== 'ROUND_SUMMARY' && game.status !== 'GAME_OVER' && (() => {
+            const latestAction = actionLog.length > 0 ? actionLog[0] : null;
+            const latestActionText = latestAction
+              ? (fr ? latestAction.textFr : latestAction.textEn)
+              : '';
+            const lastPlayText = (fr ? game.lastActionTextFr : game.lastActionText) || '';
+            const latestTeamId = latestAction?.teamId;
+            const latestDotClass =
+              latestTeamId === 'team1'
+                ? 'bg-orange-400'
+                : latestTeamId === 'team2'
+                  ? 'bg-purple-400'
+                  : latestAction
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-400';
 
-              <span className="inline-flex items-center gap-1.5 shrink-0 font-mono-num text-[10px]">
-                {statusStripCollapsed && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded-md border ${
-                      !personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed
-                        ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                        : 'bg-slate-800/90 border-white/10 text-amber-300'
-                    }`}
-                  >
-                    {t.discard}: {topDiscard ? `${formatCardShort(topDiscard)} · ` : ''}
-                    {game.discardPile.length}
-                  </span>
-                )}
-                <span className="text-emerald-300 text-[10px]">
-                  {statusStripCollapsed
-                    ? fr
-                      ? 'Afficher'
-                      : 'Show'
-                    : fr
-                      ? 'Réduire'
-                      : 'Hide'}
-                </span>
-              </span>
-            </button>
+            // Single unified chronological feed: latest play-by-play + notification events flowing together
+            const normalizedLastPlay = lastPlayText.trim().toLowerCase();
+            const feedItems: Array<{
+              id: string;
+              text: string;
+              dotClass: string;
+              textClass: string;
+            }> = [];
+            if (lastPlayText.trim()) {
+              feedItems.push({
+                id: 'latest-play',
+                text: lastPlayText.trim(),
+                dotClass: 'bg-emerald-400',
+                textClass: 'text-slate-100 font-semibold',
+              });
+            }
+            for (let i = 0; i < actionLog.length; i++) {
+              const ev = actionLog[i];
+              const evText = (fr ? ev.textFr : ev.textEn || '').trim();
+              if (!evText) continue;
+              if (i === 0 && evText.toLowerCase() === normalizedLastPlay) continue;
+              const evDot =
+                ev.teamId === 'team1'
+                  ? 'bg-orange-400'
+                  : ev.teamId === 'team2'
+                    ? 'bg-purple-400'
+                    : 'bg-amber-400';
+              const evTextClass =
+                ev.teamId === 'team1'
+                  ? 'text-orange-200 font-semibold'
+                  : ev.teamId === 'team2'
+                    ? 'text-purple-200 font-semibold'
+                    : 'text-amber-200 font-semibold';
+              feedItems.push({
+                id: ev.id || `ev-${i}`,
+                text: evText,
+                dotClass: evDot,
+                textClass: evTextClass,
+              });
+            }
 
-            {statusStripCollapsed && !isHumanTurn && (
-              <button
-                type="button"
-                onClick={() => setBotPaused((v) => !v)}
-                className={`min-h-[28px] px-2 rounded-xl text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer transition-all ${
-                  botPaused
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10'
-                }`}
-                aria-label={botPaused ? t.resumeBtn : t.pauseBtn}
-              >
-                {botPaused ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3" />}
-              </button>
-            )}
-          </div>
-          )}
-
-          {/* Compact Live Turn Status + Discard Pile Strip (toggled up/down independently of your Hand) */}
-          {!statusStripCollapsed && game.status !== 'ROUND_SUMMARY' && game.status !== 'GAME_OVER' && (
-            <div className="shrink-0 rounded-xl bg-slate-950/75 border border-white/15 px-2.5 py-1 flex items-center justify-between gap-2 text-xs">
-              {/* Live Turn & Readable Play-by-Play */}
-              <div className="min-w-0 space-y-0.5 flex-1">
-                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0">
-                  {feedbackMsg ? (
-                    <span className="text-amber-300 font-bold text-[11px] sm:text-xs leading-tight">{feedbackMsg}</span>
-                  ) : isHumanTurn ? (
-                    <span className="text-emerald-300 font-bold text-[11px] sm:text-xs leading-tight">
-                      {game.turnPhase === 'DRAW' ? t.yourTurnDraw : t.yourTurnPlay}
-                    </span>
-                  ) : (
-                    <span className="font-bold text-[11px] sm:text-xs leading-tight">
-                      <span className="text-emerald-400">{currentPlayer?.name}</span>{' '}
-                      <span className="text-slate-300">
-                        {botPaused ? t.pausedTag : t.waitingFor}
-                      </span>
-                    </span>
-                  )}
-                  {humanPlayer?.inFoot && (
-                    <span
-                      className={`text-[10px] font-mono-num font-bold leading-tight ${
-                        team1ReadyToGoOut ? 'text-emerald-300' : 'text-amber-300'
-                      }`}
-                    >
-                      · {team1ReadyToGoOut ? t.readyToGoOut : t.needCanastas}
-                    </span>
-                  )}
-                </div>
-                <div className="text-[10.5px] text-slate-300 leading-tight truncate">
-                  {fr ? game.lastActionTextFr : game.lastActionText}
-                </div>
-                <div className="flex items-center gap-x-2 text-[9.5px] text-slate-400 leading-tight truncate">
-                  <span className="truncate">
-                    {t.nowPlaying}: <strong className="text-emerald-400">{nowPlayingName}</strong>
-                  </span>
-                  <span className="truncate">
-                    {t.lastDiscardedBy}{' '}
-                    <strong className={lastDiscardNameColor}>{lastDiscardName}</strong>
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                {!isHumanTurn && (
+            if (statusStripCollapsed) {
+              return (
+                <div className="shrink-0 flex items-center gap-1.5" data-testid="game-activity-collapsed">
                   <button
                     type="button"
-                    onClick={() => setBotPaused((v) => !v)}
-                    className={`min-h-[32px] px-2 rounded-lg text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer transition-all ${
-                      botPaused
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10'
+                    onClick={() => setStatusStripCollapsed(false)}
+                    aria-expanded={false}
+                    aria-label={fr ? 'Afficher activité du jeu' : 'Raise game activity panel'}
+                    data-testid="game-activity-show-btn"
+                    className="flex-1 min-w-0 flex items-center justify-between gap-2 py-1 px-2.5 rounded-xl border bg-slate-900/95 hover:bg-slate-800 border-emerald-400/40 text-slate-100 text-[11px] font-bold transition-all cursor-pointer active:scale-[0.99]"
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${latestDotClass}`} />
+                      <span className="truncate text-slate-200">
+                        {latestActionText || lastPlayText || `${t.nowPlaying}: ${nowPlayingName}`}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 shrink-0 font-mono-num text-[10px]">
+                      {topDiscard && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-md border ${
+                            !personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                              : 'bg-slate-800/90 border-white/10 text-amber-300'
+                          }`}
+                        >
+                          {formatCardShort(topDiscard)}
+                        </span>
+                      )}
+                      <span className="w-6 h-5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center">
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      </span>
+                    </span>
+                  </button>
+
+                  {!isHumanTurn && (
+                    <button
+                      type="button"
+                      onClick={() => setBotPaused((v) => !v)}
+                      className={`min-h-[28px] px-2 rounded-xl text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer transition-all ${
+                        botPaused
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10'
+                      }`}
+                      aria-label={botPaused ? t.resumeBtn : t.pauseBtn}
+                    >
+                      {botPaused ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3" />}
+                    </button>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+              <div
+                className="shrink-0 rounded-xl bg-slate-950/82 border border-white/15 overflow-hidden text-xs shadow-md"
+                data-testid="game-activity-panel"
+              >
+                {/* Compact Header: Current Turn Context + Up/Down Arrow Controls */}
+                <div className="px-2.5 py-1 bg-slate-900/80 border-b border-white/10 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1 text-[10.5px] sm:text-[11px] text-slate-300 truncate">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${latestDotClass} ${latestAction ? 'animate-pulse' : ''}`} />
+                    <span className="truncate">
+                      {t.nowPlaying}: <strong className="text-emerald-300">{nowPlayingName}</strong>
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setNotificationExpanded(true)}
+                      disabled={notificationExpanded}
+                      aria-expanded={notificationExpanded}
+                      aria-label={fr ? 'Agrandir pour voir plus d’infos' : 'Expand for more game info'}
+                      title={fr ? 'Agrandir' : 'Expand'}
+                      data-testid="game-activity-expand-btn"
+                      className={`min-w-[26px] h-[22px] px-1.5 rounded-md font-extrabold text-[10px] flex items-center justify-center gap-0.5 transition-colors border ${
+                        notificationExpanded
+                          ? 'bg-sky-400/20 text-sky-300/45 border-sky-400/20 cursor-default'
+                          : 'bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 border-sky-400/45 cursor-pointer'
+                      }`}
+                    >
+                      {!notificationExpanded && actionLog.length > 0 && (
+                        <span className="font-mono-num text-[9.5px] leading-none">{actionLog.length}</span>
+                      )}
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (notificationExpanded) {
+                          setNotificationExpanded(false);
+                        } else {
+                          setStatusStripCollapsed(true);
+                        }
+                      }}
+                      aria-label={
+                        notificationExpanded
+                          ? fr
+                            ? 'Réduire l’historique'
+                            : 'Collapse expanded info'
+                          : fr
+                            ? 'Baisser le panneau'
+                            : 'Lower panel for more space'
+                      }
+                      title={notificationExpanded ? (fr ? 'Réduire' : 'Compact') : fr ? 'Baisser' : 'Lower'}
+                      data-testid="game-activity-lower-btn"
+                      className="min-w-[26px] h-[22px] px-1 rounded-md bg-slate-800/90 hover:bg-slate-700 border border-white/15 text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Single Flowing Message Stream (3-4 Lines Compact, Taller When Expanded) + Discard Card */}
+                <div className="px-2.5 py-1.5 flex items-start justify-between gap-2">
+                  <div
+                    data-testid="game-activity-feed"
+                    className={`min-w-0 flex-1 overflow-y-auto pr-1 space-y-1 transition-all ${
+                      notificationExpanded ? 'max-h-[164px] min-h-[108px]' : 'h-[68px] sm:h-[72px]'
                     }`}
                   >
-                    {botPaused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5" />}
-                    <span className="hidden sm:inline">{botPaused ? t.resumeBtn : t.pauseBtn}</span>
-                  </button>
-                )}
-
-                {/* Compact Discard Pile Button */}
-                <button
-                  type="button"
-                  onClick={handleTakePile}
-                  className={`flex items-center gap-1.5 px-1.5 py-1 rounded-xl border transition-all text-left shrink-0 ${
-                    !personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed
-                      ? 'bg-amber-900/60 border-amber-400 ring-2 ring-amber-400/50 active:scale-95 cursor-pointer'
-                      : 'bg-slate-900/75 border-white/10 cursor-pointer hover:border-white/25'
-                  }`}
-                >
-                  {topDiscard ? (
-                    <PlayingCard card={topDiscard} size="sm" />
-                  ) : (
-                    <div className="w-8 h-11 rounded-lg border border-dashed border-slate-600 flex items-center justify-center text-[10px] text-slate-500">
-                      0
-                    </div>
-                  )}
-                  <div className="min-w-0">
-                    <div className="text-[10.5px] font-extrabold text-white leading-tight">{t.discard}</div>
-                    <div className="text-[11px] font-mono-num text-amber-300 font-bold leading-tight">
-                      {game.discardPile.length}
-                    </div>
-                    {personalDecksRemaining ? (
-                      <div className="text-[8.5px] font-semibold text-slate-400 leading-tight">
-                        {t.notInPlay}
+                    {feedItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className={`flex items-start gap-1.5 text-[11px] sm:text-xs leading-[1.3] ${item.textClass}`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full mt-[5px] shrink-0 ${item.dotClass}`} />
+                        <span className="min-w-0 flex-1 break-words">{item.text}</span>
                       </div>
-                    ) : game.pileBlocked ? (
-                      <div className="text-[8.5px] font-bold text-rose-400 leading-tight">{t.blocked}</div>
-                    ) : (
-                      <div className="text-[8.5px] font-bold text-amber-300 leading-tight">
-                        {fr ? 'En jeu' : 'In play'}
-                      </div>
-                    )}
+                    ))}
                   </div>
-                </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isHumanTurn && (
+                      <button
+                        type="button"
+                        onClick={() => setBotPaused((v) => !v)}
+                        className={`min-h-[32px] px-2 rounded-lg text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer transition-all ${
+                          botPaused
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10'
+                        }`}
+                      >
+                        {botPaused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5" />}
+                        <span className="hidden sm:inline">{botPaused ? t.resumeBtn : t.pauseBtn}</span>
+                      </button>
+                    )}
+
+                    {/* Clean Discard Pile Card with Last Discarder Name Underneath */}
+                    <button
+                      type="button"
+                      onClick={handleTakePile}
+                      data-testid="discard-pile-btn"
+                      aria-label={`${t.discard} (${game.discardPile.length}) · ${lastDiscardName}`}
+                      title={`${t.discard} (${game.discardPile.length}) · ${t.lastDiscardedBy} ${lastDiscardName}`}
+                      className={`flex flex-col items-center gap-0.5 px-1.5 py-1 rounded-xl border transition-all shrink-0 ${
+                        !personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed
+                          ? 'bg-amber-900/60 border-amber-400 ring-2 ring-amber-400/50 active:scale-95 cursor-pointer'
+                          : !personalDecksRemaining && game.pileBlocked
+                            ? 'bg-rose-950/50 border-rose-400/50 cursor-pointer'
+                            : 'bg-slate-900/75 border-white/10 cursor-pointer hover:border-white/25'
+                      }`}
+                    >
+                      {topDiscard ? (
+                        <PlayingCard card={topDiscard} size="sm" />
+                      ) : (
+                        <div className="w-8 h-11 rounded-lg border border-dashed border-slate-600 flex items-center justify-center text-[10px] text-slate-500">
+                          —
+                        </div>
+                      )}
+                      <span
+                        data-testid="discard-last-player"
+                        className={`text-[9.5px] font-extrabold leading-tight truncate max-w-[54px] text-center ${lastDiscardNameColor}`}
+                      >
+                        {lastDiscardName}
+                      </span>
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
         </div>
       </main>
@@ -6054,134 +6262,137 @@ export default function App() {
           })()
         ) : (
           <>
-            {/* Collapsible Action Notification Feed Box above Table Button with Team-Matching Light Pastel Colors */}
-            {game.actionLog && game.actionLog.length > 0 && (() => {
-              const latestAction = game.actionLog[0];
-              const latestTeamId = latestAction?.teamId;
-              const boxColorClass =
-                latestTeamId === 'team1'
-                  ? 'bg-orange-200/95 border-2 border-orange-400 text-orange-950 shadow-md'
-                  : latestTeamId === 'team2'
-                    ? 'bg-purple-200/95 border-2 border-purple-400 text-purple-950 shadow-md'
-                    : 'bg-amber-100/95 border-2 border-amber-400 text-amber-950 shadow-md';
-              const dotColorClass =
-                latestTeamId === 'team1'
-                  ? 'bg-orange-600'
-                  : latestTeamId === 'team2'
-                    ? 'bg-purple-600'
-                    : 'bg-amber-600';
-              const toggleBtnClass =
-                latestTeamId === 'team1'
-                  ? 'bg-orange-300 hover:bg-orange-400 text-orange-950'
-                  : latestTeamId === 'team2'
-                    ? 'bg-purple-300 hover:bg-purple-400 text-purple-950'
-                    : 'bg-amber-200 hover:bg-amber-300 text-amber-950';
-              const borderDividerClass =
-                latestTeamId === 'team1'
-                  ? 'border-orange-400/70'
-                  : latestTeamId === 'team2'
-                    ? 'border-purple-400/70'
-                    : 'border-amber-400/70';
-
-              return (
-                <div className="max-w-6xl mx-auto px-1 pb-1">
-                  <div className={`rounded-xl border shadow-lg px-3 py-2 text-xs backdrop-blur-sm space-y-1.5 ${boxColorClass}`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <span className={`w-2 h-2 rounded-full animate-pulse shrink-0 ${dotColorClass}`} />
-                        <span className="font-extrabold truncate">
-                          {fr ? latestAction?.textFr : latestAction?.textEn}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setNotificationExpanded((v) => !v)}
-                        className={`px-2 py-0.5 rounded-md font-extrabold text-[10px] flex items-center gap-1 cursor-pointer shrink-0 transition-colors shadow-xs ${toggleBtnClass}`}
-                      >
-                        <span>{notificationExpanded ? (fr ? 'Masquer' : 'Hide') : (fr ? 'Voir tout' : 'See All')}</span>
-                        {notificationExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                      </button>
-                    </div>
-
-                    {notificationExpanded && (
-                      <div className={`max-h-36 overflow-y-auto space-y-1.5 pt-1.5 border-t font-sans text-[11px] ${borderDividerClass}`}>
-                        {game.actionLog.map((ev: TableActionEvent, idx: number) => {
-                          const evTeam = ev.teamId;
-                          const evText = fr ? ev.textFr : ev.textEn;
-                          const evItemBg =
-                            evTeam === 'team1'
-                              ? 'bg-orange-100/90 border border-orange-400/60 text-orange-950 font-bold'
-                              : evTeam === 'team2'
-                                ? 'bg-purple-100/90 border border-purple-400/60 text-purple-950 font-bold'
-                                : 'bg-amber-50/90 border border-amber-400/60 text-amber-950 font-bold';
-                          const evDot =
-                            evTeam === 'team1'
-                              ? 'bg-orange-600'
-                              : evTeam === 'team2'
-                                ? 'bg-purple-600'
-                                : 'bg-amber-600';
-                          return (
-                            <div key={ev.id || idx} className={`rounded-lg px-2 py-1 flex items-start gap-2 leading-tight ${evItemBg}`}>
-                              <span className={`w-1.5 h-1.5 rounded-full mt-1 shrink-0 ${evDot}`} />
-                              <span className="flex-1">{evText}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
-
             <div className="max-w-6xl mx-auto space-y-1.5">
-          {/* Hand Header Controls — Single Compact Row on iPhone */}
+              {/* Human Player Turn Guidance & Foot Canasta Goal — Directly at Top of Human Player Section */}
+              <div
+                data-testid="human-turn-status-bar"
+                className={`rounded-lg border px-2.5 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] sm:text-xs transition-colors ${
+                  feedbackMsg
+                    ? 'bg-amber-500/18 border-amber-400/50 text-amber-200'
+                    : isHumanTurn
+                      ? 'bg-emerald-500/18 border-emerald-400/45 text-emerald-200'
+                      : 'bg-slate-900/75 border-white/10 text-slate-300'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0 font-bold leading-tight">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      feedbackMsg
+                        ? 'bg-amber-400'
+                        : isHumanTurn
+                          ? 'bg-emerald-400 animate-pulse'
+                          : 'bg-slate-400'
+                    }`}
+                  />
+                  {feedbackMsg ? (
+                    <span className="text-amber-200">{feedbackMsg}</span>
+                  ) : isHumanTurn ? (
+                    <span className="text-emerald-200">
+                      {game.turnPhase === 'DRAW' ? t.yourTurnDraw : t.yourTurnPlay}
+                    </span>
+                  ) : (
+                    <span>
+                      <span className="text-emerald-400">{currentPlayer?.name}</span>{' '}
+                      <span className="text-slate-300">
+                        {botPaused ? t.pausedTag : t.waitingFor}
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                {humanPlayer?.inFoot && (
+                  <span
+                    className={`text-[10px] sm:text-[11px] font-mono-num font-extrabold leading-tight shrink-0 ${
+                      team1ReadyToGoOut ? 'text-emerald-300' : 'text-amber-300'
+                    }`}
+                  >
+                    · {team1ReadyToGoOut ? t.readyToGoOut : t.needCanastas}
+                  </span>
+                )}
+              </div>
+          {/* Hand Header Controls — Full Name with 1-5★ Below + Merged Hint/Coach */}
           <div className="flex items-center justify-between gap-1.5 text-xs">
-            <div className="flex items-center gap-1.5 font-mono-num min-w-0">
+            <div className="flex items-center gap-2 font-mono-num min-w-0">
               {humanPlayer && (
                 <PlayerAvatar player={humanPlayer} size="xs" active={isHumanTurn} />
               )}
-              <span className="font-bold text-white truncate text-[11px] sm:text-xs">
-                {humanPlayer?.name && (
-                  <>
-                    <span
-                      className={`font-extrabold ${getPlayerNameColorClass(
-                        resolvePlayerGender(humanPlayer, customPlayers),
-                        isHumanTurn
-                      )}`}
-                    >
-                      {humanPlayer.name}
+              <div className="flex flex-col min-w-0 leading-tight gap-0.5">
+                <div className="flex items-center gap-1 min-w-0">
+                  <span className="font-bold text-white truncate text-[11.5px] sm:text-xs">
+                    {humanPlayer?.name && (
+                      <>
+                        <span
+                          className={`font-extrabold ${getPlayerNameColorClass(
+                            resolvePlayerGender(humanPlayer, customPlayers),
+                            isHumanTurn
+                          )}`}
+                        >
+                          {humanPlayer.name}
+                        </span>
+                        {' · '}
+                      </>
+                    )}
+                    {humanPlayer?.inFoot ? t.footLabel : t.handLabel} ({humanActiveCards.length})
+                  </span>
+                  <span
+                    data-testid="opening-points-badge"
+                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border font-mono-num text-[9.5px] sm:text-[10px] font-extrabold leading-none shrink-0 ${
+                      humanHasOpened
+                        ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                        : 'bg-amber-400/20 border-amber-400/55 text-amber-300'
+                    }`}
+                  >
+                    {!humanHasOpened && <Lock className="w-2.5 h-2.5 shrink-0" />}
+                    <span>
+                      {humanHasOpened
+                        ? `✓ ${team1Threshold}`
+                        : fr
+                          ? `Ouv. ${team1Threshold}`
+                          : `Open ${team1Threshold}`}
                     </span>
-                    {' · '}
-                  </>
-                )}
-                {humanPlayer?.inFoot ? t.footLabel : t.handLabel} ({humanActiveCards.length})
-              </span>
-              {humanPlayer?.isHuman && (
-                <HumanStarRankBadge
-                  rank={computeHumanStarRank(humanStandingsStore, humanPlayer.name)}
-                  lang={lang}
-                  size="xs"
-                  surface="dark"
-                />
-              )}
-              {!humanHasOpened && (
-                <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-amber-400/20 border border-amber-400/50 text-[9.5px] font-extrabold text-amber-300 shrink-0">
-                  <Lock className="w-2.5 h-2.5" />
-                  {team1Threshold}
-                </span>
-              )}
-              {humanPlayer?.bonusEarned && (
-                <span className="text-amber-300 font-bold text-[10.5px] shrink-0">+100</span>
-              )}
-              {selectedCards.length > 0 && (
-                <span className="text-emerald-300 font-bold text-[10.5px] shrink-0">
-                  · {selectedCards.length} ({selectedPoints})
-                </span>
-              )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {humanPlayer?.isHuman && (
+                    <div className="flex items-center" data-testid="human-stars-below-name">
+                      <HumanStarRankBadge
+                        rank={computeHumanStarRank(humanStandingsStore, humanPlayer.name)}
+                        lang={lang}
+                        size="xs"
+                        surface="dark"
+                      />
+                    </div>
+                  )}
+                  {humanPlayer?.bonusEarned && (
+                    <span className="text-amber-300 font-bold text-[10px] font-mono-num leading-none shrink-0">
+                      +100
+                    </span>
+                  )}
+                  {selectedCards.length > 0 && (
+                    <span className="text-emerald-300 font-bold text-[10px] font-mono-num leading-none shrink-0">
+                      · {selectedCards.length} ({selectedPoints})
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
 
             <div className="relative flex items-center gap-1 flex-nowrap shrink-0">
+              <button
+                type="button"
+                data-testid="player-notifications-btn"
+                onClick={openActionLog}
+                className="relative min-h-[30px] min-w-[30px] px-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 flex items-center justify-center gap-1 text-[11px] font-extrabold cursor-pointer transition-colors shrink-0"
+                aria-label={fr ? 'Notifications' : 'Notifications'}
+                title={fr ? 'Notifications' : 'Notifications'}
+              >
+                <Bell className="w-3.5 h-3.5" />
+                {unreadActions.length > 0 && (
+                  <span className="px-1 rounded-full bg-rose-500 text-white text-[9px] font-mono-num leading-tight">
+                    {unreadActions.length}
+                  </span>
+                )}
+              </button>
               <TableReactionsTrigger
                 open={reactionsPickerOpen}
                 lang={lang}
@@ -6191,34 +6402,33 @@ export default function App() {
                 onClose={() => setReactionsPickerOpen(false)}
                 onSelect={handleSendTableReaction}
               />
+              {/* Merged Coach + Hint Button (both display the exact same strategic guidance) */}
               <button
                 type="button"
-                onClick={() => handleToggleCoachMode(!coachMode)}
-                aria-pressed={coachMode}
-                title={fr ? 'Activer/désactiver le Mode Coach Débutant' : 'Toggle Beginner Coach Mode'}
-                className={`min-h-[30px] px-2 rounded-lg text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors shrink-0 border ${
-                  coachMode
-                    ? 'bg-sky-400 text-slate-950 border-sky-200'
-                    : 'bg-slate-800/90 hover:bg-slate-700 text-slate-300 border-white/10'
+                data-testid="coach-hint-btn"
+                onClick={() => {
+                  if (coachMode || activeHint) {
+                    handleToggleCoachMode(false);
+                    setActiveHint(null);
+                  } else {
+                    handleToggleCoachMode(true);
+                  }
+                }}
+                aria-pressed={coachMode || Boolean(activeHint)}
+                title={
+                  fr
+                    ? 'Indice / Coach — Afficher ou masquer les conseils stratégiques'
+                    : 'Hint / Coach — Toggle strategic guidance'
+                }
+                className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors shrink-0 border ${
+                  coachMode || activeHint
+                    ? 'bg-sky-400 text-slate-950 border-sky-200 shadow-sm'
+                    : 'bg-sky-500/20 border-sky-400/50 hover:bg-sky-500/30 text-sky-200'
                 }`}
               >
-                <GraduationCap className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Coach</span>
+                <Lightbulb className="w-3.5 h-3.5" />
+                <span>{t.hintBtn}</span>
               </button>
-              {isHumanTurn && (
-                <button
-                  type="button"
-                  onClick={handleRequestHint}
-                  className={`min-h-[30px] px-2 rounded-lg text-[11px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors shrink-0 ${
-                    activeHint
-                      ? 'bg-sky-400 text-slate-950'
-                      : 'bg-sky-500/20 border border-sky-400/50 hover:bg-sky-500/30 text-sky-200'
-                  }`}
-                >
-                  <Lightbulb className="w-3 h-3" />
-                  {t.hintBtn}
-                </button>
-              )}
               {isHumanTurn &&
                 game.turnPhase === 'PLAY' &&
                 humanPlayer?.inFoot &&
@@ -6239,44 +6449,24 @@ export default function App() {
                   {fr ? `${partnerPlayer?.name}: Oui ✓` : `${partnerPlayer?.name}: Yes ✓`}
                 </span>
               )}
-              {selectedIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds([])}
-                  className="min-h-[30px] px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 cursor-pointer shrink-0"
-                >
-                  {t.clearSel}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setSortMode((m) => (m === 'asc' ? 'desc' : 'asc'))}
-                className="min-h-[30px] px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                <ArrowUpDown className="w-3 h-3 text-sky-300" />
-                {sortMode === 'asc' ? t.sortRankAsc : t.sortRankDesc}
-              </button>
             </div>
           </div>
 
-          {/* Strategic Hint Panel OR Automatic Beginner Coach Guidance */}
+          {/* Unified Strategic Hint / Coach Guidance Panel */}
           {(activeHint || coachHint) && isHumanTurn && (() => {
             const shownHint = activeHint ?? coachHint;
             if (!shownHint) return null;
-            const isCoachAuto = !activeHint && Boolean(coachHint);
             return (
-              <div className="rounded-xl bg-sky-950/90 border border-sky-400/60 px-3 py-2 flex items-start justify-between gap-2.5 text-xs">
+              <div
+                data-testid="coach-hint-panel"
+                className="rounded-xl bg-sky-950/90 border border-sky-400/60 px-3 py-2 flex items-start justify-between gap-2.5 text-xs"
+              >
                 <div className="flex items-start gap-2 min-w-0">
-                  {isCoachAuto ? (
-                    <GraduationCap className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
-                  ) : (
-                    <Lightbulb className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
-                  )}
+                  <Lightbulb className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <div className="font-extrabold text-sky-200 leading-tight">
-                      {isCoachAuto ? (fr ? 'Coach · ' : 'Coach · ') : ''}
                       {fr ? shownHint.titleFr : shownHint.titleEn}
-                      {isCoachAuto && !humanHasOpened ? (
+                      {!humanHasOpened ? (
                         <span className="ml-1.5 font-mono-num text-[10px] text-amber-300">
                           ({fr ? `Seuil ${team1Threshold} pts` : `Need ${team1Threshold} pts`})
                         </span>
@@ -6303,14 +6493,11 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      if (activeHint) {
-                        setActiveHint(null);
-                      } else {
-                        handleToggleCoachMode(false);
-                      }
+                      setActiveHint(null);
+                      handleToggleCoachMode(false);
                     }}
                     className="min-h-[32px] min-w-[32px] rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center cursor-pointer"
-                    aria-label={isCoachAuto ? 'Turn off Coach mode' : 'Close hint'}
+                    aria-label={fr ? 'Fermer les conseils' : 'Close hint'}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -6334,213 +6521,263 @@ export default function App() {
               </div>
             )}
 
-          {/* Fanned Touch Card Row + Bottom-Right Dynamic Slot (Deck/Draw ↔ Stacked Meld/Undo/Discard) */}
-          <div className="flex items-end gap-2">
-            <div className="flex-1 min-w-0 flex items-end overflow-x-auto no-scrollbar pt-3 pb-0.5 px-1 min-h-[96px] sm:min-h-[108px]">
-              {isPassAndPlay && !isHumanTurn && game.status === 'PLAYING' ? (
-                <div className="w-full min-h-[84px] rounded-xl bg-slate-950/75 border border-emerald-400/30 px-4 py-3 flex items-center justify-center gap-2.5 text-xs font-bold text-emerald-100">
-                  <Shield className="w-4 h-4 text-amber-300 shrink-0" />
-                  <span>
-                    {fr
-                      ? `Cartes masquées · Tour de ${game.players[game.currentPlayerIndex]?.name ?? 'Bot'}...`
-                      : `Cards hidden · ${game.players[game.currentPlayerIndex]?.name ?? 'Bot'}'s turn...`}
-                  </span>
-                </div>
-              ) : (
-                humanActiveCards.map((card, index) => {
-                  const wild = isWildCard(card);
-                  const pairedRank = wild ? wildPairings[card.id] : undefined;
-                  const isDropTarget = Boolean(
-                    handWildDrag && !wild && !isThreeCard(card) && handWildDrag.overRank === card.rank
-                  );
-                  const isCoachSuggested = Boolean(
-                    coachMode &&
-                      isHumanTurn &&
-                      coachHint?.cardIds &&
-                      coachHint.cardIds.includes(card.id)
-                  );
+          {/* Full-Width Fanned Touch Card Row */}
+          <div className="w-full flex items-end overflow-x-auto no-scrollbar pt-3 pb-0.5 px-1 min-h-[96px] sm:min-h-[108px]">
+            {isPassAndPlay && !isHumanTurn && game.status === 'PLAYING' ? (
+              <div className="w-full min-h-[84px] rounded-xl bg-slate-950/75 border border-emerald-400/30 px-4 py-3 flex items-center justify-center gap-2.5 text-xs font-bold text-emerald-100">
+                <Shield className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>
+                  {fr
+                    ? `Cartes masquées · Tour de ${game.players[game.currentPlayerIndex]?.name ?? 'Bot'}...`
+                    : `Cards hidden · ${game.players[game.currentPlayerIndex]?.name ?? 'Bot'}'s turn...`}
+                </span>
+              </div>
+            ) : (
+              humanActiveCards.map((card, index) => {
+                const wild = isWildCard(card);
+                const pairedRank = wild ? wildPairings[card.id] : undefined;
+                const isDropTarget = Boolean(
+                  handWildDrag && !wild && !isThreeCard(card) && handWildDrag.overRank === card.rank
+                );
+                const isCoachSuggested = Boolean(
+                  coachMode &&
+                    isHumanTurn &&
+                    coachHint?.cardIds &&
+                    coachHint.cardIds.includes(card.id)
+                );
 
-                  return (
-                    <PlayingCard
-                      key={card.id}
-                      card={card}
-                      overlap={index > 0}
-                      selected={selectedIds.includes(card.id)}
-                      justDrawn={justDrawnIds.includes(card.id)}
-                      coachSuggested={isCoachSuggested}
-                      dataDropRank={!wild ? card.rank : undefined}
-                      pairedBadge={pairedRank ? `→${pairedRank}` : undefined}
-                      dropTargetActive={isDropTarget}
-                      isDragging={handWildDrag?.card.id === card.id}
-                      touchDragEnabled={wild && isHumanTurn && game.turnPhase === 'PLAY'}
-                      onPointerDown={
-                        wild && isHumanTurn && game.turnPhase === 'PLAY'
-                          ? (e) => handleHandWildPointerDown(card, e)
-                          : undefined
-                      }
-                      onClick={() => toggleCardSelect(card.id)}
-                      size="lg"
+                return (
+                  <PlayingCard
+                    key={card.id}
+                    card={card}
+                    overlap={index > 0}
+                    selected={selectedIds.includes(card.id)}
+                    justDrawn={justDrawnIds.includes(card.id)}
+                    coachSuggested={isCoachSuggested}
+                    dataDropRank={!wild ? card.rank : undefined}
+                    pairedBadge={pairedRank ? `→${pairedRank}` : undefined}
+                    dropTargetActive={isDropTarget}
+                    isDragging={handWildDrag?.card.id === card.id}
+                    touchDragEnabled={wild && isHumanTurn && game.turnPhase === 'PLAY'}
+                    onPointerDown={
+                      wild && isHumanTurn && game.turnPhase === 'PLAY'
+                        ? (e) => handleHandWildPointerDown(card, e)
+                        : undefined
+                    }
+                    onClick={() => toggleCardSelect(card.id)}
+                    size="lg"
+                  />
+                );
+              })
+            )}
+          </div>
+
+          {/* Single-Row Bottom Action Bar: Rank (+ Clear) on Left · [Undo] [Meld] + Draw / Discard / Deck on Right (0px vertical shift!) */}
+          {(() => {
+            const showUndoBtn =
+              isHumanTurn && game.turnPhase === 'PLAY' && turnMeldHistory.length > 0;
+            const showMeldBtn =
+              isHumanTurn &&
+              game.turnPhase === 'PLAY' &&
+              (selectedCards.length >= 3 || canOpenImpureBuilderFromPair);
+            const showClearBtn = selectedIds.length > 0;
+            const totalBarBtns =
+              2 + (showClearBtn ? 1 : 0) + (showUndoBtn ? 1 : 0) + (showMeldBtn ? 1 : 0);
+            const btnSizeClass =
+              totalBarBtns <= 3
+                ? 'w-[110px] sm:w-[136px] h-[36px] sm:h-[40px] px-1.5 sm:px-2 text-[11px] sm:text-xs'
+                : 'flex-1 min-w-0 sm:flex-none sm:w-[136px] h-[36px] sm:h-[40px] px-1 sm:px-2 text-[10px] sm:text-xs';
+
+            return (
+              <div
+                data-testid="hand-action-bar"
+                className="flex items-center gap-1 sm:gap-1.5 pt-1"
+              >
+                {/* Left Utility: Rank */}
+                <button
+                  type="button"
+                  data-testid="horizontal-rank-sort-btn"
+                  onClick={() => {
+                    soundFx.playTap();
+                    setSortMode((m) => (m === 'asc' ? 'desc' : 'asc'));
+                  }}
+                  aria-label={sortMode === 'asc' ? t.sortRankAsc : t.sortRankDesc}
+                  title={sortMode === 'asc' ? t.sortRankAsc : t.sortRankDesc}
+                  className={`${btnSizeClass} rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-white/15 active:scale-95 flex items-center justify-center gap-0.5 sm:gap-1 font-extrabold text-slate-200 cursor-pointer transition-all shadow-sm`}
+                >
+                  <span>{fr ? 'Rang' : 'Rank'}</span>
+                  <span className="flex flex-col -space-y-1 shrink-0" aria-hidden="true">
+                    <ChevronUp
+                      className={`w-2.5 h-2.5 sm:w-3 sm:h-3 transition-colors ${
+                        sortMode === 'asc' ? 'text-sky-300' : 'text-slate-600'
+                      }`}
                     />
-                  );
-                })
-              )}
-            </div>
+                    <ChevronDown
+                      className={`w-2.5 h-2.5 sm:w-3 sm:h-3 transition-colors ${
+                        sortMode === 'desc' ? 'text-sky-300' : 'text-slate-600'
+                      }`}
+                    />
+                  </span>
+                </button>
 
-            {/* Bottom-Right Dynamic Slot: Stacked Meld/Undo/Discard during PLAY; Deck/Draw otherwise */}
-            <div className="shrink-0 pb-0.5">
-              {isHumanTurn && game.turnPhase === 'PLAY' ? (
-                <div className="w-[78px] sm:w-[92px] h-[94px] sm:h-[102px] flex flex-col justify-between gap-1">
-                  {/* Top: Meld */}
+                {/* Optional Clear beside Rank */}
+                {showClearBtn && (
                   <button
                     type="button"
-                    onClick={handleMeldSelected}
-                    disabled={selectedCards.length < 3 && !canOpenImpureBuilderFromPair}
-                    className={`flex-1 w-full px-1.5 rounded-lg font-extrabold text-[10.5px] sm:text-xs flex items-center justify-center leading-tight transition-all truncate ${
-                      canMeldNow
-                        ? 'bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 shadow-sm cursor-pointer'
-                        : selectedCards.length >= 3 || canOpenImpureBuilderFromPair
-                          ? 'bg-sky-500/85 hover:bg-sky-400 active:scale-95 text-slate-950 cursor-pointer'
-                          : 'bg-slate-800/85 text-slate-500 border border-white/10 cursor-not-allowed'
-                    }`}
+                    data-testid="action-clear-btn"
+                    onClick={() => setSelectedIds([])}
+                    className={`${btnSizeClass} rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-500/60 font-extrabold text-slate-100 flex items-center justify-center leading-tight cursor-pointer transition-all shadow-sm`}
                   >
-                    <span className="truncate">
-                      {canOpenImpureBuilderFromPair && selectedCards.length === 2
-                        ? '+ Wild'
-                        : `${t.meldBtn}${selectedCards.length > 0 ? ` (${selectedPoints})` : ''}`}
-                    </span>
+                    <span className="truncate">{t.clearSel}</span>
                   </button>
+                )}
 
-                  {/* Middle: Undo */}
+                {/* Flexible spacer separates left utility controls from right-hand turn actions without shifting layout height */}
+                <div
+                  className={totalBarBtns <= 3 ? 'flex-1 min-w-0' : 'hidden sm:block sm:flex-1'}
+                  aria-hidden="true"
+                />
+
+                {/* Contextual Undo — Inline Immediately Left of Meld / Discard / Draw Only When Relevant */}
+                {showUndoBtn && (
                   <button
                     type="button"
+                    data-testid="action-undo-btn"
                     onClick={handleReturnLastTurnMelds}
-                    disabled={turnMeldHistory.length === 0}
                     title={
                       fr
                         ? 'Annuler les dernières cartes placées à ce tour'
                         : 'Undo last placed cards from this turn'
                     }
-                    className={`flex-1 w-full px-1.5 rounded-lg font-extrabold text-[10.5px] sm:text-xs flex items-center justify-center gap-1 leading-tight transition-all ${
-                      turnMeldHistory.length > 0
-                        ? 'bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 shadow-sm cursor-pointer'
-                        : 'bg-slate-800/75 text-slate-500 border border-white/10 cursor-not-allowed'
-                    }`}
+                    className={`${btnSizeClass} rounded-lg bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 border border-amber-200 font-extrabold flex items-center justify-center gap-0.5 sm:gap-1 leading-tight shadow-sm cursor-pointer transition-all`}
                   >
-                    <Undo2 className="w-3 h-3 shrink-0" />
+                    <Undo2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
                     <span className="truncate">
-                      {t.undoBtn}
-                      {turnMeldHistory.length > 0 ? ` (${turnMeldHistory.length})` : ''}
+                      {t.undoBtn} ({turnMeldHistory.length})
                     </span>
                   </button>
+                )}
 
-                  {/* Bottom: Discard 1 (or Keep · End when at last foot card) */}
-                  {humanAtLastFootCard ? (
+                {/* Contextual Meld — Inline Immediately Left of Discard / Draw Only When Relevant */}
+                {showMeldBtn && (
+                  <button
+                    type="button"
+                    data-testid="action-meld-btn"
+                    onClick={handleMeldSelected}
+                    className={`${btnSizeClass} rounded-lg font-extrabold flex flex-col sm:flex-row items-center justify-center sm:gap-1 leading-none shadow-sm cursor-pointer transition-all border ${
+                      canMeldNow
+                        ? 'bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 border-emerald-300'
+                        : 'bg-sky-500/85 hover:bg-sky-400 active:scale-95 text-slate-950 border-sky-300'
+                    }`}
+                  >
+                    {canOpenImpureBuilderFromPair && selectedCards.length === 2 ? (
+                      <span className="truncate">+ Wild</span>
+                    ) : (
+                      <>
+                        <span className="truncate">{t.meldBtn}</span>
+                        <span className="font-mono-num text-[9px] sm:text-[11px] opacity-90">
+                          ({selectedPoints})
+                        </span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {/* Far-Right Primary Turn Button: Draw (+2) -> Discard (PLAY phase) -> Deck (bot turns) */}
+                {isHumanTurn && game.turnPhase === 'PLAY' ? (
+                  humanAtLastFootCard ? (
                     <button
                       type="button"
+                      data-testid="action-discard-btn"
                       onClick={handleKeepLastFootCardPass}
-                      className="flex-1 w-full px-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 active:scale-95 text-white font-extrabold text-[10px] sm:text-[11px] flex items-center justify-center leading-tight transition-all cursor-pointer truncate"
+                      className={`${btnSizeClass} rounded-lg bg-slate-700 hover:bg-slate-600 active:scale-95 text-white border border-white/15 font-extrabold flex items-center justify-center leading-tight transition-all cursor-pointer shadow-sm`}
                     >
-                      {fr ? 'Garder · Fin' : 'Keep · End'}
+                      <span className="truncate">{fr ? 'Garder' : 'Keep·End'}</span>
                     </button>
                   ) : (
                     <button
                       type="button"
+                      data-testid="action-discard-btn"
                       onClick={handleDiscardSelected}
                       disabled={selectedCards.length !== 1}
-                      className={`flex-1 w-full px-1.5 rounded-lg font-extrabold text-[10.5px] sm:text-xs flex items-center justify-center leading-tight transition-all truncate ${
+                      className={`${btnSizeClass} rounded-lg font-extrabold flex items-center justify-center leading-tight transition-all border ${
                         selectedCards.length === 1
-                          ? 'bg-slate-100 hover:bg-white active:scale-95 text-slate-950 shadow-sm cursor-pointer'
-                          : 'bg-slate-800/85 text-slate-500 border border-white/10 cursor-not-allowed'
+                          ? 'bg-slate-100 hover:bg-white active:scale-95 text-slate-950 border-white ring-1 ring-white/60 shadow-sm cursor-pointer'
+                          : 'bg-slate-800/85 text-slate-500 border-white/10 cursor-not-allowed'
                       }`}
                     >
-                      <span className="truncate">{t.discardBtn}</span>
+                      <span className="truncate">{fr ? 'Défausse' : 'Discard'}</span>
                     </button>
-                  )}
-                </div>
-              ) : isHumanTurn && game.turnPhase === 'DRAW' && !personalDecksRemaining ? (
-                /* Empty personal decks during DRAW phase: compact stacked Take Pile + Score Round */
-                <div className="w-[78px] sm:w-[92px] h-[94px] sm:h-[102px] flex flex-col justify-between gap-1.5">
+                  )
+                ) : isHumanTurn && game.turnPhase === 'DRAW' && !personalDecksRemaining ? (
                   <button
                     type="button"
-                    onClick={handleTakePile}
-                    disabled={!pickupCheck.allowed}
-                    className={`flex-1 w-full px-1.5 rounded-xl font-extrabold text-[10.5px] sm:text-xs flex flex-col items-center justify-center leading-tight transition-all ${
-                      pickupCheck.allowed
-                        ? 'bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 shadow-md cursor-pointer'
-                        : 'bg-slate-800/80 text-slate-500 border border-white/10 cursor-not-allowed'
-                    }`}
-                  >
-                    <span className="truncate max-w-full">{t.takePile}</span>
-                    <span className="font-mono-num text-[10px] opacity-85">({game.discardPile.length})</span>
-                  </button>
-                  <button
-                    type="button"
+                    data-testid="action-draw-btn"
                     onClick={handleDrawTwo}
-                    className="flex-1 w-full px-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 font-extrabold text-[10.5px] sm:text-xs flex items-center justify-center gap-1 leading-tight shadow-md cursor-pointer"
+                    className={`${btnSizeClass} rounded-lg bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 border border-amber-200 font-extrabold flex items-center justify-center gap-0.5 sm:gap-1 leading-tight shadow-sm cursor-pointer transition-all`}
                   >
-                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <Sparkles className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
                     <span className="truncate">{fr ? 'Finir' : 'Score'}</span>
                   </button>
-                </div>
-              ) : (
-                /* Personal Draw Pile — Displays bright "Draw" inside the deck during DRAW phase, custom Card Back during other turns */
-                <button
-                  type="button"
-                  onClick={handleDrawTwo}
-                  disabled={!isHumanTurn || game.turnPhase !== 'DRAW'}
-                  aria-label={isHumanTurn && game.turnPhase === 'DRAW' ? t.drawTwo : t.stock}
-                  title={isHumanTurn && game.turnPhase === 'DRAW' ? t.drawTwo : t.stock}
-                  style={
-                    isHumanTurn && game.turnPhase === 'DRAW'
-                      ? undefined
-                      : {
-                          backgroundImage: `repeating-linear-gradient(45deg, ${activeCardBack.patternColor} 0px, ${activeCardBack.patternColor} 2px, transparent 2px, transparent 7px)`,
-                        }
-                  }
-                  className={`relative w-[78px] sm:w-[92px] h-[94px] sm:h-[102px] rounded-xl border-2 flex flex-col items-center justify-center gap-0.5 transition-all shadow-lg ${
-                    isHumanTurn && game.turnPhase === 'DRAW'
-                      ? 'bg-gradient-to-br from-emerald-400 via-emerald-500 to-emerald-700 border-emerald-200 ring-2 ring-emerald-300/80 shadow-emerald-950/60 active:scale-95 cursor-pointer'
-                      : `${activeCardBack.surfaceClass} ${activeCardBack.borderClass} opacity-95 cursor-default`
-                  }`}
-                >
-                  {isHumanTurn && game.turnPhase === 'DRAW' && (
-                    <span className="absolute -top-2 -right-1.5 px-1.5 py-0.5 rounded-full bg-slate-950 border border-emerald-300 text-emerald-300 text-[10px] font-black font-mono-num shadow-md leading-none">
-                      +2
-                    </span>
-                  )}
-                  {isHumanTurn && game.turnPhase === 'DRAW' ? (
-                    <>
-                      <Sparkles className="w-4 h-4 text-slate-950" />
-                      <span className="text-xs sm:text-sm font-black uppercase tracking-tight text-slate-950 leading-none">
-                        {lang === 'fr'
-                          ? 'Piocher'
-                          : lang === 'es'
-                            ? 'Robar'
-                            : lang === 'de'
-                              ? 'Ziehen'
-                              : lang === 'it'
-                                ? 'Pesca'
-                                : 'Draw'}
-                      </span>
-                      <span className="text-[11px] font-extrabold font-mono-num text-slate-950/85 leading-none mt-0.5">
-                        {humanPlayer?.personalDeck?.length ?? 0}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Layers className={`w-4 h-4 sm:w-5 sm:h-5 ${activeCardBack.iconColorClass}`} />
-                      <span className="text-base sm:text-lg font-extrabold font-mono-num text-white leading-none">
-                        {humanPlayer?.personalDeck?.length ?? 0}
-                      </span>
-                      <span className={`text-[9.5px] font-extrabold ${activeCardBack.labelColorClass} leading-tight text-center px-1 truncate max-w-full`}>
-                        {fr ? 'Paquet' : 'Deck'}
-                      </span>
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-          </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="action-draw-btn"
+                    onClick={handleDrawTwo}
+                    disabled={!isHumanTurn || game.turnPhase !== 'DRAW'}
+                    aria-label={isHumanTurn && game.turnPhase === 'DRAW' ? t.drawTwo : t.stock}
+                    title={isHumanTurn && game.turnPhase === 'DRAW' ? t.drawTwo : t.stock}
+                    style={
+                      isHumanTurn && game.turnPhase === 'DRAW'
+                        ? undefined
+                        : {
+                            backgroundImage: `repeating-linear-gradient(45deg, ${activeCardBack.patternColor} 0px, ${activeCardBack.patternColor} 2px, transparent 2px, transparent 7px)`,
+                          }
+                    }
+                    className={`${btnSizeClass} rounded-lg border flex flex-col items-center justify-center gap-0.5 transition-all shadow-sm ${
+                      isHumanTurn && game.turnPhase === 'DRAW'
+                        ? 'bg-gradient-to-br from-emerald-400 via-emerald-500 to-emerald-600 border-emerald-200 ring-1 ring-emerald-300/80 shadow-emerald-950/50 active:scale-95 cursor-pointer'
+                        : `${activeCardBack.surfaceClass} ${activeCardBack.borderClass} opacity-95 cursor-default`
+                    }`}
+                  >
+                    {isHumanTurn && game.turnPhase === 'DRAW' ? (
+                      <>
+                        <span className="flex items-center justify-center gap-0.5 text-[10.5px] sm:text-xs font-black uppercase tracking-tight text-slate-950 leading-none max-w-full">
+                          <Sparkles className="w-3 h-3 shrink-0 text-slate-950" />
+                          <span className="truncate">
+                            {lang === 'fr'
+                              ? 'Piocher'
+                              : lang === 'es'
+                                ? 'Robar'
+                                : lang === 'de'
+                                  ? 'Ziehen'
+                                  : lang === 'it'
+                                    ? 'Pesca'
+                                    : 'Draw'}
+                          </span>
+                        </span>
+                        <span className="text-[9.5px] sm:text-[10px] font-extrabold font-mono-num text-slate-950/85 leading-none">
+                          +2 · {humanPlayer?.personalDeck?.length ?? 0}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="flex items-center justify-center gap-1 leading-none">
+                          <Layers className={`w-3 h-3 shrink-0 ${activeCardBack.iconColorClass}`} />
+                          <span className="text-[11px] sm:text-xs font-extrabold font-mono-num text-white leading-none">
+                            {humanPlayer?.personalDeck?.length ?? 0}
+                          </span>
+                        </span>
+                        <span className={`text-[9px] sm:text-[9.5px] font-extrabold ${activeCardBack.labelColorClass} leading-none truncate max-w-full`}>
+                          {fr ? 'Paquet' : 'Deck'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </div>
         </>)}
       </section>
@@ -6672,6 +6909,48 @@ export default function App() {
                         pts
                       </span>
                     </div>
+
+                    {humanAssessment.holdReason === 'partner_unpicked_foot' && (
+                      <div className="rounded-xl p-3 border text-xs leading-relaxed bg-rose-950/65 border-rose-500/60 text-rose-100">
+                        {fr ? (
+                          <>
+                            <strong>Attention (Pied non ramassé) :</strong> Vous n&apos;avez pas encore pris votre Pied ! Terminer maintenant peut coûter des centaines de points négatifs — répondez <strong>Non</strong> sauf si les adversaires sont dans la même situation.
+                          </>
+                        ) : (
+                          <>
+                            <strong>Warning (Foot not picked up):</strong> You haven&apos;t picked up your Foot yet! Ending now can cost hundreds of negative points — say <strong>No</strong> unless opponents are trapped in the same situation.
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {humanAssessment.holdReason === 'build_more_canastas' && (
+                      <div className="rounded-xl p-3 border text-xs leading-relaxed bg-amber-950/60 border-amber-400/50 text-amber-100">
+                        {fr ? (
+                          <>
+                            <strong>Stratégie :</strong> Il manque encore une Canasta Pure aux adversaires (aucune à 1 carte). Vous pouvez dire <strong>Non</strong> pour continuer et créer plus de Canastas !
+                          </>
+                        ) : (
+                          <>
+                            <strong>Strategy tip:</strong> Opponents are still missing a Pure Canasta (none is 1 card away). Consider saying <strong>No</strong> to keep building more Canastas!
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {humanAssessment.oppPureOneCardAway && humanAssessment.approved && (
+                      <div className="rounded-xl p-3 border text-xs leading-relaxed bg-emerald-950/60 border-emerald-400/55 text-emerald-100">
+                        {fr ? (
+                          <>
+                            <strong>Timing crucial :</strong> Les adversaires ne sont qu&apos;à <strong>1 carte</strong> de compléter une Canasta Pure — répondez <strong>Oui</strong> pour fermer la manche maintenant !
+                          </>
+                        ) : (
+                          <>
+                            <strong>Crucial timing:</strong> Opponents are only <strong>1 card away</strong> from completing a Pure Canasta — say <strong>Yes</strong> to lock in the round now!
+                          </>
+                        )}
+                      </div>
+                    )}
 
                     {humanAssessment.threesInHand > 0 && (
                       <div
@@ -6817,48 +7096,90 @@ export default function App() {
         </div>
       )}
 
-      {/* Foot Pickup Popup Alert for Any Player — Centered Mid-Screen */}
-      {footPopup && (
-        <div
-          className="fixed inset-x-0 top-1/2 -translate-y-1/2 z-40 flex justify-center px-4 pointer-events-none"
-          role="status"
-        >
-          <div className="pointer-events-auto w-full max-w-md rounded-2xl bg-slate-900/95 border-2 border-amber-400 shadow-2xl p-3.5 flex items-center justify-between gap-3 text-slate-100">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <PlayerAvatar player={footPopup.player} size="sm" active />
-              <div className="min-w-0">
-                <div className="text-[11px] font-extrabold uppercase tracking-wide text-amber-300">
-                  {fr ? 'Pied de 11 cartes ramassé !' : '11-Card Foot Picked Up!'}
-                </div>
-                <div className="text-sm font-bold text-white truncate">
-                  <span
-                    className={getPlayerNameColorClass(
-                      resolvePlayerGender(footPopup.player, customPlayers),
-                      footPopup.player.id === currentPlayer?.id
-                    )}
-                  >
-                    {footPopup.playerName}
-                  </span>{' '}
-                  {footPopup.canContinue
-                    ? fr
-                      ? 'continue à jouer maintenant.'
-                      : 'continues playing this turn.'
-                    : fr
-                      ? 'jouera son Pied au prochain tour.'
-                      : `will play ${getPronouns(resolvePlayerGender(footPopup.player)).pos} Foot next turn.`}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setFootPopup(null)}
-              className="min-h-[36px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer shrink-0"
+      {/* Foot Pickup Popup Alert for Any Player — Centered Mid-Screen (with "Pas de classe!" prompt for opposing team on direct play) */}
+      {footPopup && (() => {
+        const showPasDeClassePrompt = footPopup.canContinue && footPopup.teamId !== myTeamId;
+        return (
+          <div
+            className="fixed inset-x-0 top-1/2 -translate-y-1/2 z-40 flex justify-center px-4 pointer-events-none"
+            role="status"
+          >
+            <div
+              className={`pointer-events-auto w-full max-w-md rounded-2xl bg-slate-900/95 border-2 shadow-2xl p-3.5 text-slate-100 space-y-3 ${
+                showPasDeClassePrompt ? 'border-rose-400' : 'border-amber-400'
+              }`}
             >
-              OK
-            </button>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <PlayerAvatar player={footPopup.player} size="sm" active />
+                  <div className="min-w-0">
+                    <div
+                      className={`text-[11px] font-extrabold uppercase tracking-wide ${
+                        showPasDeClassePrompt ? 'text-rose-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {fr ? 'Pied de 11 cartes ramassé !' : '11-Card Foot Picked Up!'}
+                    </div>
+                    <div className="text-sm font-bold text-white leading-snug">
+                      <span
+                        className={getPlayerNameColorClass(
+                          resolvePlayerGender(footPopup.player, customPlayers),
+                          footPopup.player.id === currentPlayer?.id
+                        )}
+                      >
+                        {footPopup.playerName}
+                      </span>{' '}
+                      {footPopup.canContinue
+                        ? fr
+                          ? 'continue à jouer tout de suite !'
+                          : 'continues playing right away!'
+                        : fr
+                          ? 'jouera son Pied au prochain tour.'
+                          : `will play ${getPronouns(resolvePlayerGender(footPopup.player)).pos} Foot next turn.`}
+                    </div>
+                  </div>
+                </div>
+                {!showPasDeClassePrompt && (
+                  <button
+                    type="button"
+                    onClick={() => setFootPopup(null)}
+                    className="min-h-[36px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer shrink-0"
+                  >
+                    OK
+                  </button>
+                )}
+              </div>
+
+              {showPasDeClassePrompt && (
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSendTableReaction('pas_de_classe', true);
+                      if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
+                      setFootPopup(null);
+                    }}
+                    className="flex-1 min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 hover:from-rose-400 hover:to-amber-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 cursor-pointer transition-all"
+                  >
+                    <span className="text-base leading-none" aria-hidden="true">😤</span>
+                    <span>{fr ? 'Pas de classe !' : 'Pas de classe!'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
+                      setFootPopup(null);
+                    }}
+                    className="min-h-[42px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-slate-200 font-bold text-xs cursor-pointer shrink-0"
+                  >
+                    OK
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Choice Prompt: Start New Meld vs Add to Completed Canasta */}
       {pendingMeldChoiceRanks && (
@@ -7147,7 +7468,7 @@ export default function App() {
             feltThemeId={feltTheme}
             youTeamName={formatTeamLabelWithRoster(
               game.teamNames?.[myTeamId],
-              humanPlayer?.name ?? 'Player 1',
+              humanPlayer?.name ?? getDefaultFallbackHumanName(),
               partnerPlayer?.name ?? 'Partner'
             )}
             oppTeamName={formatTeamLabelWithRoster(
@@ -7282,11 +7603,6 @@ export default function App() {
           setSupportModalOpen(true);
         }}
         onClose={() => setThemeModalOpen(false)}
-      />
-      <CommunityModal
-        open={communityModalOpen}
-        lang={lang}
-        onClose={() => setCommunityModalOpen(false)}
       />
       <SupportDevelopmentModal
         open={supportModalOpen}

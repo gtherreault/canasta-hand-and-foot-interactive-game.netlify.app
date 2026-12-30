@@ -90,6 +90,7 @@ export interface TableActionEvent {
   teamId: TeamId;
   textEn: string;
   textFr: string;
+  directContinuation?: boolean;
 }
 
 export interface PlayerLeftoverInfo {
