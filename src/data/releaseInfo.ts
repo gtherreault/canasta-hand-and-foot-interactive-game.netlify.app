@@ -65,17 +65,18 @@ export function loadReleaseInfo(defaultInfo: ReleaseInfo = getDefaultReleaseInfo
 
     const normalized = normalizeReleaseInfo(parsed, defaultInfo);
     const savedBaseBuild = Number(parsed.baseBuildNumber);
+    const hasNewerBuild =
+      Number.isFinite(savedBaseBuild) && defaultInfo.buildNumber > savedBaseBuild;
     // If a newer build has shipped since the admin last saved an override,
-    // advance the build number automatically so new builds never look stale.
-    const buildNumber =
-      Number.isFinite(savedBaseBuild) && defaultInfo.buildNumber > savedBaseBuild
-        ? Math.max(defaultInfo.buildNumber, normalized.buildNumber)
-        : normalized.buildNumber;
+    // advance both the build number and build date automatically.
+    const buildNumber = hasNewerBuild
+      ? Math.max(defaultInfo.buildNumber, normalized.buildNumber)
+      : normalized.buildNumber;
 
     return {
       version: normalized.version,
       buildNumber,
-      date: normalized.date,
+      date: hasNewerBuild ? defaultInfo.date : normalized.date,
     };
   } catch {
     return defaultInfo;

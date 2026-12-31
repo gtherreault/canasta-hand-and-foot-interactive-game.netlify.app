@@ -54,12 +54,12 @@ test('saveReleaseInfoOverride persists edits and advances when a newer build shi
     date: '26/12/26',
   });
 
-  // When a newer build (Build 002) ships, buildNumber advances automatically while preserving custom date
-  const baseBuild2 = { version: 'v1.05', buildNumber: 2, date: '25/12/26' };
+  // When a newer build (Build 002) ships, both buildNumber and date advance automatically
+  const baseBuild2 = { version: 'v1.05', buildNumber: 2, date: '31/12/26' };
   assert.deepEqual(loadReleaseInfo(baseBuild2), {
     version: 'v1.05',
     buildNumber: 2,
-    date: '26/12/26',
+    date: '31/12/26',
   });
 
   // Reset restores defaults
