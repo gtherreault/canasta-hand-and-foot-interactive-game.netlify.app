@@ -15,7 +15,7 @@ import {
   Users,
   Wifi,
 } from 'lucide-react';
-import { Language } from '../types/canasta';
+import { BotSkillLevel, Language } from '../types/canasta';
 import { PlayerRosterEntry } from '../data/players';
 import { SavedTeamName } from '../data/savedTeams';
 import {
@@ -27,6 +27,7 @@ import {
   CupPlayoffSeriesBestOf,
   CupRegularFixture,
   QUICK_LEAGUE_DEFAULTS,
+  QUICK_LEAGUE_DIFFICULTIES,
   advanceSequentialBotFixtures,
   advanceSequentialBotPlayoffGames,
   buildCupLeagueReportHtml,
@@ -34,9 +35,13 @@ import {
   computeHockeyStandings,
   createCupLeagueSeason,
   createDefaultQuickGameLeague,
+  ensureQuickGameLeagueForDifficulty,
+  findQuickLeagueForDifficulty,
   getBlockingMatchdayForBotFixture,
   getCupLeagueDivision,
   getNextHumanCupMatchContext,
+  getQuickDifficultyLabel,
+  getQuickLeagueDifficulty,
   hasHumanTeamsInLeague,
   isBotFixtureUnlocked,
   isBotPlayoffGameUnlocked,
@@ -45,6 +50,7 @@ import {
   isRegularSeasonComplete,
   recordPlayoffGameResult,
   recordRegularFixtureResult,
+  saveLastQuickDifficulty,
   simulateBotRegularFixtures,
   simulateRimouskiCupMatch,
   startPlayoffsForLeague,
@@ -188,15 +194,23 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     onSelectLeagueId(list[0]?.id ?? null);
   };
 
-  const handleCreateQuickGameSeason = () => {
-    const existingQuickCount = leagues.filter((l) => isQuickGameLeague(l)).length;
+  const handleCreateQuickGameSeason = (targetDifficulty?: BotSkillLevel) => {
+    const level: BotSkillLevel =
+      targetDifficulty ?? (activeLeague ? getQuickLeagueDifficulty(activeLeague) : null) ?? 'beginner';
+    const existingSameLevelCount = leagues.filter((l) => {
+      const d = getQuickLeagueDifficulty(l);
+      if (d === level) return true;
+      return level === 'beginner' && isQuickGameLeague(l) && d === null;
+    }).length;
     const created = createDefaultQuickGameLeague({
       lang,
       savedTeams: savedTeamNames,
       availableRoster,
       currentHumanName,
-      seasonNumber: existingQuickCount + 1,
+      difficulty: level,
+      seasonNumber: existingSameLevelCount + 1,
     });
+    saveLastQuickDifficulty(level);
     onSaveLeague(created);
     setActiveDivision('solo');
     onSelectLeagueId(created.id);
@@ -206,6 +220,128 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
       fr
         ? `Nouvelle ${created.name} créée (8 équipes · 12 matchs · Top 4, 3 de 5) !`
         : `${created.name} created (8 teams · 12 games · Top 4 Best of 5)!`
+    );
+  };
+
+  const handleSelectQuickLevel = (level: BotSkillLevel) => {
+    saveLastQuickDifficulty(level);
+    setConfirmDeleteId(null);
+    setManualScoreKey(null);
+    setCreating(false);
+    setActiveDivision('solo');
+    setSubView('standings');
+
+    const existing = findQuickLeagueForDifficulty(leagues, level, { includeCompleted: true });
+    if (existing) {
+      onSelectLeagueId(existing.id);
+      return;
+    }
+
+    const ensured = ensureQuickGameLeagueForDifficulty(leagues, level, {
+      lang,
+      savedTeams: savedTeamNames,
+      availableRoster,
+      currentHumanName,
+    });
+    onSaveLeague(ensured.league);
+    onSelectLeagueId(ensured.league.id);
+  };
+
+  const renderQuickLevelBar = () => {
+    if (activeDivision !== 'solo') return null;
+    const activeQuickDiff =
+      activeLeague && isQuickGameLeague(activeLeague)
+        ? getQuickLeagueDifficulty(activeLeague) ?? 'beginner'
+        : null;
+
+    const pillStyles: Record<BotSkillLevel, { active: string; idle: string }> = {
+      beginner: {
+        active: 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-sm',
+        idle: 'bg-slate-950/75 text-emerald-200 border-emerald-400/30 hover:bg-emerald-950/60',
+      },
+      intermediate: {
+        active: 'bg-sky-400 text-slate-950 border-sky-300 shadow-sm',
+        idle: 'bg-slate-950/75 text-sky-200 border-sky-400/30 hover:bg-sky-950/60',
+      },
+      expert: {
+        active: 'bg-purple-400 text-slate-950 border-purple-300 shadow-sm',
+        idle: 'bg-slate-950/75 text-purple-200 border-purple-400/30 hover:bg-purple-950/60',
+      },
+      guru: {
+        active: 'bg-amber-400 text-slate-950 border-amber-300 shadow-sm',
+        idle: 'bg-slate-950/75 text-amber-200 border-amber-400/30 hover:bg-amber-950/60',
+      },
+    };
+
+    return (
+      <div
+        data-testid="quick-standings-level-bar"
+        className="rounded-xl bg-slate-950/65 border border-white/10 p-1.5 sm:p-2 space-y-1 sm:space-y-1.5"
+      >
+        <div className="flex items-center justify-between gap-2 px-1 text-[10px] sm:text-[10.5px] font-bold text-slate-400">
+          <span className="uppercase tracking-wider whitespace-nowrap">
+            {fr ? 'Classements Rapides' : 'Quick Standings'}
+          </span>
+          <span className="font-mono-num text-slate-500 whitespace-nowrap">
+            {fr ? '8 éq. · 12 matchs' : '8 Teams · 12 Games'}
+          </span>
+        </div>
+        <div className="grid grid-cols-4 gap-1 sm:gap-1.5">
+          {QUICK_LEAGUE_DIFFICULTIES.map((level) => {
+            const leagueForLevel = findQuickLeagueForDifficulty(leagues, level, {
+              includeCompleted: true,
+            });
+            const isSelected = activeQuickDiff === level;
+            const humanRow = leagueForLevel
+              ? computeHockeyStandings(leagueForLevel).find((r) => r.team.type === 'human')
+              : null;
+            const progressTag = !leagueForLevel
+              ? fr
+                ? 'Nouveau'
+                : 'New'
+              : leagueForLevel.status === 'COMPLETED'
+                ? fr
+                  ? 'Coupe ✓'
+                  : 'Cup ✓'
+                : leagueForLevel.status === 'PLAYOFFS'
+                  ? fr
+                    ? 'Séries'
+                    : 'Playoffs'
+                  : `${humanRow?.gp ?? 0}/${leagueForLevel.matchesPerTeam}`;
+            const fullLabel = getQuickDifficultyLabel(level, lang);
+            const compactLabel =
+              level === 'intermediate' ? (fr ? 'Interm.' : 'Interm.') : fullLabel;
+
+            return (
+              <button
+                key={level}
+                type="button"
+                data-testid={`standings-quick-level-${level}`}
+                onClick={() => handleSelectQuickLevel(level)}
+                aria-pressed={isSelected}
+                title={fullLabel}
+                className={`min-h-[36px] sm:min-h-[40px] px-1 py-1 sm:py-1.5 rounded-lg border text-center flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                  isSelected ? pillStyles[level].active : pillStyles[level].idle
+                }`}
+              >
+                <span className="text-[11px] sm:text-xs font-extrabold leading-tight sm:hidden">
+                  {compactLabel}
+                </span>
+                <span className="text-[11px] sm:text-xs font-extrabold leading-tight hidden sm:inline">
+                  {fullLabel}
+                </span>
+                <span
+                  className={`text-[9.5px] font-mono-num leading-none ${
+                    isSelected ? 'text-slate-900/80 font-bold' : 'text-slate-400'
+                  }`}
+                >
+                  {progressTag}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
     );
   };
 
@@ -586,14 +722,14 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     <div
       role="tablist"
       aria-label={fr ? 'Division de ligue' : 'League division'}
-      className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-950 border border-white/10 p-1"
+      className="grid grid-cols-2 gap-1 rounded-xl bg-slate-950 border border-white/10 p-0.5 sm:p-1"
     >
       <button
         type="button"
         role="tab"
         aria-selected={activeDivision === 'solo'}
         onClick={() => handleSelectDivision('solo')}
-        className={`min-h-[40px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+        className={`min-h-[34px] sm:min-h-[40px] px-2.5 sm:px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
           activeDivision === 'solo'
             ? 'bg-amber-400 text-slate-950'
             : 'text-slate-300 hover:text-white hover:bg-white/5'
@@ -610,7 +746,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
         role="tab"
         aria-selected={activeDivision === 'friends'}
         onClick={() => handleSelectDivision('friends')}
-        className={`min-h-[40px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+        className={`min-h-[34px] sm:min-h-[40px] px-2.5 sm:px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
           activeDivision === 'friends'
             ? 'bg-emerald-400 text-slate-950'
             : 'text-slate-300 hover:text-white hover:bg-white/5'
@@ -1013,6 +1149,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     return (
       <div className="p-4 overflow-y-auto flex-1 space-y-4">
         {renderDivisionTabs()}
+        {renderQuickLevelBar()}
         <div className="rounded-2xl bg-slate-950/75 border border-white/10 p-6 sm:p-8 text-center max-w-xl mx-auto space-y-3">
           <div className="w-11 h-11 rounded-xl bg-white/5 border border-white/10 mx-auto flex items-center justify-center">
             {isFriendsTab ? (
@@ -1044,7 +1181,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
               <button
                 type="button"
                 data-testid="create-quick-league-btn"
-                onClick={handleCreateQuickGameSeason}
+                onClick={() => handleCreateQuickGameSeason('beginner')}
                 className="min-h-[44px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer"
               >
                 <Trophy className="w-4 h-4" />
@@ -1367,12 +1504,15 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
   };
 
   return (
-    <div className="p-4 overflow-y-auto flex-1 space-y-4">
+    <div className="p-2.5 sm:p-4 overflow-y-auto flex-1 space-y-2.5 sm:space-y-3.5">
       {/* Division Switcher (Solo Practice vs Friends Championship) */}
       {renderDivisionTabs()}
 
-      {/* League Switcher & Action Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+      {/* 4-Level Quick Game Standings Switcher (Solo Practice) */}
+      {renderQuickLevelBar()}
+
+      {/* League Switcher & Action Bar (single compact row on mobile) */}
+      <div className="flex items-center justify-between gap-1.5 sm:gap-2.5">
         <select
           value={activeLeague.id}
           onChange={(e) => {
@@ -1380,7 +1520,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
             setConfirmDeleteId(null);
           }}
           aria-label={fr ? 'Choisir une ligue Coupe Canasta' : 'Select Canasta Cup League'}
-          className="w-full sm:w-auto sm:min-w-[210px] sm:max-w-[280px] min-h-[42px] px-3 rounded-xl bg-slate-950 border border-amber-400/40 text-sm font-extrabold text-amber-200 cursor-pointer"
+          className="flex-1 min-w-0 sm:flex-none sm:min-w-[210px] sm:max-w-[280px] min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 rounded-xl bg-slate-950 border border-amber-400/40 text-xs sm:text-sm font-extrabold text-amber-200 cursor-pointer truncate"
         >
           {divisionLeagues.map((lg) => (
             <option key={lg.id} value={lg.id} className="bg-slate-950 text-white">
@@ -1389,14 +1529,24 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
           ))}
         </select>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => openCreator(activeDivision)}
-            className="min-h-[38px] px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/45 text-emerald-200 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/45 text-emerald-200 text-xs font-extrabold flex items-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            title={
+              isFriendsLeague
+                ? fr
+                  ? 'Nouveau Championnat'
+                  : 'New Championship'
+                : fr
+                  ? 'Nouvelle Ligue Solo'
+                  : 'New Solo League'
+            }
           >
             <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>
+            <span className="sm:hidden">{fr ? 'Nouv.' : 'New'}</span>
+            <span className="hidden sm:inline">
               {isFriendsLeague
                 ? fr
                   ? 'Nouveau Championnat'
@@ -1410,10 +1560,12 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
           <button
             type="button"
             onClick={() => openAndPrintReportHtml(buildCupLeagueReportHtml(activeLeague, lang))}
-            className="min-h-[38px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="min-w-[36px] min-h-[36px] sm:min-h-[38px] px-2 sm:px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            aria-label={fr ? 'Imprimer cette ligue' : 'Print this league'}
+            title={fr ? 'Imprimer' : 'Print'}
           >
             <Printer className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span>{fr ? 'Imprimer' : 'Print'}</span>
+            <span className="hidden sm:inline">{fr ? 'Imprimer' : 'Print'}</span>
           </button>
 
           {confirmDeleteId === activeLeague.id ? (
@@ -1423,51 +1575,55 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                 onDeleteLeague(activeLeague.id);
                 setConfirmDeleteId(null);
               }}
-              className="min-h-[38px] px-3 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
             >
-              {fr ? 'Confirmer Suppression' : 'Confirm Delete'}
+              <span className="sm:hidden">{fr ? 'Confirmer' : 'Confirm'}</span>
+              <span className="hidden sm:inline">
+                {fr ? 'Confirmer Suppression' : 'Confirm Delete'}
+              </span>
             </button>
           ) : (
             <button
               type="button"
               onClick={() => setConfirmDeleteId(activeLeague.id)}
-              className="min-h-[38px] px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-w-[36px] min-h-[36px] sm:min-h-[38px] px-2 sm:px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               aria-label={fr ? 'Supprimer cette ligue' : 'Delete this league'}
+              title={fr ? 'Supprimer' : 'Delete'}
             >
               <Trash2 className="w-3.5 h-3.5 shrink-0" />
-              <span>{fr ? 'Supprimer' : 'Delete'}</span>
+              <span className="hidden sm:inline">{fr ? 'Supprimer' : 'Delete'}</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Quick Game League / Next Solo Match Quick-Launch Strip */}
+      {/* Quick Game League / Next Solo Match Quick-Launch Strip (compact single row) */}
       {!isFriendsLeague && (nextHumanSoloMatch || (isActiveQuickLeague && activeLeague.status === 'COMPLETED')) && (
         <div
           data-testid="cup-next-match-banner"
-          className="rounded-xl border border-emerald-400/35 bg-emerald-950/30 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
+          className="rounded-xl border border-emerald-400/35 bg-emerald-950/30 px-3 py-2 sm:px-3.5 sm:py-2.5 flex items-center justify-between gap-2.5"
         >
           {nextHumanSoloMatch ? (
             <>
               <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2 flex-wrap text-xs font-extrabold text-emerald-200">
-                  <span>
+                <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-extrabold text-emerald-200 truncate">
+                  <span className="truncate">
                     {isActiveQuickLeague
                       ? fr
-                        ? 'Suivi automatique · Partie Rapide'
-                        : 'Auto-Tracked · Quick Game'
+                        ? 'Partie Rapide'
+                        : 'Quick Game'
                       : fr
                         ? 'Prochain match'
                         : 'Next Match'}
                   </span>
-                  <span aria-hidden="true" className="text-emerald-500/60">
+                  <span aria-hidden="true" className="text-emerald-500/60 shrink-0">
                     ·
                   </span>
-                  <span className="text-white">{nextHumanSoloMatch.label}</span>
+                  <span className="text-white shrink-0">{nextHumanSoloMatch.label}</span>
                 </div>
                 <div className="text-xs text-slate-200 truncate">
                   <span className="font-bold text-white">{nextHumanSoloMatch.homeTeamName}</span>
-                  <span className="text-slate-400 mx-1.5">vs</span>
+                  <span className="text-slate-400 mx-1">vs</span>
                   <span className="font-bold text-white">{nextHumanSoloMatch.awayTeamName}</span>
                 </div>
               </div>
@@ -1475,98 +1631,97 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                 type="button"
                 data-testid="cup-play-next-match-btn"
                 onClick={() => onPlaySoloCupMatch(nextHumanSoloMatch)}
-                className="min-h-[38px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                className="min-h-[34px] sm:min-h-[38px] px-3 sm:px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >
                 <Play className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true" />
-                <span>{fr ? 'Jouer ce match' : 'Play Next Match'}</span>
+                <span className="sm:hidden">{fr ? 'Jouer' : 'Play'}</span>
+                <span className="hidden sm:inline">{fr ? 'Jouer ce match' : 'Play Next Match'}</span>
               </button>
             </>
           ) : (
             <>
-              <div className="min-w-0 text-xs text-emerald-100">
+              <div className="min-w-0 text-xs text-emerald-100 truncate">
                 <span className="font-extrabold">
-                  {fr ? 'Saison Partie Rapide terminée !' : 'Quick Game League Season Complete!'}
+                  {fr ? 'Saison Rapide terminée !' : 'Quick Season Complete!'}
                 </span>{' '}
-                <span className="text-slate-300">
+                <span className="hidden sm:inline text-slate-300">
                   {fr
-                    ? 'Lancez une nouvelle saison 8 équipes · 12 matchs ou créez votre ligue personnalisée.'
-                    : 'Start a fresh 8-team, 12-game season or customize your own league.'}
+                    ? 'Lancez une nouvelle saison 8 équipes · 12 matchs.'
+                    : 'Start a fresh 8-team, 12-game season.'}
                 </span>
               </div>
               <button
                 type="button"
                 data-testid="new-quick-season-btn"
-                onClick={handleCreateQuickGameSeason}
-                className="min-h-[38px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                onClick={() => handleCreateQuickGameSeason()}
+                className="min-h-[34px] sm:min-h-[38px] px-3 sm:px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{fr ? 'Nouvelle Saison Rapide' : 'New Quick Season'}</span>
+                <span className="sm:hidden">{fr ? 'Nouvelle' : 'New Season'}</span>
+                <span className="hidden sm:inline">
+                  {fr ? 'Nouvelle Saison Rapide' : 'New Quick Season'}
+                </span>
               </button>
             </>
           )}
         </div>
       )}
 
-      {/* Season Summary Strip (unboxed clean metadata) */}
-      <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-slate-300 border-b border-white/10 pb-3">
-        <div className="flex items-center gap-2 flex-wrap">
+      {/* Season Summary Strip + Sub-view Tabs */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-300 border-b border-white/10 pb-2 sm:pb-2.5">
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap text-[11px] sm:text-xs leading-tight">
           <span className={`font-extrabold ${isFriendsLeague ? 'text-emerald-300' : 'text-amber-300'}`}>
             {isFriendsLeague
               ? fr
                 ? 'Championnat Amis'
-                : 'Friends Championship'
+                : 'Friends'
               : isActiveQuickLeague
-                ? fr
-                  ? 'Ligue Partie Rapide'
-                  : 'Quick Game League'
+                ? (() => {
+                    const diff = getQuickLeagueDifficulty(activeLeague);
+                    return diff ? getQuickDifficultyLabel(diff, lang) : fr ? 'Rapide' : 'Quick';
+                  })()
                 : fr
-                  ? 'Pratique Solo'
-                  : 'Solo Practice'}
+                  ? 'Solo'
+                  : 'Solo'}
           </span>
           <span aria-hidden="true" className="text-slate-600">
             ·
           </span>
-          <span className="font-extrabold text-white">
+          <span className="font-bold text-white">
             {activeLeague.status === 'COMPLETED'
               ? fr
-                ? 'Saison Terminée'
-                : 'Season Complete'
+                ? 'Terminée'
+                : 'Complete'
               : activeLeague.status === 'PLAYOFFS'
                 ? fr
-                  ? 'Séries Coupe'
-                  : 'Cup Playoffs'
+                  ? 'Séries'
+                  : 'Playoffs'
                 : fr
-                  ? 'Saison Régulière'
-                  : 'Regular Season'}
+                  ? 'Régulière'
+                  : 'Regular'}
           </span>
           <span aria-hidden="true" className="text-slate-600">
             ·
           </span>
-          <span className="font-mono-num">
-            {activeLeague.teams.length} {fr ? 'équipes' : 'teams'}
+          <span className="font-mono-num text-slate-300">
+            {completedRegularCount}/{totalRegularCount} {fr ? 'matchs' : 'games'}
           </span>
           <span aria-hidden="true" className="text-slate-600">
             ·
           </span>
-          <span className="font-mono-num">
-            {activeLeague.matchesPerTeam} {fr ? 'matchs/éq.' : 'games/team'} ({completedRegularCount}/{totalRegularCount})
-          </span>
-          <span aria-hidden="true" className="text-slate-600">
-            ·
-          </span>
-          <span>
+          <span className="text-slate-400">
             {fr
-              ? `Top ${activeLeague.playoffTeamCount} en séries (${activeLeague.playoffBestOf === 1 ? '1 match' : `3 de ${activeLeague.playoffBestOf}`})`
-              : `Top ${activeLeague.playoffTeamCount} Semis (${activeLeague.playoffBestOf === 1 ? '1-game' : `Best of ${activeLeague.playoffBestOf}`})`}
+              ? `Top ${activeLeague.playoffTeamCount} (${activeLeague.playoffBestOf === 1 ? '1m' : `3/${activeLeague.playoffBestOf}`})`
+              : `Top ${activeLeague.playoffTeamCount} (Bo${activeLeague.playoffBestOf})`}
           </span>
         </div>
 
         {/* Sub-view Segmented Control */}
-        <div className="inline-flex rounded-xl bg-slate-950 border border-white/10 p-0.5">
+        <div className="grid grid-cols-3 w-full sm:w-auto sm:inline-flex rounded-xl bg-slate-950 border border-white/10 p-0.5">
           <button
             type="button"
             onClick={() => setSubView('standings')}
-            className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+            className={`min-h-[30px] sm:min-h-[34px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
               subView === 'standings'
                 ? 'bg-amber-400 text-slate-950'
                 : 'text-slate-300 hover:text-white'
@@ -1577,7 +1732,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
           <button
             type="button"
             onClick={() => setSubView('schedule')}
-            className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+            className={`min-h-[30px] sm:min-h-[34px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
               subView === 'schedule'
                 ? 'bg-amber-400 text-slate-950'
                 : 'text-slate-300 hover:text-white'
@@ -1588,13 +1743,13 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
           <button
             type="button"
             onClick={() => setSubView('playoffs')}
-            className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+            className={`min-h-[30px] sm:min-h-[34px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
               subView === 'playoffs'
                 ? 'bg-amber-400 text-slate-950'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            {fr ? 'Séries Coupe' : 'Cup Playoffs'}
+            {fr ? 'Séries' : 'Playoffs'}
           </button>
         </div>
       </div>
@@ -1657,26 +1812,26 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
 
       {/* VIEW 1: HOCKEY LEAGUE STANDINGS TABLE */}
       {subView === 'standings' && (
-        <div className="space-y-3">
+        <div className="space-y-2.5 sm:space-y-3">
           <div className="rounded-xl bg-slate-950/85 border border-white/10 overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[700px]">
+            <table className="w-full text-left border-collapse md:min-w-[680px]">
               <thead>
-                <tr className="border-b border-white/10 text-[11px] font-extrabold text-slate-400 bg-slate-900/70">
-                  <th className="py-2.5 px-3 text-center w-10">RK</th>
-                  <th className="py-2.5 px-3">{fr ? 'Équipe' : 'Team'}</th>
-                  <th className="py-2.5 px-2 text-right font-mono-num">GP</th>
-                  <th className="py-2.5 px-2 text-right font-mono-num">W</th>
-                  <th className="py-2.5 px-2 text-right font-mono-num">L</th>
-                  <th className="py-2.5 px-2 text-right font-mono-num">T</th>
-                  <th className="py-2.5 px-2.5 text-right font-mono-num text-amber-300">PTS</th>
-                  <th className="py-2.5 px-2 text-right font-mono-num">PF</th>
-                  <th className="py-2.5 px-2 text-right font-mono-num">PA</th>
-                  <th className="py-2.5 px-2.5 text-right font-mono-num">DIFF</th>
-                  <th className="py-2.5 px-2 text-center font-mono-num">STRK</th>
-                  <th className="py-2.5 px-3 text-center font-mono-num">L5</th>
+                <tr className="border-b border-white/10 text-[10px] sm:text-[11px] font-extrabold text-slate-400 bg-slate-900/70">
+                  <th className="py-2 sm:py-2.5 px-1.5 sm:px-3 text-center w-7 sm:w-10">RK</th>
+                  <th className="py-2 sm:py-2.5 px-1.5 sm:px-3">{fr ? 'Équipe' : 'Team'}</th>
+                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num">GP</th>
+                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num">W</th>
+                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num">L</th>
+                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num">T</th>
+                  <th className="py-2 sm:py-2.5 px-1.5 sm:px-2.5 text-right font-mono-num text-amber-300">PTS</th>
+                  <th className="hidden md:table-cell py-2.5 px-2 text-right font-mono-num">PF</th>
+                  <th className="hidden md:table-cell py-2.5 px-2 text-right font-mono-num">PA</th>
+                  <th className="py-2 sm:py-2.5 px-1.5 sm:px-2.5 text-right font-mono-num">DIFF</th>
+                  <th className="hidden md:table-cell py-2.5 px-2 text-center font-mono-num">STRK</th>
+                  <th className="hidden md:table-cell py-2.5 px-3 text-center font-mono-num">L5</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/5 text-xs">
+              <tbody className="divide-y divide-white/5 text-[11px] sm:text-xs">
                 {standings.map((row) => {
                   const showCutoffBelow =
                     row.rank === activeLeague.playoffTeamCount &&
@@ -1686,17 +1841,19 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                   return (
                     <React.Fragment key={row.team.id}>
                       <tr className="hover:bg-white/[0.03] transition-colors">
-                        <td className="py-2.5 px-3 text-center font-mono-num font-extrabold text-slate-300">
+                        <td className="py-1.5 sm:py-2.5 px-1.5 sm:px-3 text-center font-mono-num font-extrabold text-slate-300">
                           {row.rank}
                         </td>
-                        <td className="py-2.5 px-3">
-                          <div className="flex items-center gap-1.5 font-extrabold text-white">
-                            {isChamp && <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" />}
-                            <span>{row.team.name}</span>
+                        <td className="py-1.5 sm:py-2.5 px-1.5 sm:px-3 max-w-[132px] sm:max-w-none">
+                          <div className="flex items-center gap-1 font-extrabold text-white truncate">
+                            {isChamp && <Trophy className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-300 shrink-0" />}
+                            <span className="truncate">{row.team.name}</span>
                           </div>
-                          <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5">
-                            <span>{row.team.players.join(' & ')}</span>
-                            <span aria-hidden="true">·</span>
+                          <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 flex items-center gap-1 truncate">
+                            <span className="truncate hidden sm:inline">
+                              {row.team.players.join(' & ')}
+                            </span>
+                            <span aria-hidden="true" className="hidden sm:inline">·</span>
                             <span
                               className={
                                 row.team.type === 'human'
@@ -1708,29 +1865,29 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                             </span>
                           </div>
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-slate-300">
+                        <td className="py-1.5 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num tabular-nums text-slate-300">
                           {row.gp}
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-emerald-300 font-bold">
+                        <td className="py-1.5 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num tabular-nums text-emerald-300 font-bold">
                           {row.w}
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-rose-300">
+                        <td className="py-1.5 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num tabular-nums text-rose-300">
                           {row.l}
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-slate-300">
+                        <td className="py-1.5 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num tabular-nums text-slate-300">
                           {row.t}
                         </td>
-                        <td className="py-2.5 px-2.5 text-right font-mono-num tabular-nums font-black text-amber-300 text-sm">
+                        <td className="py-1.5 sm:py-2.5 px-1.5 sm:px-2.5 text-right font-mono-num tabular-nums font-black text-amber-300 text-xs sm:text-sm">
                           {row.pts}
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-slate-300">
+                        <td className="hidden md:table-cell py-2.5 px-2 text-right font-mono-num tabular-nums text-slate-300">
                           {row.pf.toLocaleString()}
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono-num tabular-nums text-slate-400">
+                        <td className="hidden md:table-cell py-2.5 px-2 text-right font-mono-num tabular-nums text-slate-400">
                           {row.pa.toLocaleString()}
                         </td>
                         <td
-                          className={`py-2.5 px-2.5 text-right font-mono-num tabular-nums font-bold ${
+                          className={`py-1.5 sm:py-2.5 px-1.5 sm:px-2.5 text-right font-mono-num tabular-nums font-bold ${
                             row.diff > 0
                               ? 'text-emerald-300'
                               : row.diff < 0
@@ -1742,7 +1899,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                           {row.diff.toLocaleString()}
                         </td>
                         <td
-                          className={`py-2.5 px-2 text-center font-mono-num tabular-nums font-bold ${
+                          className={`hidden md:table-cell py-2.5 px-2 text-center font-mono-num tabular-nums font-bold ${
                             row.streak.startsWith('W')
                               ? 'text-emerald-300'
                               : row.streak.startsWith('L')
@@ -1752,7 +1909,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                         >
                           {row.streak}
                         </td>
-                        <td className="py-2.5 px-3 text-center font-mono-num tabular-nums text-slate-300">
+                        <td className="hidden md:table-cell py-2.5 px-3 text-center font-mono-num tabular-nums text-slate-300">
                           {row.last5}
                         </td>
                       </tr>
@@ -1760,11 +1917,11 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                         <tr>
                           <td
                             colSpan={12}
-                            className="py-1.5 px-3 bg-amber-500/10 border-y border-dashed border-amber-400/50 text-[10px] font-extrabold text-amber-300 text-left sm:text-center tracking-wide"
+                            className="py-1.5 px-2.5 sm:px-3 bg-amber-500/10 border-y border-dashed border-amber-400/50 text-[10px] font-extrabold text-amber-300 text-center tracking-wide"
                           >
                             {fr
-                              ? `Ligne des séries — Top ${activeLeague.playoffTeamCount} qualifiés pour la Coupe Canasta`
-                              : `Playoff Cutoff Line — Top ${activeLeague.playoffTeamCount} qualify for Canasta Cup Playoffs`}
+                              ? `Ligne des séries — Top ${activeLeague.playoffTeamCount} qualifiés`
+                              : `Playoff Cutoff — Top ${activeLeague.playoffTeamCount} qualify`}
                           </td>
                         </tr>
                       )}

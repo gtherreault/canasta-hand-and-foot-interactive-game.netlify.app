@@ -111,17 +111,23 @@ import {
   hasCompletedCloudFreshStartForUid,
   markCloudFreshStartCompletedForUid,
 } from './data/freshStart';
+import { QuickGameDifficultyModal } from './components/QuickGameDifficultyModal';
 import {
   ActiveCupMatchContext,
   CupLeagueSeason,
   completeCupLeagueMatchAndAdvance,
   createDefaultQuickGameLeague,
   ensureDefaultQuickGameLeague,
+  ensureQuickGameLeagueForDifficulty,
+  findQuickLeagueForDifficulty,
   getNextHumanCupMatchContext,
+  getQuickDifficultyLabel,
   isQuickGameLeague,
   loadCupLeagues,
+  loadLastQuickDifficulty,
   readQuickLeagueOptOut,
   saveCupLeagues,
+  saveLastQuickDifficulty,
   setQuickLeagueOptOut,
   syncUnplayedQuickLeagueHumanName,
 } from './data/cupLeague';
@@ -641,6 +647,10 @@ export default function App() {
     return ensured.leagues;
   });
   const [activeCupMatch, setActiveCupMatch] = useState<ActiveCupMatchContext | null>(null);
+  const [quickDifficultyModalOpen, setQuickDifficultyModalOpen] = useState(false);
+  const [lastQuickDifficulty, setLastQuickDifficulty] = useState<BotSkillLevel>(() =>
+    loadLastQuickDifficulty()
+  );
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [localAdminUnlocked, setLocalAdminUnlocked] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -2655,23 +2665,42 @@ export default function App() {
   };
 
   const startQuickGame = () => {
-    const activeQuickLeague = cupLeagues.find(
-      (league) => isQuickGameLeague(league) && league.status !== 'COMPLETED'
-    );
-    if (activeQuickLeague) {
-      const syncedLeague = syncUnplayedQuickLeagueHumanName(activeQuickLeague, humanSetup.name);
-      const nextQuickMatch = getNextHumanCupMatchContext(syncedLeague, lang);
-      if (nextQuickMatch) {
-        if (syncedLeague !== activeQuickLeague) {
-          setCupLeagues((prev) => {
-            const next = prev.map((item) => (item.id === syncedLeague.id ? syncedLeague : item));
-            saveCupLeagues(next);
-            return next;
-          });
-        }
-        handlePlaySoloCupMatch(nextQuickMatch);
-        return;
+    soundFx.playTap();
+    setQuickDifficultyModalOpen(true);
+  };
+
+  const handleSelectQuickGameDifficulty = (level: BotSkillLevel) => {
+    setQuickDifficultyModalOpen(false);
+    setLastQuickDifficulty(level);
+    saveLastQuickDifficulty(level);
+    setQuickLeagueOptOut(false);
+
+    const ensured = ensureQuickGameLeagueForDifficulty(cupLeagues, level, {
+      lang,
+      savedTeams: savedTeamNames,
+      availableRoster,
+      currentHumanName: humanSetup.name,
+    });
+    const syncedLeague = syncUnplayedQuickLeagueHumanName(ensured.league, humanSetup.name);
+    const leagueChanged = ensured.created || syncedLeague !== ensured.league;
+    if (leagueChanged) {
+      const nextLeagues = [
+        syncedLeague,
+        ...ensured.leagues.filter((item) => item.id !== syncedLeague.id),
+      ].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      setCupLeagues(nextLeagues);
+      saveCupLeagues(nextLeagues);
+      if (cloudUser?.emailVerified) {
+        void upsertCloudCupLeague(cloudUser.uid, syncedLeague).catch((err) => {
+          console.error('Failed to sync quick game league to cloud:', err);
+        });
       }
+    }
+
+    const nextQuickMatch = getNextHumanCupMatchContext(syncedLeague, lang);
+    if (nextQuickMatch) {
+      handlePlaySoloCupMatch({ ...nextQuickMatch, difficulty: level });
+      return;
     }
 
     const quick = buildQuickGameSetup({
@@ -2687,6 +2716,37 @@ export default function App() {
       customAvatarDataUrl: savedPhoto,
     };
     launchSoloMatch(quick.bots, cleanSetup, quick.teamNames);
+  };
+
+  const handleOpenQuickStandingsForDifficulty = (level: BotSkillLevel) => {
+    setQuickDifficultyModalOpen(false);
+    setLastQuickDifficulty(level);
+    saveLastQuickDifficulty(level);
+    setQuickLeagueOptOut(false);
+
+    const ensured = ensureQuickGameLeagueForDifficulty(cupLeagues, level, {
+      lang,
+      savedTeams: savedTeamNames,
+      availableRoster,
+      currentHumanName: humanSetup.name,
+    });
+    const syncedLeague = syncUnplayedQuickLeagueHumanName(ensured.league, humanSetup.name);
+    if (ensured.created || syncedLeague !== ensured.league) {
+      const nextLeagues = [
+        syncedLeague,
+        ...ensured.leagues.filter((item) => item.id !== syncedLeague.id),
+      ].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      setCupLeagues(nextLeagues);
+      saveCupLeagues(nextLeagues);
+      if (cloudUser?.emailVerified) {
+        void upsertCloudCupLeague(cloudUser.uid, syncedLeague).catch((err) => {
+          console.error('Failed to sync quick game league to cloud:', err);
+        });
+      }
+    }
+
+    setStandingsInitialTab('cupLeague');
+    setShowStandingsModal(true);
   };
 
   const handlePlaySoloCupMatch = (ctx: ActiveCupMatchContext) => {
@@ -2759,6 +2819,15 @@ export default function App() {
       customPlayers,
       resolvedTeamNames
     );
+    if (ctx.difficulty) {
+      setLastQuickDifficulty(ctx.difficulty);
+      saveLastQuickDifficulty(ctx.difficulty);
+      for (let i = 1; i < fresh.players.length; i++) {
+        if (!fresh.players[i].isHuman) {
+          fresh.players[i].skillLevel = ctx.difficulty;
+        }
+      }
+    }
     setGame(fresh);
   };
 
@@ -4373,6 +4442,15 @@ export default function App() {
     );
     nextRoundState.firstRoundStarterIndex = round1Starter;
     nextRoundState.maxRounds = Math.max(game.maxRounds, nextRoundNum > 4 ? 5 : 4);
+    // Preserve active Quick League difficulty or overridden bot skill levels across all rounds
+    for (let i = 1; i < nextRoundState.players.length; i++) {
+      if (!nextRoundState.players[i].isHuman) {
+        const carriedSkill = activeCupMatch?.difficulty ?? game.players[i]?.skillLevel;
+        if (carriedSkill) {
+          nextRoundState.players[i].skillLevel = carriedSkill;
+        }
+      }
+    }
     setGame(nextRoundState);
   };
 
@@ -4419,29 +4497,27 @@ export default function App() {
             : lang === 'it'
               ? ['Partita', 'Rapida']
               : ['Quick', 'Game'];
-    const activeQuickLeagueForTitle = cupLeagues.find(
-      (league) => isQuickGameLeague(league) && league.status !== 'COMPLETED'
-    );
+    const activeQuickLeagueForTitle =
+      findQuickLeagueForDifficulty(cupLeagues, lastQuickDifficulty, { includeCompleted: false }) ??
+      cupLeagues.find((league) => isQuickGameLeague(league) && league.status !== 'COMPLETED') ??
+      null;
     const nextQuickMatchForTitle = activeQuickLeagueForTitle
       ? getNextHumanCupMatchContext(activeQuickLeagueForTitle, lang)
       : null;
-    const quickGameSub = nextQuickMatchForTitle && activeQuickLeagueForTitle
-      ? nextQuickMatchForTitle.stage === 'PLAYOFF'
-        ? fr
-          ? 'Ligue Rapide · Séries 3 de 5'
-          : 'Quick League · Playoffs'
+    const titleQuickLevelLabel = getQuickDifficultyLabel(
+      nextQuickMatchForTitle?.difficulty ?? lastQuickDifficulty,
+      lang
+    );
+    const quickGameSub =
+      nextQuickMatchForTitle && activeQuickLeagueForTitle
+        ? nextQuickMatchForTitle.stage === 'PLAYOFF'
+          ? fr
+            ? `${titleQuickLevelLabel} · Séries 3 de 5`
+            : `${titleQuickLevelLabel} · Playoffs`
+          : `${titleQuickLevelLabel} · ${nextQuickMatchForTitle.label}/${activeQuickLeagueForTitle.matchesPerTeam}`
         : fr
-          ? `Ligue Rapide · ${nextQuickMatchForTitle.label}/${activeQuickLeagueForTitle.matchesPerTeam}`
-          : `Quick League · ${nextQuickMatchForTitle.label}/${activeQuickLeagueForTitle.matchesPerTeam}`
-      : lang === 'fr'
-        ? '3 bots au hasard'
-        : lang === 'es'
-          ? '3 bots al azar'
-          : lang === 'de'
-            ? '3 Zufalls-Bots'
-            : lang === 'it'
-              ? '3 bot casuali'
-              : '3 Random Bots';
+          ? 'Débutant · Interm. · Expert · Guru'
+          : 'Beginner · Interm. · Expert · Guru';
     const gameSetupSub =
       lang === 'fr'
         ? 'Joueurs & Équipes'
@@ -4498,8 +4574,9 @@ export default function App() {
           data-testid="title-top-bar"
           className="w-full max-w-xl mx-auto flex items-center justify-between gap-2"
         >
-          <span className="text-[11px] sm:text-xs font-bold tracking-wide text-emerald-200/85 truncate">
-            Rimouski Rules · 4 {t.roundsWord}
+          <span className="text-[11px] sm:text-xs font-bold tracking-wide text-emerald-200/85 whitespace-nowrap">
+            <span className="sm:hidden">Rimouski · 4 {t.roundsWord}</span>
+            <span className="hidden sm:inline">Rimouski Rules · 4 {t.roundsWord}</span>
           </span>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton lang={lang} />
@@ -4856,6 +4933,18 @@ export default function App() {
             </footer>
           )}
         </main>
+
+        {/* Quick Game Difficulty Selector Modal */}
+        {quickDifficultyModalOpen && (
+          <QuickGameDifficultyModal
+            lang={lang}
+            leagues={cupLeagues}
+            lastDifficulty={lastQuickDifficulty}
+            onSelectDifficulty={handleSelectQuickGameDifficulty}
+            onOpenStandings={handleOpenQuickStandingsForDifficulty}
+            onClose={() => setQuickDifficultyModalOpen(false)}
+          />
+        )}
 
         {/* iPhone / Home Screen Install Tip Modal */}
         {iphoneTipModalOpen && (

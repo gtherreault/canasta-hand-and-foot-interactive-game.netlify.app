@@ -10,14 +10,18 @@ import {
   createCupLeagueSeason,
   createDefaultQuickGameLeague,
   ensureDefaultQuickGameLeague,
+  ensureQuickGameLeagueForDifficulty,
+  findQuickLeagueForDifficulty,
   generateBalancedSchedule,
   getBlockingMatchdayForBotFixture,
   getCupLeagueDivision,
   getNextHumanCupMatchContext,
+  getQuickLeagueDifficulty,
   isBotFixtureUnlocked,
   isBotPlayoffGameUnlocked,
   isQuickGameLeague,
   isRegularSeasonComplete,
+  QUICK_LEAGUE_DIFFICULTIES,
   recordPlayoffGameResult,
   recordRegularFixtureResult,
   simulateBotRegularFixtures,
@@ -417,7 +421,8 @@ test('createDefaultQuickGameLeague builds an 8-team, 12-game, 4-semis, Best-of-5
   });
 
   assert.equal(isQuickGameLeague(league), true);
-  assert.equal(league.name, 'Quick Game League');
+  assert.equal(league.name, 'Quick League · Beginner');
+  assert.equal(getQuickLeagueDifficulty(league), 'beginner');
   assert.equal(getCupLeagueDivision(league), 'solo');
   assert.equal(league.teams.length, 8);
   assert.equal(league.teams.filter((t) => t.type === 'human').length, 1);
@@ -526,4 +531,59 @@ test('Quick Game League auto-advances bots each matchday and launches 4-team Bes
   assert.ok(playoffCtx);
   assert.equal(playoffCtx.stage, 'PLAYOFF');
   assert.match(playoffCtx.label, /Semifinal 1 .*Game 1/);
+  assert.equal(playoffCtx.difficulty, 'beginner');
 });
+
+test('Per-level Quick Game Leagues keep separate Firestore-safe standings for Beginner, Intermediate, Expert, and Guru', () => {
+  const roster = getDefaultProfilesForLanguage('en');
+  let leagues: ReturnType<typeof createDefaultQuickGameLeague>[] = [];
+
+  QUICK_LEAGUE_DIFFICULTIES.forEach((level, idx) => {
+    const res = ensureQuickGameLeagueForDifficulty(leagues, level, {
+      lang: 'en',
+      savedTeams: [],
+      availableRoster: roster,
+      currentHumanName: 'Gilles',
+      nowMs: 1700000100000 + idx * 1000,
+    });
+    assert.equal(res.created, true, `Expected fresh league created for ${level}`);
+    assert.equal(isQuickGameLeague(res.league), true);
+    assert.equal(getQuickLeagueDifficulty(res.league), level);
+    assert.match(res.league.id, /^[a-zA-Z0-9_-]+$/, `Firestore-safe ID for ${level}`);
+    assert.ok(res.league.name.length <= 36, `Name <= 36 chars for ${level}: ${res.league.name}`);
+    assert.equal(res.league.teams.length, 8);
+    assert.equal(res.league.matchesPerTeam, 12);
+    assert.equal(res.league.playoffTeamCount, 4);
+    assert.equal(res.league.playoffBestOf, 5);
+
+    const ctx = getNextHumanCupMatchContext(res.league, 'en');
+    assert.ok(ctx);
+    assert.equal(ctx.difficulty, level);
+
+    leagues = res.leagues;
+  });
+
+  assert.equal(leagues.length, 4);
+
+  // Calling ensure again for Guru reuses the active Guru league instead of creating a duplicate
+  const reuseGuru = ensureQuickGameLeagueForDifficulty(leagues, 'guru', {
+    lang: 'en',
+    savedTeams: [],
+    availableRoster: roster,
+    currentHumanName: 'Gilles',
+  });
+  assert.equal(reuseGuru.created, false);
+  assert.equal(reuseGuru.leagues.length, 4);
+  assert.equal(getQuickLeagueDifficulty(reuseGuru.league), 'guru');
+
+  // Legacy un-tiered Quick League gracefully resolves under Beginner lookup
+  const legacy = {
+    ...leagues[0],
+    id: 'cup_quick_game_league_1700000000000',
+    name: 'Quick Game League',
+  };
+  assert.equal(getQuickLeagueDifficulty(legacy), null);
+  assert.equal(findQuickLeagueForDifficulty([legacy], 'beginner')?.id, legacy.id);
+  assert.equal(findQuickLeagueForDifficulty([legacy], 'guru'), null);
+});
+

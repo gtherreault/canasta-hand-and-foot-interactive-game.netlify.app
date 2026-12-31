@@ -497,8 +497,8 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2 bg-slate-950/75">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="px-3 sm:px-4 py-2.5 sm:py-3.5 border-b border-white/10 flex items-center justify-between gap-2 bg-slate-950/75">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             {selectedLeague || activeTournament ? (
               <button
                 type="button"
@@ -506,27 +506,34 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
                   setSelectedLeague(null);
                   setActiveTournament(null);
                 }}
-                className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-amber-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-amber-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
                 aria-label={fr ? 'Retour aux ligues' : 'Back to leagues'}
               >
-                <ArrowLeft className="w-5 h-5" />
+                <ArrowLeft className="w-4 h-4 sm:w-5 sm:h-5" />
               </button>
             ) : (
-              <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
-                <Trophy className="w-5 h-5" />
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
+                <Trophy className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
             )}
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-extrabold text-white truncate">
-                {activeTournament
-                  ? activeTournament.name
-                  : selectedLeague
-                    ? leagueMeta[selectedLeague][fr ? 'fr' : 'en']
-                    : fr
-                      ? 'Classements Humain vs IA & Amis'
-                      : 'Human vs AI & Friends Standings'}
+              <h2 className="text-[15px] sm:text-lg font-extrabold text-white truncate">
+                {activeTournament ? (
+                  activeTournament.name
+                ) : selectedLeague ? (
+                  leagueMeta[selectedLeague][fr ? 'fr' : 'en']
+                ) : (
+                  <>
+                    <span className="sm:hidden">
+                      {fr ? 'Classements' : 'Standings'}
+                    </span>
+                    <span className="hidden sm:inline">
+                      {fr ? 'Classements Humain vs IA & Amis' : 'Human vs AI & Friends Standings'}
+                    </span>
+                  </>
+                )}
               </h2>
-              <p className="text-[11px] text-slate-300 truncate">
+              <p className="hidden sm:block text-[11px] text-slate-300 truncate">
                 {activeTournament
                   ? fr
                     ? `Tournoi partagé · ${activeTournament.matchesRecorded} partie(s) enregistrée(s)`
@@ -540,7 +547,30 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <span
+              className="sm:hidden w-8 h-8 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center shrink-0"
+              title={
+                isCloudSignedIn
+                  ? fr
+                    ? 'Synchronisé dans le nuage'
+                    : 'Synced to Cloud Save'
+                  : fr
+                    ? 'Sauvegardé sur cet appareil'
+                    : 'Saved on this device'
+              }
+              aria-label={
+                isCloudSignedIn
+                  ? fr
+                    ? 'Synchronisé dans le nuage'
+                    : 'Synced to Cloud Save'
+                  : fr
+                    ? 'Sauvegardé sur cet appareil'
+                    : 'Saved on this device'
+              }
+            >
+              <Cloud className={`w-3.5 h-3.5 ${isCloudSignedIn ? 'text-emerald-400' : 'text-slate-400'}`} />
+            </span>
             <button
               type="button"
               onClick={handlePrint}
@@ -549,12 +579,13 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
               aria-label={fr ? 'Imprimer / PDF' : 'Print / PDF'}
             >
               <Printer className="w-3.5 h-3.5 shrink-0" />
-              <span>{fr ? 'Imprimer / PDF' : 'Print / PDF'}</span>
+              <span className="sm:hidden">PDF</span>
+              <span className="hidden sm:inline">{fr ? 'Imprimer / PDF' : 'Print / PDF'}</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="min-w-[36px] min-h-[36px] rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 flex items-center justify-center cursor-pointer shrink-0"
+              className="min-w-[34px] min-h-[34px] sm:min-w-[36px] sm:min-h-[36px] rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 flex items-center justify-center cursor-pointer shrink-0"
               aria-label={t.closeLabel}
             >
               <X className="w-4 h-4" />
@@ -581,19 +612,23 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
 
         {/* Primary View Tabs: Canasta Cup League | Standings | Match Log */}
         {selectedLeague === null && activeTournament === null && (
-          <div className="px-4 py-2 border-b border-white/10 bg-slate-950/60 flex items-center justify-between gap-2 flex-wrap">
-            <div className="inline-flex rounded-xl bg-slate-900 border border-white/10 p-0.5 flex-wrap">
+          <div className="px-3 sm:px-4 py-1.5 sm:py-2 border-b border-white/10 bg-slate-950/60 flex items-center justify-between gap-2">
+            <div className="grid grid-cols-3 w-full sm:w-auto sm:inline-flex rounded-xl bg-slate-900 border border-white/10 p-0.5">
               <button
                 type="button"
                 onClick={() => setActiveTab('cupLeague')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                className={`min-h-[32px] sm:min-h-[34px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                   activeTab === 'cupLeague'
                     ? 'bg-amber-400 text-slate-950 shadow-sm'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
-                <Trophy className="w-3.5 h-3.5" />
-                <span>
+                <Trophy className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">
+                  {fr ? 'Ligues' : 'Leagues'}
+                  {cupLeagues.length > 0 ? ` (${cupLeagues.length})` : ''}
+                </span>
+                <span className="hidden sm:inline">
                   {fr ? 'Ligue Coupe Canasta' : 'Canasta Cup League'}
                   {cupLeagues.length > 0 ? ` (${cupLeagues.length})` : ''}
                 </span>
@@ -601,14 +636,15 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTab('standings')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                className={`min-h-[32px] sm:min-h-[34px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                   activeTab === 'standings'
                     ? 'bg-amber-400 text-slate-950 shadow-sm'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
-                <Users className="w-3.5 h-3.5" />
-                <span>{fr ? 'Stats Carrière' : 'Career Stats'}</span>
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">{fr ? 'Carrière' : 'Career'}</span>
+                <span className="hidden sm:inline">{fr ? 'Stats Carrière' : 'Career Stats'}</span>
               </button>
               <button
                 type="button"
@@ -616,19 +652,22 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
                   setMatchLogs(loadMatchLogs());
                   setActiveTab('log');
                 }}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                className={`min-h-[32px] sm:min-h-[34px] px-2 sm:px-3 rounded-lg text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                   activeTab === 'log'
                     ? 'bg-amber-400 text-slate-950 shadow-sm'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
-                <ClipboardList className="w-3.5 h-3.5" />
-                <span>
+                <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">
+                  {fr ? 'Journal' : 'Log'} ({matchLogs.length})
+                </span>
+                <span className="hidden sm:inline">
                   {fr ? 'Journal' : 'Match Log'} ({matchLogs.length})
                 </span>
               </button>
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-400">
+            <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 shrink-0">
               <Cloud className={`w-3.5 h-3.5 ${isCloudSignedIn ? 'text-emerald-400' : 'text-slate-500'}`} />
               <span>
                 {isCloudSignedIn

@@ -115,11 +115,20 @@ export interface ActiveCupMatchContext {
   label: string;
   /** True when local user plays on homeTeam, false when playing on awayTeam */
   localUserOnHome: boolean;
+  /** Optional bot difficulty override (used by per-level Quick Game Leagues) */
+  difficulty?: BotSkillLevel;
 }
 
 export const STORAGE_CUP_LEAGUES_KEY = 'canasta_cup_leagues_v1';
 export const STORAGE_QUICK_LEAGUE_OPT_OUT_KEY = 'canasta_quick_league_opt_out_v1';
+export const STORAGE_LAST_QUICK_DIFFICULTY_KEY = 'canasta_last_quick_difficulty_v1';
 export const DEFAULT_QUICK_LEAGUE_ID_PREFIX = 'cup_quick_game_league';
+export const QUICK_LEAGUE_DIFFICULTIES: readonly BotSkillLevel[] = [
+  'beginner',
+  'intermediate',
+  'expert',
+  'guru',
+] as const;
 export const QUICK_LEAGUE_DEFAULTS = {
   teamCount: 8 as const,
   matchesPerTeam: 12,
@@ -132,6 +141,63 @@ export const MAX_CUP_LEAGUES_STORED = 24;
 
 export function isQuickGameLeague(league: Pick<CupLeagueSeason, 'id'>): boolean {
   return league.id.startsWith(DEFAULT_QUICK_LEAGUE_ID_PREFIX);
+}
+
+/**
+ * Extracts the difficulty tier encoded in a Quick Game League ID
+ * (`cup_quick_game_league_<level>_<ts>`), or null for legacy/non-Quick leagues.
+ */
+export function getQuickLeagueDifficulty(
+  league: Pick<CupLeagueSeason, 'id'>
+): BotSkillLevel | null {
+  if (!isQuickGameLeague(league)) return null;
+  const suffix = league.id.slice(DEFAULT_QUICK_LEAGUE_ID_PREFIX.length);
+  for (const level of QUICK_LEAGUE_DIFFICULTIES) {
+    if (suffix === `_${level}` || suffix.startsWith(`_${level}_`)) {
+      return level;
+    }
+  }
+  return null;
+}
+
+export function getQuickDifficultyLabel(level: BotSkillLevel, lang: Language): string {
+  const fr = lang === 'fr';
+  const es = lang === 'es';
+  const de = lang === 'de';
+  const it = lang === 'it';
+  switch (level) {
+    case 'beginner':
+      return fr ? 'Débutant' : es ? 'Principiante' : de ? 'Anfänger' : it ? 'Principiante' : 'Beginner';
+    case 'intermediate':
+      return fr ? 'Intermédiaire' : es ? 'Intermedio' : de ? 'Mittel' : it ? 'Intermedio' : 'Intermediate';
+    case 'expert':
+      return fr ? 'Expert' : es ? 'Experto' : de ? 'Experte' : it ? 'Esperto' : 'Expert';
+    case 'guru':
+      return 'Guru';
+  }
+}
+
+export function loadLastQuickDifficulty(): BotSkillLevel {
+  try {
+    if (typeof localStorage === 'undefined') return 'beginner';
+    const raw = localStorage.getItem(STORAGE_LAST_QUICK_DIFFICULTY_KEY);
+    if (raw === 'beginner' || raw === 'intermediate' || raw === 'expert' || raw === 'guru') {
+      return raw;
+    }
+    return 'beginner';
+  } catch {
+    return 'beginner';
+  }
+}
+
+export function saveLastQuickDifficulty(level: BotSkillLevel): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_LAST_QUICK_DIFFICULTY_KEY, level);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function readQuickLeagueOptOut(): boolean {
@@ -245,7 +311,8 @@ export function buildDefaultCupTeams(
   savedTeams: readonly SavedTeamName[],
   availableRoster: readonly PlayerRosterEntry[],
   currentHumanName?: string,
-  division: CupLeagueDivision = 'solo'
+  division: CupLeagueDivision = 'solo',
+  preferredBotSkill?: BotSkillLevel
 ): CupLeagueTeam[] {
   const usedPlayers = new Set<string>();
   const usedTeamNames = new Set<string>();
@@ -326,7 +393,15 @@ export function buildDefaultCupTeams(
   }
 
   const effectiveBuiltinBots = getEffectiveBuiltinBotTeams();
-  const defaultBotPartner = effectiveBuiltinBots[0]?.memberNames[1];
+  const preferredSkillBot = preferredBotSkill
+    ? availableRoster.find(
+        (r) =>
+          !r.isHumanProfile &&
+          r.skillLevel === preferredBotSkill &&
+          r.name.trim().toLowerCase() !== (currentHumanName ?? '').trim().toLowerCase()
+      )?.name
+    : undefined;
+  const defaultBotPartner = preferredSkillBot ?? effectiveBuiltinBots[0]?.memberNames[1];
 
   // Solo Practice League: at most 1 Human team (#1) + AI Bot teams (#2..N)
   const firstSavedHuman = savedTeams.find((t) => t.category === 'human');
@@ -548,20 +623,25 @@ export function createDefaultQuickGameLeague(params: {
   savedTeams: readonly SavedTeamName[];
   availableRoster: readonly PlayerRosterEntry[];
   currentHumanName?: string;
+  difficulty?: BotSkillLevel;
   nowMs?: number;
   seasonNumber?: number;
 }): CupLeagueSeason {
   const now = params.nowMs ?? Date.now();
   const fr = params.lang === 'fr';
+  const difficulty: BotSkillLevel = params.difficulty ?? 'beginner';
   const season = params.seasonNumber && params.seasonNumber > 1 ? Math.floor(params.seasonNumber) : 1;
-  const baseName = fr ? 'Ligue Partie Rapide' : 'Quick Game League';
-  const name = season > 1 ? `${baseName} · S${season}` : baseName;
+  const levelLabel = getQuickDifficultyLabel(difficulty, params.lang);
+  const basePrefix = fr ? 'Ligue Rapide' : 'Quick League';
+  const baseName = `${basePrefix} · ${levelLabel}`;
+  const name = (season > 1 ? `${baseName} · S${season}` : baseName).slice(0, 36);
   const teams = buildDefaultCupTeams(
     QUICK_LEAGUE_DEFAULTS.teamCount,
     params.savedTeams,
     params.availableRoster,
     params.currentHumanName,
-    'solo'
+    'solo',
+    difficulty
   );
 
   return createCupLeagueSeason({
@@ -571,8 +651,80 @@ export function createDefaultQuickGameLeague(params: {
     playoffTeamCount: QUICK_LEAGUE_DEFAULTS.playoffTeamCount,
     playoffBestOf: QUICK_LEAGUE_DEFAULTS.playoffBestOf,
     nowMs: now,
-    idOverride: `${DEFAULT_QUICK_LEAGUE_ID_PREFIX}_${now}`,
+    idOverride: `${DEFAULT_QUICK_LEAGUE_ID_PREFIX}_${difficulty}_${now}`,
   });
+}
+
+/**
+ * Finds the latest Quick Game League matching a specific difficulty level.
+ * For `beginner`, also falls back to legacy un-tiered Quick Leagues so existing
+ * players keep their in-progress season seamlessly.
+ */
+export function findQuickLeagueForDifficulty(
+  leagues: readonly CupLeagueSeason[],
+  difficulty: BotSkillLevel,
+  options?: { includeCompleted?: boolean }
+): CupLeagueSeason | null {
+  const includeCompleted = Boolean(options?.includeCompleted);
+  const matchesStatus = (l: CupLeagueSeason) => includeCompleted || l.status !== 'COMPLETED';
+
+  const exact = leagues.find(
+    (l) => isQuickGameLeague(l) && getQuickLeagueDifficulty(l) === difficulty && matchesStatus(l)
+  );
+  if (exact) return exact;
+
+  if (difficulty === 'beginner') {
+    const legacy = leagues.find(
+      (l) => isQuickGameLeague(l) && getQuickLeagueDifficulty(l) === null && matchesStatus(l)
+    );
+    if (legacy) return legacy;
+  }
+
+  return null;
+}
+
+/**
+ * Returns the active Quick Game League for the requested difficulty level,
+ * automatically creating a new 8-team · 12-game · Top-4 Best-of-5 season
+ * (or Season N+1 if a previous season at that level finished) when none is active.
+ */
+export function ensureQuickGameLeagueForDifficulty(
+  leagues: readonly CupLeagueSeason[],
+  difficulty: BotSkillLevel,
+  params: {
+    lang: Language;
+    savedTeams: readonly SavedTeamName[];
+    availableRoster: readonly PlayerRosterEntry[];
+    currentHumanName?: string;
+    nowMs?: number;
+  }
+): { leagues: CupLeagueSeason[]; league: CupLeagueSeason; created: boolean } {
+  const existing = findQuickLeagueForDifficulty(leagues, difficulty, { includeCompleted: false });
+  if (existing) {
+    return { leagues: [...leagues], league: existing, created: false };
+  }
+
+  const prevSameLevelCount = leagues.filter((l) => {
+    const d = getQuickLeagueDifficulty(l);
+    if (d === difficulty) return true;
+    return difficulty === 'beginner' && isQuickGameLeague(l) && d === null;
+  }).length;
+
+  const created = createDefaultQuickGameLeague({
+    lang: params.lang,
+    savedTeams: params.savedTeams,
+    availableRoster: params.availableRoster,
+    currentHumanName: params.currentHumanName,
+    difficulty,
+    nowMs: params.nowMs,
+    seasonNumber: prevSameLevelCount + 1,
+  });
+
+  return {
+    leagues: [created, ...leagues],
+    league: created,
+    created: true,
+  };
 }
 
 /**
@@ -586,6 +738,7 @@ export function ensureDefaultQuickGameLeague(
     savedTeams: readonly SavedTeamName[];
     availableRoster: readonly PlayerRosterEntry[];
     currentHumanName?: string;
+    difficulty?: BotSkillLevel;
     optedOut?: boolean;
     nowMs?: number;
   }
@@ -598,6 +751,7 @@ export function ensureDefaultQuickGameLeague(
     savedTeams: params.savedTeams,
     availableRoster: params.availableRoster,
     currentHumanName: params.currentHumanName,
+    difficulty: params.difficulty ?? 'beginner',
     nowMs: params.nowMs,
   });
   return {
@@ -664,6 +818,8 @@ export function getNextHumanCupMatchContext(
   const fr = lang === 'fr';
   const teamById = new Map(league.teams.map((t) => [t.id, t]));
 
+  const leagueDifficulty = getQuickLeagueDifficulty(league) ?? undefined;
+
   if (league.status === 'REGULAR_SEASON') {
     const nextFixture = league.regularFixtures
       .filter((f) => f.status === 'SCHEDULED' && isHumanInvolvedFixture(league, f))
@@ -688,6 +844,7 @@ export function getNextHumanCupMatchContext(
       awayPlayers: away.players,
       label: fr ? `Journée ${nextFixture.matchday}` : `Matchday ${nextFixture.matchday}`,
       localUserOnHome: home.type === 'human',
+      ...(leagueDifficulty ? { difficulty: leagueDifficulty } : {}),
     };
   }
 
@@ -718,6 +875,7 @@ export function getNextHumanCupMatchContext(
       awayPlayers: low.players,
       label: `${nextSeries.label} · ${fr ? 'Match' : 'Game'} ${gameNum}`,
       localUserOnHome: high.type === 'human',
+      ...(leagueDifficulty ? { difficulty: leagueDifficulty } : {}),
     };
   }
 
@@ -1145,17 +1303,20 @@ export function simulateRimouskiCupMatch(
   homeTeam: CupLeagueTeam,
   awayTeam: CupLeagueTeam,
   roster: readonly PlayerRosterEntry[],
-  options?: { allowTie?: boolean; rng?: () => number }
+  options?: { allowTie?: boolean; rng?: () => number; skillOverride?: BotSkillLevel | null }
 ): { homeScore: number; awayScore: number } {
   const rng = options?.rng ?? Math.random;
+  const overrideStrength = options?.skillOverride ? SKILL_STRENGTH[options.skillOverride] : null;
   const homeRating =
+    overrideStrength ??
     (getPlayerStrength(homeTeam.players[0], roster) +
       getPlayerStrength(homeTeam.players[1], roster)) /
-    2;
+      2;
   const awayRating =
+    overrideStrength ??
     (getPlayerStrength(awayTeam.players[0], roster) +
       getPlayerStrength(awayTeam.players[1], roster)) /
-    2;
+      2;
 
   const sampleMatchScore = (rating: number): number => {
     let total = 0;
@@ -1294,6 +1455,7 @@ export function advanceSequentialBotFixtures(
       const { homeScore, awayScore } = simulateRimouskiCupMatch(home, away, roster, {
         allowTie: true,
         rng,
+        skillOverride: getQuickLeagueDifficulty(updated),
       });
       updated = recordRegularFixtureResult(updated, fixture.id, homeScore, awayScore, {
         simulated: true,
@@ -1371,6 +1533,7 @@ export function advanceSequentialBotPlayoffGames(
       const { homeScore, awayScore } = simulateRimouskiCupMatch(high, low, roster, {
         allowTie: false,
         rng,
+        skillOverride: getQuickLeagueDifficulty(updated),
       });
       updated = recordPlayoffGameResult(updated, liveSeries.id, homeScore, awayScore, {
         simulated: true,
@@ -1410,6 +1573,7 @@ export function simulateBotRegularFixtures(
     const { homeScore, awayScore } = simulateRimouskiCupMatch(home, away, roster, {
       allowTie: true,
       rng,
+      skillOverride: getQuickLeagueDifficulty(updated),
     });
     updated = recordRegularFixtureResult(updated, fixture.id, homeScore, awayScore, {
       simulated: true,
