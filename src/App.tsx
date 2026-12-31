@@ -259,7 +259,6 @@ import {
   cancelMultiplayerRoom,
   clearActiveMultiplayerSession,
   getSeatPerspective,
-  isRoomReactivatedForGuest,
   isValidRoomCodeClient,
   leaveMultiplayerRoom,
   loadActiveMultiplayerSession,
@@ -1343,71 +1342,6 @@ export default function App() {
     );
     return unsub;
   }, [mpSession, game, pendingMpSession?.roomCode]);
-
-  const handleRejoinPendingMpTable = async (targetSession?: ActiveMultiplayerSession | null) => {
-    const sess = targetSession ?? pendingMpSession;
-    if (!sess || mpRejoining) return;
-    setMpRejoining(true);
-    try {
-      const { room, session } = await rejoinOrResumeMultiplayerRoom({
-        roomCode: sess.roomCode,
-        playerName: sess.playerName || humanSetup.name,
-        gender: humanSetup.gender,
-        avatarId: humanSetup.avatarId,
-        preferredSeatIndex: sess.seatIndex,
-        lang,
-      });
-      try {
-        localStorage.removeItem(STORAGE_GAME_KEY);
-      } catch {
-        // ignore
-      }
-      setSavedGame(null);
-      setPendingMpSession(session);
-      setPendingMpRoom(room);
-      setMpSession(session);
-      setMpRoom(room);
-      setMpSyncError(null);
-      setMpSyncModalOpen(false);
-      if ((room.status === 'PLAYING' || room.status === 'FINISHED') && room.state) {
-        setGame(room.state);
-        setMpLobbyOpen(false);
-        showFeedback(
-          fr
-            ? `Reconnecté à la table ${room.roomCode} (Manche ${room.state.roundNumber}/${room.state.maxRounds}) !`
-            : `Rejoined table ${room.roomCode} (Round ${room.state.roundNumber}/${room.state.maxRounds})!`
-        );
-      } else {
-        setMpLobbyOpen(true);
-      }
-    } catch (err) {
-      const code = err instanceof Error ? err.message : '';
-      if (code === 'WAITING_FOR_HOST_RESUME') {
-        showFeedback(
-          fr
-            ? `En attente de l’hôte pour reprendre la table ${sess.roomCode}.`
-            : `Waiting for the host to resume table ${sess.roomCode} first.`
-        );
-      } else if (code === 'ROOM_NOT_FOUND' || code === 'ROOM_CANCELLED' || code === 'ROOM_ALREADY_FINISHED') {
-        clearActiveMultiplayerSession();
-        setPendingMpSession(null);
-        setPendingMpRoom(null);
-        showFeedback(
-          fr
-            ? `La table ${sess.roomCode} n’est plus active.`
-            : `Table ${sess.roomCode} is no longer active.`
-        );
-      } else {
-        showFeedback(
-          fr
-            ? `Impossible de rejoindre ${sess.roomCode}. Vérifiez votre Wi-Fi ou entrez le code dans Multijoueur.`
-            : `Could not rejoin ${sess.roomCode}. Check Wi-Fi or enter the code in Play with Friends.`
-        );
-      }
-    } finally {
-      setMpRejoining(false);
-    }
-  };
 
   const handleForceVerifyMpSync = async () => {
     if (!mpSession || mpRejoining) return;
@@ -3235,11 +3169,11 @@ export default function App() {
         showFeedback(
           amHost
             ? fr
-              ? `Partie ${code} mise en pause ! Appuyez sur Reprendre ${code} sur l’accueil pour reconnecter tout le monde.`
-              : `Match ${code} paused & saved! Tap Resume Table ${code} on the Home screen so everyone rejoins together.`
+              ? `Partie ${code} mise en pause ! Retrouvez-la dans Jouer entre Amis → En cours pour reconnecter tout le monde.`
+              : `Match ${code} paused & saved! Open Play with Friends → In Progress to resume it with everyone.`
             : fr
-              ? `Table ${code} quittée. Appuyez sur Rejoindre ${code} sur l’accueil dès que l’hôte reprend.`
-              : `Left table ${code}. Tap Rejoin Table ${code} on the Home screen once the host resumes.`
+              ? `Table ${code} quittée. Retrouvez-la dans Jouer entre Amis → En cours dès que l’hôte reprend.`
+              : `Left table ${code}. Open Play with Friends → In Progress once the host resumes.`
         );
       } else {
         showFeedback(
@@ -5156,118 +5090,6 @@ export default function App() {
               />
             </div>
 
-            {pendingMpSession && (
-              <div
-                data-testid="home-rejoin-mp-banner"
-                className="w-full rounded-2xl bg-slate-950/90 border-2 border-emerald-400/60 px-3.5 py-3 shadow-lg shadow-emerald-950/50 space-y-2.5 text-left"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-300">
-                      <Wifi className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {fr ? 'Table en ligne sauvegardée' : 'Online Table Saved'}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 font-mono-num text-[11px] font-black text-white tracking-wider">
-                        {pendingMpSession.roomCode}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-300 mt-0.5 truncate">
-                      {pendingMpRoom ? (
-                        <>
-                          <span className="font-bold text-white">
-                            {pendingMpRoom.team1Name} vs {pendingMpRoom.team2Name}
-                          </span>
-                          {pendingMpRoom.state && (
-                            <span className="text-slate-400">
-                              {' '}· {t.roundLabel} {pendingMpRoom.state.roundNumber}/{pendingMpRoom.state.maxRounds || 4}
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <span>
-                          {fr
-                            ? `Vérification de la table ${pendingMpSession.roomCode}...`
-                            : `Checking live table ${pendingMpSession.roomCode}...`}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearActiveMultiplayerSession();
-                      setPendingMpSession(null);
-                      setPendingMpRoom(null);
-                    }}
-                    className="w-7 h-7 rounded-lg bg-white/5 hover:bg-white/15 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
-                    aria-label={fr ? 'Ignorer cette table' : 'Dismiss saved table'}
-                    title={fr ? 'Ignorer cette table' : 'Dismiss saved table'}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {(() => {
-                  const amPendingHost = Boolean(
-                    pendingMpRoom && pendingMpRoom.hostUid === pendingMpSession.uid
-                  );
-                  const guestReadyToJoin = Boolean(
-                    !pendingMpRoom || amPendingHost || isRoomReactivatedForGuest(pendingMpRoom)
-                  );
-                  const hostSeatName = pendingMpRoom?.seats?.[0]?.name || (fr ? 'l’hôte' : 'Host');
-                  return (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        data-testid="home-rejoin-mp-btn"
-                        disabled={mpRejoining || !guestReadyToJoin}
-                        onClick={() => void handleRejoinPendingMpTable(pendingMpSession)}
-                        className={`flex-1 min-h-[42px] px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed ${
-                          guestReadyToJoin
-                            ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-md shadow-emerald-950/50'
-                            : 'bg-amber-500/20 border border-amber-400/50 text-amber-200'
-                        }`}
-                      >
-                        {mpRejoining ? (
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                        ) : (
-                          <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-                        )}
-                        <span className="truncate">
-                          {mpRejoining
-                            ? fr
-                              ? 'Reconnexion...'
-                              : 'Reconnecting...'
-                            : amPendingHost
-                              ? fr
-                                ? `Reprendre la table ${pendingMpSession.roomCode}`
-                                : `Resume Table ${pendingMpSession.roomCode}`
-                              : guestReadyToJoin
-                                ? fr
-                                  ? `Rejoindre la table ${pendingMpSession.roomCode}`
-                                  : `Rejoin Live Table ${pendingMpSession.roomCode}`
-                                : fr
-                                  ? `En attente de ${hostSeatName} (${pendingMpSession.roomCode})`
-                                  : `Waiting for ${hostSeatName} to Resume`}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMpInitialJoinCode(pendingMpSession.roomCode);
-                          setMpLobbyOpen(true);
-                        }}
-                        className="min-h-[42px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
-                      >
-                        {fr ? 'Code' : 'Code'}
-                      </button>
-                    </div>
-                  );
-                })()}
-              </div>
-            )}
-
             {savedGame && (
               <button
                 type="button"
@@ -5955,6 +5777,13 @@ export default function App() {
           }
           activeSession={mpSession}
           activeRoom={mpRoom}
+          pendingSession={pendingMpSession}
+          pendingRoom={pendingMpRoom}
+          onClearPendingSession={() => {
+            clearActiveMultiplayerSession();
+            setPendingMpSession(null);
+            setPendingMpRoom(null);
+          }}
           onJoinedAsPlayer={(joinedName, joinedGender, joinedAvatarId) => {
             const clean = joinedName.trim().slice(0, 18);
             if (!clean) return;

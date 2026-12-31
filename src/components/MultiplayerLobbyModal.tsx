@@ -88,6 +88,9 @@ interface MultiplayerLobbyModalProps {
   } | null;
   activeRoom: MultiplayerRoomDoc | null;
   activeSession: ActiveMultiplayerSession | null;
+  pendingSession?: ActiveMultiplayerSession | null;
+  pendingRoom?: MultiplayerRoomDoc | null;
+  onClearPendingSession?: () => void;
   onSessionChange: (session: ActiveMultiplayerSession | null, room?: MultiplayerRoomDoc | null) => void;
   onJoinedAsPlayer?: (playerName: string, gender: PlayerGender, avatarId: string) => void;
   onOpenTournamentStandings?: (tournamentSlugOrName: string) => void;
@@ -163,6 +166,9 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   presetMatch = null,
   activeRoom,
   activeSession,
+  pendingSession = null,
+  pendingRoom = null,
+  onClearPendingSession,
   onSessionChange,
   onJoinedAsPlayer,
   onOpenTournamentStandings,
@@ -236,6 +242,12 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       }
     } else if (presetMatch) {
       setTab('host');
+    } else if (
+      pendingRoom &&
+      pendingRoom.status !== 'FINISHED' &&
+      pendingRoom.status !== 'CANCELLED'
+    ) {
+      setTab('inProgress');
     }
   }, [
     open,
@@ -328,6 +340,32 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     );
     return unsub;
   }, [open, activeRoom, initialJoinCode, presetMatch]);
+
+  const mergedInProgressRooms = React.useMemo(() => {
+    const list = [...inProgressRooms];
+    if (
+      pendingRoom &&
+      pendingRoom.status !== 'FINISHED' &&
+      pendingRoom.status !== 'CANCELLED' &&
+      !list.some((r) => r.roomCode === pendingRoom.roomCode)
+    ) {
+      list.unshift(pendingRoom);
+    }
+    return list;
+  }, [inProgressRooms, pendingRoom]);
+
+  useEffect(() => {
+    if (
+      open &&
+      !activeRoom &&
+      !initialJoinCode &&
+      !presetMatch &&
+      !userPickedTabRef.current &&
+      mergedInProgressRooms.length > 0
+    ) {
+      setTab('inProgress');
+    }
+  }, [open, activeRoom, initialJoinCode, presetMatch, mergedInProgressRooms.length]);
 
   if (!open) return null;
 
@@ -696,8 +734,17 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   };
 
   const handleGuestResumeRoom = async (room: MultiplayerRoomDoc) => {
-    const mySeat = room.seats.find((s) => !s.isBot && s.uid === viewerUid);
-    const effectiveName = (playerName.trim() || mySeat?.name || 'Player').slice(0, 18);
+    const matchingPending =
+      pendingSession && pendingSession.roomCode === room.roomCode ? pendingSession : null;
+    const mySeat =
+      room.seats.find((s) => !s.isBot && s.uid === viewerUid) ??
+      (matchingPending ? room.seats[matchingPending.seatIndex] : undefined);
+    const effectiveName = (
+      (mySeat && !mySeat.isBot ? mySeat.name : '') ||
+      matchingPending?.playerName ||
+      playerName.trim() ||
+      'Player'
+    ).slice(0, 18);
     setBusy(true);
     setBusyRoomCode(room.roomCode);
     setErrorMsg(null);
@@ -707,6 +754,8 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         playerName: effectiveName,
         gender: mySeat?.gender ?? gender,
         avatarId: mySeat?.avatarId ?? selectedAvatarId,
+        preferredSeatIndex: matchingPending?.seatIndex ?? mySeat?.seatIndex,
+        useExpectedIdentity: Boolean(mySeat && !mySeat.isBot),
         lang,
       });
       onSessionChange(session, joined);
@@ -726,6 +775,9 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       await cancelMultiplayerRoom(roomCode);
       setConfirmCancelCode(null);
       setInProgressRooms((prev) => prev.filter((r) => r.roomCode !== roomCode));
+      if (pendingSession?.roomCode === roomCode) {
+        onClearPendingSession?.();
+      }
     } catch (err) {
       handleFriendlyError(err);
     } finally {
@@ -1703,7 +1755,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                 >
                   <ListChecks className="w-3.5 h-3.5 shrink-0" />
                   <span>{fr ? 'En cours' : 'In Progress'}</span>
-                  {inProgressRooms.length > 0 && (
+                  {mergedInProgressRooms.length > 0 && (
                     <span
                       className={`text-[10px] font-black px-1.5 py-0.5 rounded-md leading-none ${
                         tab === 'inProgress'
@@ -1711,7 +1763,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                           : 'bg-amber-400/25 text-amber-200'
                       }`}
                     >
-                      {inProgressRooms.length}
+                      {mergedInProgressRooms.length}
                     </span>
                   )}
                 </button>
@@ -1757,7 +1809,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                       : 'Unfinished multiplayer matches are saved automatically. The host can resume or cancel a match anytime—once the host resumes a table, it lights up on the other players’ screens while other paused matches stay greyed out.'}
                   </div>
 
-                  {roomsLoading ? (
+                  {roomsLoading && mergedInProgressRooms.length === 0 ? (
                     <div className="rounded-2xl border border-white/10 bg-slate-950/60 p-8 flex items-center justify-center gap-2 text-xs font-bold text-slate-300">
                       <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
                       <span>
@@ -1766,7 +1818,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                           : 'Loading your games in progress...'}
                       </span>
                     </div>
-                  ) : inProgressRooms.length === 0 ? (
+                  ) : mergedInProgressRooms.length === 0 ? (
                     <div className="rounded-2xl border border-white/10 bg-slate-950/60 p-6 text-center space-y-3">
                       <div className="text-sm font-extrabold text-white">
                         {fr
@@ -1803,7 +1855,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {inProgressRooms.map((room) => renderInProgressCard(room))}
+                      {mergedInProgressRooms.map((room) => renderInProgressCard(room))}
                     </div>
                   )}
                 </div>
