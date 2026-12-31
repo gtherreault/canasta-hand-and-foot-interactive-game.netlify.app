@@ -1009,6 +1009,18 @@ service cloud.firestore {
               'updatedAt'
             ])
           )
+          // Action 6: Returning guest with the room code reclaims their non-host human seat during PLAYING
+          || (
+            existing().status == 'PLAYING'
+            && incoming().status == 'PLAYING'
+            && existing().hostUid in incoming().memberUids
+            && request.auth.uid in incoming().memberUids
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'seats',
+              'memberUids',
+              'updatedAt'
+            ])
+          )
         );
       allow delete: if isSignedIn()
         && isValidRoomCode(roomCode)

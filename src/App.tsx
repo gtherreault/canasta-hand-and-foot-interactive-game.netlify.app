@@ -259,12 +259,16 @@ import {
   cancelMultiplayerRoom,
   clearActiveMultiplayerSession,
   getSeatPerspective,
+  isRoomReactivatedForGuest,
   isValidRoomCodeClient,
   leaveMultiplayerRoom,
+  loadActiveMultiplayerSession,
   normalizeRoomCode,
   pauseMultiplayerRoom,
+  previewMultiplayerRoom,
   pushRoomGameState,
   recordMatchToSharedTournament,
+  rejoinOrResumeMultiplayerRoom,
   saveActiveMultiplayerSession,
   sendRoomReaction,
   shuffleMultiplayerPersonalDeck,
@@ -273,6 +277,10 @@ import {
   submitMultiplayerFirstPlayerCut,
   subscribeToRoom,
 } from './data/multiplayer';
+import {
+  resolveStartupLocalGame,
+  shouldPersistLocalGame,
+} from './data/multiplayerReconnect';
 import {
   PassAndPlayMatchConfig,
   buildNextPassAndPlayRoundState,
@@ -414,7 +422,11 @@ export default function App() {
       if (raw) {
         const parsed = JSON.parse(raw) as GameState;
         if (parsed && parsed.status && parsed.status !== 'TITLE_MENU') {
-          return parsed;
+          const resolved = resolveStartupLocalGame(parsed, loadActiveMultiplayerSession());
+          if (resolved.discardedPoisonedMultiplayerCopy) {
+            localStorage.removeItem(STORAGE_GAME_KEY);
+          }
+          return resolved.localGame;
         }
       }
     } catch {
@@ -521,9 +533,17 @@ export default function App() {
     try {
       const raw = localStorage.getItem(STORAGE_GAME_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.status && (parsed.status === 'PLAYING' || parsed.status === 'ROUND_SUMMARY' || parsed.status === 'GAME_OVER')) {
-          return parsed;
+        const parsed = JSON.parse(raw) as GameState;
+        if (
+          parsed &&
+          parsed.status &&
+          (parsed.status === 'PLAYING' || parsed.status === 'ROUND_SUMMARY' || parsed.status === 'GAME_OVER')
+        ) {
+          const resolved = resolveStartupLocalGame(parsed, loadActiveMultiplayerSession());
+          if (resolved.discardedPoisonedMultiplayerCopy) {
+            localStorage.removeItem(STORAGE_GAME_KEY);
+          }
+          return resolved.localGame;
         }
       }
     } catch {
@@ -550,6 +570,13 @@ export default function App() {
   } | null>(null);
   const [mpSession, setMpSession] = useState<ActiveMultiplayerSession | null>(null);
   const [mpRoom, setMpRoom] = useState<MultiplayerRoomDoc | null>(null);
+  const [pendingMpSession, setPendingMpSession] = useState<ActiveMultiplayerSession | null>(() =>
+    loadActiveMultiplayerSession()
+  );
+  const [pendingMpRoom, setPendingMpRoom] = useState<MultiplayerRoomDoc | null>(null);
+  const [mpRejoining, setMpRejoining] = useState(false);
+  const [mpSyncError, setMpSyncError] = useState<string | null>(null);
+  const [mpSyncModalOpen, setMpSyncModalOpen] = useState(false);
   const [standingsTournamentSlug, setStandingsTournamentSlug] = useState<string | null>(null);
   const mpRecordedMatchKeyRef = useRef<string | null>(null);
   const mpHandledGoOutNonceRef = useRef<number>(0);
@@ -601,18 +628,45 @@ export default function App() {
       }
       setGame(nextState);
       if (mpSession) {
-        void pushRoomGameState(mpSession.roomCode, nextState, pendingReq).catch((err) => {
-          console.error('Multiplayer state sync failed:', err);
-        });
+        void pushRoomGameState(mpSession.roomCode, nextState, pendingReq)
+          .then(() => {
+            setMpSyncError(null);
+          })
+          .catch((err) => {
+            console.error('Multiplayer state sync failed:', err);
+            const code = err instanceof Error ? err.message : '';
+            if (code === 'ROOM_PAUSED') {
+              setMpSyncError(
+                lang === 'fr'
+                  ? `Table ${mpSession.roomCode} mise en pause — appuyez sur le code pour vérifier.`
+                  : `Table ${mpSession.roomCode} is paused — tap the table code to verify & rejoin.`
+              );
+            } else {
+              setMpSyncError(
+                lang === 'fr'
+                  ? `Synchronisation interrompue (table ${mpSession.roomCode}) — appuyez sur le code pour forcer la reconnexion.`
+                  : `Sync interrupted (table ${mpSession.roomCode}) — tap the table code to force resync.`
+              );
+            }
+          });
       }
     },
     [mpSession, lang]
   );
 
   useEffect(() => {
-    if (mpSession) return;
+    if (mpSession) {
+      // Never allow a stale local solo snapshot to coexist with an active online table
+      try {
+        localStorage.removeItem(STORAGE_GAME_KEY);
+      } catch {
+        // ignore
+      }
+      setSavedGame(null);
+      return;
+    }
     try {
-      if (game && game.status !== 'GAME_OVER') {
+      if (shouldPersistLocalGame(game, false)) {
         localStorage.setItem(STORAGE_GAME_KEY, JSON.stringify(game));
       } else if (!game || game.status === 'GAME_OVER') {
         localStorage.removeItem(STORAGE_GAME_KEY);
@@ -709,10 +763,52 @@ export default function App() {
   const [seenActionIds, setSeenActionIds] = useState<string[]>([]);
   const [notificationExpanded, setNotificationExpanded] = useState(false);
 
-  // Ensure game state persists robustly if player switches apps on iPhone/iOS
+  // Ensure solo/Pass&Play game state persists on iOS app switches, while NEVER writing online
+  // multiplayer games into localStorage (preventing split-brain offline games on relaunch).
+  // When returning to an active online table after phone sleep/hotspot switch, re-verify Firestore live.
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden' && game && game.status !== 'GAME_OVER') {
+      if (document.visibilityState === 'hidden') {
+        if (shouldPersistLocalGame(game, Boolean(mpSession))) {
+          try {
+            localStorage.setItem(STORAGE_GAME_KEY, JSON.stringify(game));
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      if (document.visibilityState === 'visible' && mpSession) {
+        void previewMultiplayerRoom(mpSession.roomCode)
+          .then((freshRoom) => {
+            setMpSyncError(null);
+            setMpRoom(freshRoom);
+            if (freshRoom.status === 'PAUSED') {
+              setPendingMpSession(mpSession);
+              setPendingMpRoom(freshRoom);
+              setMpSession(null);
+              setMpRoom(null);
+              setGame(null);
+              setMpSyncModalOpen(false);
+              return;
+            }
+            if ((freshRoom.status === 'PLAYING' || freshRoom.status === 'FINISHED') && freshRoom.state) {
+              setGame(freshRoom.state);
+            }
+          })
+          .catch(() => {
+            setMpSyncError(
+              lang === 'fr'
+                ? `Connexion à la table ${mpSession.roomCode} interrompue — appuyez sur ${mpSession.roomCode} pour resynchroniser.`
+                : `Connection to table ${mpSession.roomCode} paused — tap ${mpSession.roomCode} to force resync.`
+            );
+          });
+      }
+    };
+
+    const handleBeforeUnload = () => {
+      if (shouldPersistLocalGame(game, Boolean(mpSession))) {
         try {
           localStorage.setItem(STORAGE_GAME_KEY, JSON.stringify(game));
         } catch {
@@ -720,20 +816,14 @@ export default function App() {
         }
       }
     };
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('beforeunload', () => {
-      if (game && game.status !== 'GAME_OVER') {
-        try {
-          localStorage.setItem(STORAGE_GAME_KEY, JSON.stringify(game));
-        } catch {
-          // ignore
-        }
-      }
-    });
+    window.addEventListener('beforeunload', handleBeforeUnload);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [game]);
+  }, [game, mpSession, lang]);
   const [pendingMeldChoiceRanks, setPendingMeldChoiceRanks] = useState<Rank[] | null>(null);
   const [justDrawnIds, setJustDrawnIds] = useState<string[]>([]);
   const [tableViewOpen, setTableViewOpen] = useState(false);
@@ -1143,22 +1233,30 @@ export default function App() {
         }
 
         if (room.status === 'PAUSED') {
+          setPendingMpSession(mpSession);
+          setPendingMpRoom(room);
           setMpSession(null);
           setMpRoom(null);
           setGame(null);
+          setMpSyncModalOpen(false);
+          setMpSyncError(null);
           showFeedback(
             fr
-              ? `Partie ${room.roomCode} mise en pause par l’hôte. Retrouvez-la dans Multijoueur → En cours.`
-              : `Match ${room.roomCode} paused by the host. Reopen it from Multiplayer → In Progress.`
+              ? `Partie ${room.roomCode} mise en pause par l’hôte. Touchez Rejoindre sur l’accueil dès qu’elle reprend.`
+              : `Match ${room.roomCode} paused by the host. Tap Rejoin on the Home screen once resumed.`
           );
           return;
         }
 
         if (room.status === 'CANCELLED') {
           clearActiveMultiplayerSession();
+          setPendingMpSession(null);
+          setPendingMpRoom(null);
           setMpSession(null);
           setMpRoom(null);
           setGame(null);
+          setMpSyncModalOpen(false);
+          setMpSyncError(null);
           showFeedback(
             fr
               ? `Partie ${room.roomCode} annulée par l’hôte.`
@@ -1168,6 +1266,7 @@ export default function App() {
         }
 
         if ((room.status === 'PLAYING' || room.status === 'FINISHED') && room.state) {
+          setMpSyncError(null);
           setGame(room.state);
           setMpLobbyOpen(false);
 
@@ -1210,11 +1309,155 @@ export default function App() {
       },
       (err) => {
         console.error('Multiplayer room sync error:', err);
+        setMpSyncError(
+          fr
+            ? `Connexion temps réel interrompue (${mpSession.roomCode}). Appuyez sur le code pour vérifier.`
+            : `Live table sync interrupted (${mpSession.roomCode}). Tap the table code to verify & rejoin.`
+        );
       }
     );
 
     return unsub;
   }, [mpSession?.roomCode, mpSession?.uid, fr]);
+
+  // Monitor any remembered online table on the Home Screen so both Host and Guest can
+  // verify live status and force-rejoin together by table code after quitting or switching apps.
+  useEffect(() => {
+    if (mpSession || game || !pendingMpSession) {
+      return;
+    }
+    const unsub = subscribeToRoom(
+      pendingMpSession.roomCode,
+      (room) => {
+        if (!room || room.status === 'FINISHED' || room.status === 'CANCELLED') {
+          clearActiveMultiplayerSession();
+          setPendingMpSession(null);
+          setPendingMpRoom(null);
+          return;
+        }
+        setPendingMpRoom(room);
+      },
+      (err) => {
+        console.warn('Pending multiplayer room check error:', err);
+      }
+    );
+    return unsub;
+  }, [mpSession, game, pendingMpSession?.roomCode]);
+
+  const handleRejoinPendingMpTable = async (targetSession?: ActiveMultiplayerSession | null) => {
+    const sess = targetSession ?? pendingMpSession;
+    if (!sess || mpRejoining) return;
+    setMpRejoining(true);
+    try {
+      const { room, session } = await rejoinOrResumeMultiplayerRoom({
+        roomCode: sess.roomCode,
+        playerName: sess.playerName || humanSetup.name,
+        gender: humanSetup.gender,
+        avatarId: humanSetup.avatarId,
+        preferredSeatIndex: sess.seatIndex,
+        lang,
+      });
+      try {
+        localStorage.removeItem(STORAGE_GAME_KEY);
+      } catch {
+        // ignore
+      }
+      setSavedGame(null);
+      setPendingMpSession(session);
+      setPendingMpRoom(room);
+      setMpSession(session);
+      setMpRoom(room);
+      setMpSyncError(null);
+      setMpSyncModalOpen(false);
+      if ((room.status === 'PLAYING' || room.status === 'FINISHED') && room.state) {
+        setGame(room.state);
+        setMpLobbyOpen(false);
+        showFeedback(
+          fr
+            ? `Reconnecté à la table ${room.roomCode} (Manche ${room.state.roundNumber}/${room.state.maxRounds}) !`
+            : `Rejoined table ${room.roomCode} (Round ${room.state.roundNumber}/${room.state.maxRounds})!`
+        );
+      } else {
+        setMpLobbyOpen(true);
+      }
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      if (code === 'WAITING_FOR_HOST_RESUME') {
+        showFeedback(
+          fr
+            ? `En attente de l’hôte pour reprendre la table ${sess.roomCode}.`
+            : `Waiting for the host to resume table ${sess.roomCode} first.`
+        );
+      } else if (code === 'ROOM_NOT_FOUND' || code === 'ROOM_CANCELLED' || code === 'ROOM_ALREADY_FINISHED') {
+        clearActiveMultiplayerSession();
+        setPendingMpSession(null);
+        setPendingMpRoom(null);
+        showFeedback(
+          fr
+            ? `La table ${sess.roomCode} n’est plus active.`
+            : `Table ${sess.roomCode} is no longer active.`
+        );
+      } else {
+        showFeedback(
+          fr
+            ? `Impossible de rejoindre ${sess.roomCode}. Vérifiez votre Wi-Fi ou entrez le code dans Multijoueur.`
+            : `Could not rejoin ${sess.roomCode}. Check Wi-Fi or enter the code in Play with Friends.`
+        );
+      }
+    } finally {
+      setMpRejoining(false);
+    }
+  };
+
+  const handleForceVerifyMpSync = async () => {
+    if (!mpSession || mpRejoining) return;
+    setMpRejoining(true);
+    try {
+      const { room, session } = await rejoinOrResumeMultiplayerRoom({
+        roomCode: mpSession.roomCode,
+        playerName: mpSession.playerName || humanSetup.name,
+        gender: humanSetup.gender,
+        avatarId: humanSetup.avatarId,
+        preferredSeatIndex: mpSession.seatIndex,
+        lang,
+      });
+      setMpSession(session);
+      setMpRoom(room);
+      setPendingMpSession(session);
+      setMpSyncError(null);
+      if ((room.status === 'PLAYING' || room.status === 'FINISHED') && room.state) {
+        setGame(room.state);
+      }
+      setMpSyncModalOpen(false);
+      showFeedback(
+        fr
+          ? `Table ${room.roomCode} vérifiée et synchronisée (v${room.gameVersion}) !`
+          : `Table ${room.roomCode} verified & synced (v${room.gameVersion})!`
+      );
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      if (code === 'WAITING_FOR_HOST_RESUME') {
+        setPendingMpSession(mpSession);
+        setMpSession(null);
+        setMpRoom(null);
+        setGame(null);
+        setMpSyncModalOpen(false);
+        showFeedback(
+          fr
+            ? `Table ${mpSession.roomCode} en pause — demandez à l’hôte de la reprendre.`
+            : `Table ${mpSession.roomCode} is paused — ask the host to resume it.`
+        );
+      } else {
+        setMpSyncError(
+          fr
+            ? `Échec de reconnexion à ${mpSession.roomCode}. Vérifiez votre Wi-Fi / partage de connexion.`
+            : `Could not reconnect to ${mpSession.roomCode}. Check Wi-Fi / hotspot and try again.`
+        );
+      }
+    } finally {
+      setMpRejoining(false);
+    }
+  };
 
   // Keep the 3 chosen table players distinct from the human player's name and synced with roster
   useEffect(() => {
@@ -2982,17 +3225,21 @@ export default function App() {
         setWildPairings({});
         setImpureBuilderOpen(false);
         setPartnerAskModal(null);
+        setPendingMpSession(mpSession);
+        setPendingMpRoom(mpRoom ? { ...mpRoom, status: mpRoom.state ? 'PAUSED' : 'LOBBY', hostActive: false } : null);
+        setMpSyncModalOpen(false);
+        setMpSyncError(null);
         setMpSession(null);
         setMpRoom(null);
         setGame(null);
         showFeedback(
           amHost
             ? fr
-              ? `Partie ${code} mise en pause ! Retrouvez-la dans Multijoueur → En cours.`
-              : `Match ${code} paused & saved! Resume anytime from Multiplayer → In Progress.`
+              ? `Partie ${code} mise en pause ! Appuyez sur Reprendre ${code} sur l’accueil pour reconnecter tout le monde.`
+              : `Match ${code} paused & saved! Tap Resume Table ${code} on the Home screen so everyone rejoins together.`
             : fr
-              ? `Table ${code} quittée. Vous pourrez la reprendre dans Multijoueur → En cours.`
-              : `Left table ${code}. You can resume it anytime from Multiplayer → In Progress.`
+              ? `Table ${code} quittée. Appuyez sur Rejoindre ${code} sur l’accueil dès que l’hôte reprend.`
+              : `Left table ${code}. Tap Rejoin Table ${code} on the Home screen once the host resumes.`
         );
       } else {
         showFeedback(
@@ -3049,6 +3296,10 @@ export default function App() {
       }
       setMpSession(null);
       setMpRoom(null);
+      setPendingMpSession(null);
+      setPendingMpRoom(null);
+      setMpSyncModalOpen(false);
+      setMpSyncError(null);
     }
     setQuitConfirmOpen(false);
     setSelectedIds([]);
@@ -4905,6 +5156,118 @@ export default function App() {
               />
             </div>
 
+            {pendingMpSession && (
+              <div
+                data-testid="home-rejoin-mp-banner"
+                className="w-full rounded-2xl bg-slate-950/90 border-2 border-emerald-400/60 px-3.5 py-3 shadow-lg shadow-emerald-950/50 space-y-2.5 text-left"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-300">
+                      <Wifi className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {fr ? 'Table en ligne sauvegardée' : 'Online Table Saved'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 font-mono-num text-[11px] font-black text-white tracking-wider">
+                        {pendingMpSession.roomCode}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-0.5 truncate">
+                      {pendingMpRoom ? (
+                        <>
+                          <span className="font-bold text-white">
+                            {pendingMpRoom.team1Name} vs {pendingMpRoom.team2Name}
+                          </span>
+                          {pendingMpRoom.state && (
+                            <span className="text-slate-400">
+                              {' '}· {t.roundLabel} {pendingMpRoom.state.roundNumber}/{pendingMpRoom.state.maxRounds || 4}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span>
+                          {fr
+                            ? `Vérification de la table ${pendingMpSession.roomCode}...`
+                            : `Checking live table ${pendingMpSession.roomCode}...`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearActiveMultiplayerSession();
+                      setPendingMpSession(null);
+                      setPendingMpRoom(null);
+                    }}
+                    className="w-7 h-7 rounded-lg bg-white/5 hover:bg-white/15 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+                    aria-label={fr ? 'Ignorer cette table' : 'Dismiss saved table'}
+                    title={fr ? 'Ignorer cette table' : 'Dismiss saved table'}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {(() => {
+                  const amPendingHost = Boolean(
+                    pendingMpRoom && pendingMpRoom.hostUid === pendingMpSession.uid
+                  );
+                  const guestReadyToJoin = Boolean(
+                    !pendingMpRoom || amPendingHost || isRoomReactivatedForGuest(pendingMpRoom)
+                  );
+                  const hostSeatName = pendingMpRoom?.seats?.[0]?.name || (fr ? 'l’hôte' : 'Host');
+                  return (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="home-rejoin-mp-btn"
+                        disabled={mpRejoining || !guestReadyToJoin}
+                        onClick={() => void handleRejoinPendingMpTable(pendingMpSession)}
+                        className={`flex-1 min-h-[42px] px-3 rounded-xl font-extrabold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed ${
+                          guestReadyToJoin
+                            ? 'bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-md shadow-emerald-950/50'
+                            : 'bg-amber-500/20 border border-amber-400/50 text-amber-200'
+                        }`}
+                      >
+                        {mpRejoining ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {mpRejoining
+                            ? fr
+                              ? 'Reconnexion...'
+                              : 'Reconnecting...'
+                            : amPendingHost
+                              ? fr
+                                ? `Reprendre la table ${pendingMpSession.roomCode}`
+                                : `Resume Table ${pendingMpSession.roomCode}`
+                              : guestReadyToJoin
+                                ? fr
+                                  ? `Rejoindre la table ${pendingMpSession.roomCode}`
+                                  : `Rejoin Live Table ${pendingMpSession.roomCode}`
+                                : fr
+                                  ? `En attente de ${hostSeatName} (${pendingMpSession.roomCode})`
+                                  : `Waiting for ${hostSeatName} to Resume`}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMpInitialJoinCode(pendingMpSession.roomCode);
+                          setMpLobbyOpen(true);
+                        }}
+                        className="min-h-[42px] px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                      >
+                        {fr ? 'Code' : 'Code'}
+                      </button>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
             {savedGame && (
               <button
                 type="button"
@@ -5604,17 +5967,28 @@ export default function App() {
           }}
           onSessionChange={(session, room) => {
             setMpSession(session);
+            setMpSyncError(null);
             if (!session) {
               setMpRoom(null);
-            } else if (room) {
-              setMpRoom(room);
-              if ((room.status === 'PLAYING' || room.status === 'FINISHED') && room.state) {
-                setGame(room.state);
-                setMpLobbyOpen(false);
-                setMpInitialJoinCode(null);
-                setMpInitialJoinSeat(undefined);
-                setMpInitialJoinPlayerName(undefined);
-                setMpDirectPresetMatch(null);
+            } else {
+              try {
+                localStorage.removeItem(STORAGE_GAME_KEY);
+              } catch {
+                // ignore
+              }
+              setSavedGame(null);
+              setPendingMpSession(session);
+              if (room) {
+                setMpRoom(room);
+                setPendingMpRoom(room);
+                if ((room.status === 'PLAYING' || room.status === 'FINISHED') && room.state) {
+                  setGame(room.state);
+                  setMpLobbyOpen(false);
+                  setMpInitialJoinCode(null);
+                  setMpInitialJoinSeat(undefined);
+                  setMpInitialJoinPlayerName(undefined);
+                  setMpDirectPresetMatch(null);
+                }
               }
             }
           }}
@@ -5826,9 +6200,30 @@ export default function App() {
                   {t.roundLabel} {game.roundNumber}/{game.maxRounds}
                 </span>
                 {mpSession && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[10px] font-black tracking-wider">
-                    {mpSession.roomCode}
-                  </span>
+                  <button
+                    type="button"
+                    data-testid="mp-sync-badge"
+                    onClick={() => setMpSyncModalOpen(true)}
+                    title={
+                      mpSyncError
+                        ? mpSyncError
+                        : fr
+                          ? `Table synchronisée ${mpSession.roomCode} — toucher pour vérifier ou forcer la reconnexion`
+                          : `Synced table ${mpSession.roomCode} — tap to verify sync or force rejoin`
+                    }
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-black tracking-wider inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                      mpSyncError
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-200 animate-pulse'
+                        : 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/50 text-emerald-200'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        mpSyncError ? 'bg-amber-400' : 'bg-emerald-400'
+                      }`}
+                    />
+                    <span>{mpSession.roomCode}</span>
+                  </button>
                 )}
                 {activeCupMatch && (
                   <span
@@ -7536,6 +7931,109 @@ export default function App() {
                 className="w-full min-h-[42px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-xs cursor-pointer transition-all"
               >
                 {t.keepPlaying}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {mpSyncModalOpen && mpSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          onClick={() => setMpSyncModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={fr ? 'Vérification de synchronisation de table' : 'Table Sync Verification'}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-slate-900 border border-emerald-400/45 p-5 text-slate-100 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1">
+                <h2 className="font-display text-lg font-extrabold text-white flex items-center gap-2">
+                  <Wifi className={`w-5 h-5 ${mpSyncError ? 'text-amber-400' : 'text-emerald-400'}`} />
+                  <span>
+                    {fr ? `Table ${mpSession.roomCode}` : `Table ${mpSession.roomCode}`}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {mpSyncError
+                    ? mpSyncError
+                    : fr
+                      ? `Connecté en temps réel · Sync v${mpRoom?.gameVersion ?? 0} · ${isMpHost ? 'Hôte' : 'Invité'}`
+                      : `Connected live · Sync v${mpRoom?.gameVersion ?? 0} · ${isMpHost ? 'Host' : 'Guest'}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMpSyncModalOpen(false)}
+                className="min-h-[34px] min-w-[34px] rounded-xl bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-300 cursor-pointer shrink-0"
+                aria-label={t.closeLabel}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {mpRoom && (
+              <div className="rounded-xl bg-slate-950/80 border border-white/10 p-3 space-y-1.5 text-xs">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                  {fr ? 'Joueurs à cette table' : 'Players at this table'}
+                </div>
+                {mpRoom.seats.map((seat) => (
+                  <div
+                    key={`sync_seat_${seat.seatIndex}`}
+                    className="flex items-center justify-between gap-2"
+                  >
+                    <span className="font-bold text-white truncate">
+                      {seat.name}
+                      {seat.seatIndex === mpSession.seatIndex ? (fr ? ' (Vous)' : ' (You)') : ''}
+                    </span>
+                    <span
+                      className={`text-[10px] font-extrabold shrink-0 ${
+                        seat.isBot ? 'text-purple-300' : 'text-emerald-300'
+                      }`}
+                    >
+                      {seat.isBot
+                        ? 'Bot'
+                        : seat.uid === mpRoom.hostUid
+                          ? fr
+                            ? 'Hôte'
+                            : 'Host'
+                          : fr
+                            ? 'En ligne'
+                            : 'Online'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                data-testid="mp-force-resync-btn"
+                disabled={mpRejoining}
+                onClick={() => void handleForceVerifyMpSync()}
+                className="w-full min-h-[44px] rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                <RefreshCw className={`w-4 h-4 ${mpRejoining ? 'animate-spin' : ''}`} />
+                <span>
+                  {mpRejoining
+                    ? fr
+                      ? 'Vérification en cours...'
+                      : 'Verifying & Resyncing...'
+                    : fr
+                      ? `Vérifier & Forcer Reconnexion (${mpSession.roomCode})`
+                      : `Verify & Force Resync (${mpSession.roomCode})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMpSyncModalOpen(false)}
+                className="w-full min-h-[40px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-xs cursor-pointer"
+              >
+                {t.closeLabel}
               </button>
             </div>
           </div>

@@ -2288,11 +2288,121 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                                 })}
                               </div>
                             </div>
+                          ) : joinPreviewRoom.status === 'PAUSED' ? (
+                            <div className="space-y-2.5">
+                              {joinPreviewRoom.hostUid === viewerUid ? (
+                                <>
+                                  <div className="text-xs text-emerald-200 font-bold">
+                                    {fr
+                                      ? 'Vous êtes l’hôte de cette partie en pause. Reprenez la table pour reconnecter tous les joueurs.'
+                                      : 'You are the host of this paused match. Resume the table so everyone can rejoin together.'}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleHostResumeRoom(joinPreviewRoom)}
+                                    className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Play className="w-4 h-4 fill-current" />
+                                    <span>
+                                      {fr
+                                        ? `Reprendre la table ${joinPreviewRoom.roomCode}`
+                                        : `Resume Table ${joinPreviewRoom.roomCode}`}
+                                    </span>
+                                  </button>
+                                </>
+                              ) : (
+                                <div className="text-xs text-amber-200 font-bold leading-relaxed">
+                                  {fr
+                                    ? `Cette table est mise en pause par l’hôte (${joinPreviewRoom.seats[0]?.name || 'Hôte'}). Demandez-lui d’appuyer sur Reprendre, puis appuyez sur Rejoindre.`
+                                    : `This table is paused by the host (${joinPreviewRoom.seats[0]?.name || 'Host'}). Ask them to tap Resume first, then tap Rejoin below.`}
+                                </div>
+                              )}
+                            </div>
+                          ) : joinPreviewRoom.status === 'PLAYING' ? (
+                            <div className="space-y-2.5">
+                              {joinPreviewRoom.hostUid === viewerUid ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleHostResumeRoom(joinPreviewRoom)}
+                                  className="w-full min-h-[42px] px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Play className="w-4 h-4 fill-current" />
+                                  <span>
+                                    {fr
+                                      ? `Reconnecter comme hôte (${joinPreviewRoom.seats[0]?.name || 'Hôte'})`
+                                      : `Rejoin as Host (${joinPreviewRoom.seats[0]?.name || 'Host'})`}
+                                  </span>
+                                </button>
+                              ) : (
+                                <>
+                                  <div className="text-xs font-bold text-emerald-200">
+                                    {fr
+                                      ? 'Partie en cours — touchez votre nom pour vous reconnecter à votre siège :'
+                                      : 'Match in progress — tap your name to force-rejoin your seat:'}
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    {joinPreviewRoom.seats
+                                      .filter((seat) => !seat.isBot && seat.uid !== joinPreviewRoom.hostUid)
+                                      .map((seat) => {
+                                        const teamLabel =
+                                          seat.seatIndex % 2 === 0
+                                            ? joinPreviewRoom.team1Name
+                                            : joinPreviewRoom.team2Name;
+                                        const isMyExistingUid = Boolean(viewerUid && seat.uid === viewerUid);
+                                        return (
+                                          <button
+                                            key={`rejoin_seat_${seat.seatIndex}`}
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={() =>
+                                              void handleJoinRoom(joinPreviewRoom.roomCode, {
+                                                seatIndex: seat.seatIndex,
+                                                expectedName: seat.name,
+                                                expectedGender: seat.gender,
+                                                expectedAvatarId: seat.avatarId,
+                                                useExpectedIdentity: true,
+                                              })
+                                            }
+                                            className={`rounded-xl border-2 px-3 py-2.5 flex items-center gap-2.5 text-left transition-all cursor-pointer disabled:opacity-50 ${
+                                              isMyExistingUid
+                                                ? 'bg-emerald-400/20 border-emerald-400 shadow-lg shadow-emerald-950/60'
+                                                : 'bg-sky-400/15 hover:bg-sky-400/25 border-sky-400/55'
+                                            }`}
+                                          >
+                                            <PlayerAvatar
+                                              name={seat.name}
+                                              gender={seat.gender}
+                                              avatarId={seat.avatarId}
+                                              teamId={seat.teamId}
+                                              size="xs"
+                                            />
+                                            <div className="min-w-0 flex-1">
+                                              <div className="text-xs font-extrabold text-white truncate">
+                                                {fr ? `Rejoindre : ${seat.name}` : `Rejoin as ${seat.name}`}
+                                              </div>
+                                              <div className="text-[10px] text-emerald-200 truncate">
+                                                {teamLabel}
+                                                {isMyExistingUid
+                                                  ? fr
+                                                    ? ' · Votre siège'
+                                                    : ' · Your seat'
+                                                  : ''}
+                                              </div>
+                                            </div>
+                                          </button>
+                                        );
+                                      })}
+                                  </div>
+                                </>
+                              )}
+                            </div>
                           ) : (
                             <div className="text-xs text-amber-200 font-bold">
                               {fr
-                                ? 'Cette partie est déjà en cours — touchez Rejoindre si vous étiez déjà assis à cette table.'
-                                : 'This match is already underway — tap Join Table if you were already seated here.'}
+                                ? 'Cette partie est déjà terminée.'
+                                : 'This match has already finished.'}
                             </div>
                           )}
                         </div>

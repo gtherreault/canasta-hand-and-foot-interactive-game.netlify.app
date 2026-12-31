@@ -39,6 +39,10 @@ import {
 import { validateTableLineupNoDuplicates } from './savedTeams';
 import { OperationType, auth, db, handleFirestoreError } from '../firebase';
 import { TableReactionKey } from '../components/TableReactionsBar';
+import {
+  applySeatReclaimInRoom,
+  findReclaimableHumanSeat,
+} from './multiplayerReconnect';
 
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const STORAGE_ACTIVE_MP_SESSION_KEY = 'canasta_active_mp_session_v1';
@@ -919,6 +923,23 @@ export async function joinMultiplayerRoom(params: {
         if (!isHostUser && (data.status === 'PAUSED' || !isRoomReactivatedForGuest(data))) {
           throw new Error('WAITING_FOR_HOST_RESUME');
         }
+        // If the host rejoins their own paused table via room code, reactivate it immediately
+        if (isHostUser && (data.status === 'PAUSED' || data.hostActive === false)) {
+          const nextStatus: RoomStatus = data.state ? 'PLAYING' : 'LOBBY';
+          tx.update(ref, {
+            status: nextStatus,
+            hostActive: true,
+            updatedAt: serverTimestamp(),
+          });
+          return {
+            room: {
+              ...data,
+              status: nextStatus,
+              hostActive: true,
+            },
+            seatIndex: existingSeat.seatIndex,
+          };
+        }
         // If reconnecting while still in LOBBY and player updated their name/avatar, sync it
         const incomingCleanName = params.playerName.trim().slice(0, 18);
         const incomingAvatar = normalizeSkillAvatarId(params.avatarId, params.gender, 'intermediate');
@@ -953,6 +974,44 @@ export async function joinMultiplayerRoom(params: {
           room: data,
           seatIndex: existingSeat.seatIndex,
         };
+      }
+
+      // Returning guest whose auth UID changed (e.g. iOS Safari/PWA relaunch) reclaims their
+      // non-host human seat via the table code once the host has the match live.
+      if (data.status === 'PLAYING' || data.status === 'PAUSED') {
+        const reclaimMatch = findReclaimableHumanSeat(
+          data.seats,
+          data.hostUid,
+          uid,
+          params.playerName,
+          params.preferredSeatIndex
+        );
+        if (reclaimMatch && reclaimMatch.kind === 'reclaim_seat') {
+          if (data.status === 'PAUSED' || !isRoomReactivatedForGuest(data)) {
+            throw new Error('WAITING_FOR_HOST_RESUME');
+          }
+          const reclaimed = applySeatReclaimInRoom(
+            data.seats,
+            data.hostUid,
+            reclaimMatch.seatIndex,
+            uid
+          );
+          if (reclaimed) {
+            tx.update(ref, {
+              seats: stripUndefinedDeep(reclaimed.seats),
+              memberUids: reclaimed.memberUids,
+              updatedAt: serverTimestamp(),
+            });
+            return {
+              room: {
+                ...data,
+                seats: reclaimed.seats,
+                memberUids: reclaimed.memberUids,
+              },
+              seatIndex: reclaimMatch.seatIndex,
+            };
+          }
+        }
       }
 
       if (data.status !== 'LOBBY') {
@@ -1352,6 +1411,36 @@ export function subscribeToMyInProgressRooms(
   };
 }
 
+export async function rejoinOrResumeMultiplayerRoom(params: {
+  roomCode: string;
+  playerName: string;
+  gender: PlayerGender;
+  avatarId: string;
+  preferredSeatIndex?: 0 | 1 | 2 | 3;
+  lang: Language;
+}): Promise<{ room: MultiplayerRoomDoc; session: ActiveMultiplayerSession }> {
+  const uid = await ensureMultiplayerAuth();
+  const code = normalizeRoomCode(params.roomCode);
+  if (!isValidRoomCodeClient(code)) {
+    throw new Error('INVALID_ROOM_CODE');
+  }
+  const latest = await previewMultiplayerRoom(code);
+  if (latest.status === 'FINISHED') {
+    throw new Error('ROOM_ALREADY_FINISHED');
+  }
+  if (latest.hostUid === uid) {
+    return resumeMultiplayerRoom(code);
+  }
+  return joinMultiplayerRoom({
+    roomCode: code,
+    playerName: params.playerName,
+    gender: params.gender,
+    avatarId: params.avatarId,
+    preferredSeatIndex: params.preferredSeatIndex,
+    lang: params.lang,
+  });
+}
+
 export async function pushRoomGameState(
   roomCode: string,
   nextState: GameState,
@@ -1367,9 +1456,19 @@ export async function pushRoomGameState(
   try {
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(ref);
-      if (!snap.exists()) return;
+      if (!snap.exists()) {
+        throw new Error('ROOM_NOT_FOUND');
+      }
       const data = snap.data() as MultiplayerRoomDoc;
-      if (data.status !== 'PLAYING') return;
+      if (data.status === 'PAUSED') {
+        throw new Error('ROOM_PAUSED');
+      }
+      if (data.status === 'CANCELLED') {
+        throw new Error('ROOM_CANCELLED');
+      }
+      if (data.status !== 'PLAYING') {
+        return;
+      }
       tx.update(ref, {
         status: nextStatus,
         gameVersion: (typeof data.gameVersion === 'number' ? data.gameVersion : 0) + 1,
@@ -1379,6 +1478,14 @@ export async function pushRoomGameState(
       });
     });
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === 'ROOM_NOT_FOUND' ||
+        error.message === 'ROOM_PAUSED' ||
+        error.message === 'ROOM_CANCELLED')
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
