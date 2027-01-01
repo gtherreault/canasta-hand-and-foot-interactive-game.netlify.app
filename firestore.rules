@@ -426,6 +426,8 @@ service cloud.firestore {
           'senderUid',
           'senderSeatIndex',
           'senderName',
+          'targetName',
+          'cardRank',
           'sentAtMs'
         ])
         && rx.id is string
@@ -442,6 +444,7 @@ service cloud.firestore {
           || rx.reactionKey == 'your_turn'
           || rx.reactionKey == 'cheers'
           || rx.reactionKey == 'pas_de_classe'
+          || rx.reactionKey == 'je_bonifie'
         )
         && rx.senderUid is string
         && isValidId(rx.senderUid)
@@ -451,6 +454,8 @@ service cloud.firestore {
         && rx.senderName is string
         && rx.senderName.size() >= 1
         && rx.senderName.size() <= 18
+        && (!('targetName' in rx) || (rx.targetName is string && rx.targetName.size() >= 1 && rx.targetName.size() <= 18))
+        && (!('cardRank' in rx) || (rx.cardRank is string && rx.cardRank.size() >= 1 && rx.cardRank.size() <= 2))
         && rx.sentAtMs is int
         && rx.sentAtMs > 0;
     }

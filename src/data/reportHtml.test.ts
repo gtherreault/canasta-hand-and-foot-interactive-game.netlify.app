@@ -110,19 +110,20 @@ test('buildLeagueReportHtml renders unified Won/Played with %, Cut 22, 4-col Can
     '2026-12-22'
   );
 
-  assert.match(html, /<th colspan="4">Won\/Played<\/th>/);
+  assert.match(html, /<th colspan="6">NHL Standings<\/th>/);
+  assert.match(html, /<th colspan="3">Won\/Played<\/th>/);
   assert.match(html, /<th colspan="4">Canasta<\/th>/);
   assert.match(html, /<th colspan="2">Foot<\/th>/);
-  assert.match(html, /<th colspan="2">Points<\/th>/);
-  // Verify exact top-row column order: Won/Played -> Rounds Out -> Cut 22 -> Canasta -> Foot -> Points
+  assert.match(html, /<th colspan="2">Card Score<\/th>/);
+  // Verify exact top-row column order: NHL Standings -> Won/Played -> Rounds Out -> Cut 22 -> Canasta -> Foot -> Card Score
   assert.match(
     html,
-    /<th colspan="4">Won\/Played<\/th>\s*<th rowspan="2">Rounds Out<\/th>\s*<th rowspan="2">Cut 22<\/th>\s*<th colspan="4">Canasta<\/th>\s*<th colspan="2">Foot<\/th>\s*<th colspan="2">Points<\/th>/
+    /<th colspan="6">NHL Standings<\/th>\s*<th colspan="3">Won\/Played<\/th>\s*<th rowspan="2">Rounds Out<\/th>\s*<th rowspan="2">Cut 22<\/th>\s*<th colspan="4">Canasta<\/th>\s*<th colspan="2">Foot<\/th>\s*<th colspan="2">Card Score<\/th>/
   );
-  // Verify sub-headers include Win % and Round % plus Avg and Total Points
+  // Verify sub-headers include GP, W, OTW, L, OTL, PTS plus Win %, Rounds, Round %, Canasta, Foot, Avg/Total
   assert.match(
     html,
-    /<th>Matches<\/th>\s*<th>Win %<\/th>\s*<th>Rounds<\/th>\s*<th>Round %<\/th>\s*<th>Pure<\/th>\s*<th>Impure<\/th>\s*<th>1st<\/th>\s*<th>Last<\/th>\s*<th>Opens<\/th>\s*<th>Bon\.<\/th>\s*<th>Avg<\/th>\s*<th>Total<\/th>/
+    /<th>GP<\/th>\s*<th>W<\/th>\s*<th>OTW<\/th>\s*<th>L<\/th>\s*<th>OTL<\/th>\s*<th>PTS<\/th>\s*<th>Win %<\/th>\s*<th>Rounds<\/th>\s*<th>Round %<\/th>\s*<th>Pure<\/th>\s*<th>Impure<\/th>\s*<th>1st<\/th>\s*<th>Last<\/th>\s*<th>Opens<\/th>\s*<th>Bon\.<\/th>\s*<th>Avg<\/th>\s*<th>Total<\/th>/
   );
   assert.match(html, /100%/);
   assert.match(html, /North &lt;Stars&gt;/);
@@ -143,8 +144,8 @@ test('buildHumanStandingsReportHtml and multi-tier bot report share the exact sa
   assert.match(humanHtml, /Overall Career vs AI/);
   assert.match(humanHtml, /vs Beginner Bots/);
   assert.match(humanHtml, /vs Guru Bots/);
-  assert.match(humanHtml, /<th colspan="4">Won\/Played<\/th>/);
-  assert.match(humanHtml, /<th>Win %<\/th>\s*<th>Rounds<\/th>\s*<th>Round %<\/th>/);
+  assert.match(humanHtml, /<th colspan="6">NHL Standings<\/th>/);
+  assert.match(humanHtml, /<th>GP<\/th>\s*<th>W<\/th>\s*<th>OTW<\/th>\s*<th>L<\/th>\s*<th>OTL<\/th>\s*<th>PTS<\/th>/);
   // Unplayed leagues should not add empty detail sections
   assert.doesNotMatch(humanHtml, /<h2>vs Expert Bots<\/h2>/);
   assert.doesNotMatch(humanHtml, /<h2>vs Mixed Bots<\/h2>/);
@@ -164,7 +165,7 @@ test('buildHumanStandingsReportHtml and multi-tier bot report share the exact sa
   );
   assert.match(botHtml, /Performance by AI Skill Level/);
   assert.match(botHtml, /Overall All AI Levels/);
-  assert.match(botHtml, /<th colspan="4">Won\/Played<\/th>/);
+  assert.match(botHtml, /<th colspan="6">NHL Standings<\/th>/);
   assert.match(botHtml, /<th>Win %<\/th>\s*<th>Rounds<\/th>\s*<th>Round %<\/th>/);
 });
 
@@ -174,10 +175,11 @@ test('clearing human standings produces empty overview report with zero career r
 
   assert.equal(comparison.overall.matchesPlayed, 0);
   assert.equal(comparison.overall.matchesWon, 0);
+  assert.equal(comparison.overall.hockeyPts, 0);
   assert.equal(comparison.overall.totalPoints, 0);
 
   const html = buildHumanStandingsReportHtml(emptyStore, comparison, 'en', '2026-12-22');
-  assert.match(html, /<td>0\/0<\/td>/);
+  assert.match(html, /<td>0<\/td>/);
   assert.match(html, /No completed Human vs AI matches recorded yet/);
 });
 
@@ -200,6 +202,6 @@ test('All-Combos PDF report renders Performance by Team Level Combination with u
   assert.match(html, /Guru \+ Beginner/);
   assert.match(html, /Expert \+ Intermediate/);
   assert.match(html, /Performance by AI Skill Level/);
-  assert.match(html, /<th colspan="4">Won\/Played<\/th>/);
+  assert.match(html, /<th colspan="6">NHL Standings<\/th>/);
   assert.match(html, /<th>Win %<\/th>\s*<th>Rounds<\/th>\s*<th>Round %<\/th>/);
 });

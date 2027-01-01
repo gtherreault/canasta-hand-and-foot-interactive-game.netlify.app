@@ -1,6 +1,8 @@
 import {
+  BonifieEvent,
   BotSkillLevel,
   Card,
+  DeckReshuffleEvent,
   GameState,
   HandSortOrder,
   HumanPlayerSetup,
@@ -441,6 +443,108 @@ export function getExtendMeldBlockReason(cards: Card[], meld: Meld): ExtendMeldB
 
 export function canAddCardsToMeld(cards: Card[], meld: Meld): boolean {
   return getExtendMeldBlockReason(cards, meld) === null;
+}
+
+/**
+ * Rimouski "Je Bonifie" condition (pre-placement):
+ * An in-progress Impure meld that currently holds exactly 5 cards: 4 natural cards + 1 wild.
+ */
+export function isBonifiableImpureMeldBeforeWild(meld: Meld): boolean {
+  if (meld.cards.length !== 5) return false;
+  const naturals = meld.cards.filter((c) => !isWildCard(c)).length;
+  const wilds = meld.cards.filter(isWildCard).length;
+  return naturals === 4 && wilds === 1;
+}
+
+/**
+ * True while an in-progress Impure meld (< 7 cards) is marked bonified
+ * (a wild card was placed onto 4 naturals + 1 wild, bringing it to 6 cards — 1 card left).
+ */
+export function isMeldCurrentlyBonified(meld: Meld): boolean {
+  return Boolean(meld.bonified) && meld.cards.length < 7;
+}
+
+/**
+ * Checks if adding `addedCards` to `meld` (whose pre-add counts were `preNaturalCount` + `preWildCount`)
+ * triggers "Je Bonifie" l'impure (placing 1 wild card onto a 4-natural + 1-wild impure meld to reach 6 cards).
+ * If triggered, marks `meld.bonified = true` (sideways visual reference), stores `state.bonifieEvent`,
+ * and logs an EN/FR callout addressed to the player's teammate.
+ */
+export function applyBonifieIfTriggered(
+  state: GameState,
+  meld: Meld,
+  preNaturalCount: number,
+  preWildCount: number,
+  addedCards: Card[],
+  actorPlayer: Player
+): BonifieEvent | null {
+  if (meld.cards.length >= 7) {
+    meld.bonified = false;
+    return null;
+  }
+  const addedWild = addedCards.find(isWildCard);
+  const addedNaturalsCount = addedCards.filter((c) => !isWildCard(c)).length;
+  if (
+    preNaturalCount !== 4 ||
+    preWildCount !== 1 ||
+    !addedWild ||
+    addedNaturalsCount !== 0 ||
+    meld.cards.length !== 6
+  ) {
+    return null;
+  }
+
+  meld.bonified = true;
+  meld.bonifiedBy = actorPlayer.name;
+  meld.bonifiedWildCard = addedWild;
+
+  const partner = state.players.find(
+    (pl) => pl.teamId === actorPlayer.teamId && pl.id !== actorPlayer.id
+  );
+  const partnerName = partner?.name ?? (actorPlayer.teamId === 'team1' ? 'Partner' : 'Teammate');
+  const wildRank: '2' | 'JOKER' = addedWild.rank === 'JOKER' ? 'JOKER' : '2';
+
+  const event: BonifieEvent = {
+    id: `bonifie_${meld.id}_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+    playerName: actorPlayer.name,
+    partnerName,
+    teamId: actorPlayer.teamId,
+    rank: meld.rank,
+    wildRank,
+    meldId: meld.id,
+  };
+  state.bonifieEvent = event;
+
+  const rankLabelEn =
+    meld.rank === 'A'
+      ? 'Aces'
+      : meld.rank === 'K'
+        ? 'Kings'
+        : meld.rank === 'Q'
+          ? 'Queens'
+          : meld.rank === 'J'
+            ? 'Jacks'
+            : meld.rank;
+  const rankLabelFr =
+    meld.rank === 'A'
+      ? 'As'
+      : meld.rank === 'K'
+        ? 'Rois'
+        : meld.rank === 'Q'
+          ? 'Dames'
+          : meld.rank === 'J'
+            ? 'Valets'
+            : meld.rank;
+
+  appendTableAction(state, {
+    type: 'bonifie',
+    playerName: actorPlayer.name,
+    teamId: actorPlayer.teamId,
+    textEn: `${actorPlayer.name} says, “J’investis sur les ${rankLabelEn}”, ${partnerName}`,
+    textFr: `${actorPlayer.name} dit, « J’investis sur les ${rankLabelFr} », ${partnerName}`,
+  });
+
+  return event;
 }
 
 /**
@@ -955,6 +1059,9 @@ export function createInitialRoundState(
     lastActionTextFr: `Manche ${roundNumber} — Coupez 22 cartes de votre paquet personnel.`,
     dealerOffset,
     cutResults: undefined,
+    deckReshuffleCount: 0,
+    deckReshuffleEvent: null,
+    bonifieEvent: null,
   };
 }
 
@@ -1104,28 +1211,145 @@ export function resolveCutPhase(
   return next;
 }
 
+export const MAX_DISCARD_RESHUFFLES_PER_ROUND = 2;
+
 export function totalPersonalDeckCount(state: GameState): number {
   return state.players.reduce((sum, p) => sum + p.personalDeck.length, 0);
 }
 
 /**
- * Draws `count` cards starting from the active player's personal deck.
- * If their personal deck runs empty, pulls remaining needed cards clockwise from other personal decks.
- * Never reshuffles the discard pile back into personal decks (prevents endless late-round loops).
+ * True when all 4 personal decks are empty, there are cards beneath the top discard
+ * card available to recycle, and the round has not exceeded the reshuffle safety cap.
  */
-export function drawCardsForPlayer(state: GameState, playerIdx: number, count = 2): Card[] {
-  const drawn: Card[] = [];
+export function canReshuffleDiscardPile(state: GameState): boolean {
+  return (
+    totalPersonalDeckCount(state) === 0 &&
+    state.discardPile.length > 1 &&
+    (state.deckReshuffleCount ?? 0) < MAX_DISCARD_RESHUFFLES_PER_ROUND
+  );
+}
 
-  for (let offset = 0; offset < 4 && drawn.length < count; offset += 1) {
-    const idx = (playerIdx + offset) % 4;
-    const deck = state.players[idx].personalDeck;
-    if (deck.length > 0) {
-      const take = Math.min(count - drawn.length, deck.length);
-      drawn.push(...deck.splice(0, take));
+/**
+ * Reshuffles all cards beneath the top discard card and deals them equally
+ * round-robin across all 4 players' personal decks, keeping the top discard on the table.
+ * Records a DeckReshuffleEvent on `state` and appends an EN/FR notice to `actionLog`.
+ */
+export function reshuffleDiscardPileIntoPersonalDecks(
+  state: GameState,
+  triggeredByIdx: number
+): DeckReshuffleEvent | null {
+  if (!canReshuffleDiscardPile(state)) return null;
+
+  const topDiscard = state.discardPile[state.discardPile.length - 1];
+  const pool = shufflePersonalDeck(state.discardPile.slice(0, -1));
+  state.discardPile = [topDiscard];
+  state.pileBlocked = isThreeCard(topDiscard);
+
+  const safeStartIdx = ((triggeredByIdx % 4) + 4) % 4;
+  const addedCounts: [number, number, number, number] = [0, 0, 0, 0];
+
+  for (let i = 0; i < pool.length; i += 1) {
+    const seatIdx = (safeStartIdx + i) % 4;
+    state.players[seatIdx].personalDeck.push(pool[i]);
+    addedCounts[seatIdx] += 1;
+  }
+
+  for (let seatIdx = 0; seatIdx < 4; seatIdx += 1) {
+    state.players[seatIdx].personalDeck = shufflePersonalDeck(state.players[seatIdx].personalDeck);
+  }
+
+  const reshuffleNumber = (state.deckReshuffleCount ?? 0) + 1;
+  state.deckReshuffleCount = reshuffleNumber;
+
+  const minPerPlayer = Math.min(...addedCounts);
+  const maxPerPlayer = Math.max(...addedCounts);
+  const triggerPlayer = state.players[safeStartIdx];
+  const triggeredByName = triggerPlayer?.name ?? 'Player';
+
+  const event: DeckReshuffleEvent = {
+    id: `reshuffle_r${state.roundNumber}_${reshuffleNumber}_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+    cardsReshuffled: pool.length,
+    perPlayerCounts: addedCounts,
+    minPerPlayer,
+    maxPerPlayer,
+    reshuffleNumber,
+    triggeredByName,
+  };
+  state.deckReshuffleEvent = event;
+
+  const perPlayerEn =
+    minPerPlayer === maxPerPlayer
+      ? `${minPerPlayer} each`
+      : `${minPerPlayer}–${maxPerPlayer} each`;
+  const perPlayerFr =
+    minPerPlayer === maxPerPlayer
+      ? `${minPerPlayer} chacun`
+      : `${minPerPlayer} à ${maxPerPlayer} chacun`;
+
+  appendTableAction(state, {
+    type: 'reshuffle',
+    playerName: triggeredByName,
+    teamId: triggerPlayer?.teamId ?? 'team1',
+    textEn: `All personal decks ran empty — discard pile (${pool.length} cards) was reshuffled and equally placed into each player's deck (${perPlayerEn}).`,
+    textFr: `Tous les paquets personnels étaient vides — la défausse (${pool.length} cartes) a été remélangée et distribuée également dans le paquet de chaque joueur (${perPlayerFr}).`,
+  });
+
+  return event;
+}
+
+export interface DrawCardsResult {
+  drawn: Card[];
+  borrowedFromNames: string[];
+  reshuffleEvent: DeckReshuffleEvent | null;
+}
+
+/**
+ * Draws `count` cards starting from the active player's personal deck.
+ * - If their personal deck runs empty while other players still have cards, pulls remaining
+ *   needed cards clockwise from the next available personal deck(s) and reports who was borrowed from.
+ * - If all 4 personal decks run empty and cards remain beneath the top discard card, reshuffles
+ *   the discard pile and distributes it equally across all 4 personal decks before finishing the draw.
+ */
+export function drawCardsForPlayerDetailed(
+  state: GameState,
+  playerIdx: number,
+  count = 2
+): DrawCardsResult {
+  const drawn: Card[] = [];
+  const borrowedFromNames: string[] = [];
+  let reshuffleEvent: DeckReshuffleEvent | null = null;
+
+  const pullFromDecks = () => {
+    for (let offset = 0; offset < 4 && drawn.length < count; offset += 1) {
+      const idx = (playerIdx + offset) % 4;
+      const deck = state.players[idx].personalDeck;
+      if (deck.length > 0) {
+        const take = Math.min(count - drawn.length, deck.length);
+        drawn.push(...deck.splice(0, take));
+        if (offset > 0) {
+          const donorName = state.players[idx].name;
+          if (!borrowedFromNames.includes(donorName)) {
+            borrowedFromNames.push(donorName);
+          }
+        }
+      }
+    }
+  };
+
+  pullFromDecks();
+
+  if (drawn.length < count && canReshuffleDiscardPile(state)) {
+    reshuffleEvent = reshuffleDiscardPileIntoPersonalDecks(state, playerIdx);
+    if (reshuffleEvent) {
+      pullFromDecks();
     }
   }
 
-  return drawn;
+  return { drawn, borrowedFromNames, reshuffleEvent };
+}
+
+export function drawCardsForPlayer(state: GameState, playerIdx: number, count = 2): Card[] {
+  return drawCardsForPlayerDetailed(state, playerIdx, count).drawn;
 }
 
 export function computeTeamRoundBreakdown(
@@ -1988,9 +2212,13 @@ function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
     actionSummaryEn = `${p.name} took pile (${pileCards.length})`;
     actionSummaryFr = `${p.name} a pris la pile (${pileCards.length})`;
   } else {
-    const drawn = drawCardsForPlayer(next, playerIdx, 2);
+    const { drawn, borrowedFromNames, reshuffleEvent } = drawCardsForPlayerDetailed(
+      next,
+      playerIdx,
+      2
+    );
     if (drawn.length === 0) {
-      // All 4 personal decks are exhausted and bot cannot take the discard pile -> end & score round cleanly (no endless loop!)
+      // All 4 personal decks are exhausted and no discard reshuffle/pickup is possible -> end & score round cleanly
       return finalizeRound(
         next,
         null,
@@ -2001,8 +2229,16 @@ function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
     if (p.inFoot) p.foot = sortCards([...p.foot, ...drawn], 'asc');
     else p.hand = sortCards([...p.hand, ...drawn], 'asc');
     const pPronouns = getPronouns(resolvePlayerGender(p));
-    actionSummaryEn = `${p.name} drew ${drawn.length} from ${pPronouns.pos} deck`;
-    actionSummaryFr = `${p.name} a pigé ${drawn.length}`;
+    if (reshuffleEvent) {
+      actionSummaryEn = `Discard pile reshuffled into all 4 decks · ${p.name} drew ${drawn.length}`;
+      actionSummaryFr = `Défausse remélangée dans les 4 paquets · ${p.name} a pigé ${drawn.length}`;
+    } else if (borrowedFromNames.length > 0) {
+      actionSummaryEn = `${p.name}'s deck ran empty — drew ${drawn.length} from ${borrowedFromNames.join(' & ')}'s deck`;
+      actionSummaryFr = `Paquet de ${p.name} vide — a pigé ${drawn.length} du paquet de ${borrowedFromNames.join(' & ')}`;
+    } else {
+      actionSummaryEn = `${p.name} drew ${drawn.length} from ${pPronouns.pos} deck`;
+      actionSummaryFr = `${p.name} a pigé ${drawn.length}`;
+    }
   }
 
   // 2. MELD PHASE
@@ -2239,11 +2475,22 @@ function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
             if (currentLen - 1 < footReserve()) break;
             const remainingAfter = activeCards().filter((c) => c.id !== wild.id);
             if (shouldKeepMeldableCardForNextTurn(remainingAfter)) break;
+            const preNaturals = nCount;
+            const preWilds = wCount;
             meld.cards.push(wild);
+            if (meld.cards.length >= 7) {
+              meld.bonified = false;
+            }
+            const bonifieEv = applyBonifieIfTriggered(next, meld, preNaturals, preWilds, [wild], p);
             setActiveCards(remainingAfter);
             const wTag = wild.rank === 'JOKER' ? 'J' : '2';
-            meldDetailsEn.push(`+${wTag} on ${meld.rank}s`);
-            meldDetailsFr.push(`+${wTag} sur ${meld.rank}`);
+            if (bonifieEv) {
+              meldDetailsEn.push(`J’investis sur les ${meld.rank}`);
+              meldDetailsFr.push(`J’investis sur les ${meld.rank}`);
+            } else {
+              meldDetailsEn.push(`+${wTag} on ${meld.rank}s`);
+              meldDetailsFr.push(`+${wTag} sur ${meld.rank}`);
+            }
             checkFootTransition();
           }
         }
@@ -2642,14 +2889,31 @@ function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
   next.lastActionText = actionSummaryEn;
   next.lastActionTextFr = actionSummaryFr;
 
-  // Safety check: if all personal decks AND discard are exhausted, end round cleanly
-  if (totalPersonalDeckCount(next) === 0 && next.discardPile.length <= 1) {
-    return finalizeRound(
-      next,
-      null,
-      `Round ${next.roundNumber} ended because all personal decks were exhausted (${actionSummaryEn}).`,
-      `Manche ${next.roundNumber} terminée : tous les paquets personnels sont épuisés (${actionSummaryFr}).`
-    );
+  // If all 4 personal decks just ran empty, immediately reshuffle & equally deal the discard pile into each deck
+  if (totalPersonalDeckCount(next) === 0) {
+    if (canReshuffleDiscardPile(next)) {
+      const reshuffled = reshuffleDiscardPileIntoPersonalDecks(next, next.currentPlayerIndex);
+      if (reshuffled) {
+        const perEn =
+          reshuffled.minPerPlayer === reshuffled.maxPerPlayer
+            ? `${reshuffled.minPerPlayer} each`
+            : `${reshuffled.minPerPlayer}–${reshuffled.maxPerPlayer} each`;
+        const perFr =
+          reshuffled.minPerPlayer === reshuffled.maxPerPlayer
+            ? `${reshuffled.minPerPlayer} chacun`
+            : `${reshuffled.minPerPlayer} à ${reshuffled.maxPerPlayer} chacun`;
+        next.lastActionText = `All personal decks ran empty — discard pile (${reshuffled.cardsReshuffled} cards) reshuffled equally (${perEn}).`;
+        next.lastActionTextFr = `Paquets personnels vides — défausse (${reshuffled.cardsReshuffled} cartes) remélangée également (${perFr}).`;
+      }
+    } else if (next.discardPile.length <= 1) {
+      // Safety check: if all personal decks AND discard are exhausted, end round cleanly
+      return finalizeRound(
+        next,
+        null,
+        `Round ${next.roundNumber} ended because all personal decks were exhausted (${actionSummaryEn}).`,
+        `Manche ${next.roundNumber} terminée : tous les paquets personnels sont épuisés (${actionSummaryFr}).`
+      );
+    }
   }
 
   return next;
@@ -3393,13 +3657,14 @@ export function loadAdaptiveAIWeights(): AdaptiveAIWeights {
   };
 }
 
-export function updateAdaptiveAIWeights(winningSkill: BotSkillLevel) {
+export function updateAdaptiveAIWeights(winningSkill: BotSkillLevel, count = 1) {
+  const steps = Math.max(1, Math.floor(count) || 1);
   const weights = loadAdaptiveAIWeights();
   const tier = weights[winningSkill as keyof AdaptiveAIWeights];
   if (tier) {
-    tier.aggression = Math.min(1.5, tier.aggression + 0.005);
-    tier.pureBonus = Math.min(1.6, tier.pureBonus + 0.006);
-    tier.goOutSpeed = Math.min(1.5, tier.goOutSpeed + 0.005);
+    tier.aggression = Math.min(1.5, tier.aggression + 0.005 * steps);
+    tier.pureBonus = Math.min(1.6, tier.pureBonus + 0.006 * steps);
+    tier.goOutSpeed = Math.min(1.5, tier.goOutSpeed + 0.005 * steps);
     try {
       localStorage.setItem(STORAGE_AI_WEIGHTS_KEY, JSON.stringify(weights));
     } catch {

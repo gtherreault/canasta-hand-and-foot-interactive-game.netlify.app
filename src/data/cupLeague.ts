@@ -40,6 +40,8 @@ export interface CupRegularFixture {
   homeScore?: number;
   awayScore?: number;
   winnerTeamId?: string | 'tie';
+  overtime?: boolean;
+  roundsPlayed?: number;
   playedAtMs?: number;
   simulated?: boolean;
 }
@@ -87,8 +89,17 @@ export interface CupStandingRow {
   rank: number;
   team: CupLeagueTeam;
   gp: number;
+  /** Total wins (regW + otW) */
   w: number;
+  /** Regulation wins (<= 4 rounds) — 2 pts */
+  regW: number;
+  /** Overtime wins (Round 5+) — 2 pts */
+  otW: number;
+  /** Regulation losses (<= 4 rounds) — 0 pts */
   l: number;
+  /** Overtime losses (Round 5+, plus any legacy ties) — 1 pt */
+  otL: number;
+  /** Legacy ties (subset of otL) */
   t: number;
   pts: number;
   pf: number;
@@ -893,6 +904,8 @@ export function completeCupLeagueMatchAndAdvance(params: {
   fixtureOrSeriesId: string;
   homeScore: number;
   awayScore: number;
+  overtime?: boolean;
+  roundsPlayed?: number;
   roster: readonly PlayerRosterEntry[];
   autoStartPlayoffs?: boolean;
   rng?: () => number;
@@ -904,6 +917,8 @@ export function completeCupLeagueMatchAndAdvance(params: {
     fixtureOrSeriesId,
     homeScore,
     awayScore,
+    overtime,
+    roundsPlayed,
     roster,
     autoStartPlayoffs = false,
     rng,
@@ -914,6 +929,8 @@ export function completeCupLeagueMatchAndAdvance(params: {
     stage === 'REGULAR'
       ? recordRegularFixtureResult(league, fixtureOrSeriesId, homeScore, awayScore, {
           simulated: false,
+          overtime,
+          roundsPlayed,
           playedAtMs,
         })
       : recordPlayoffGameResult(league, fixtureOrSeriesId, homeScore, awayScore, {
@@ -947,22 +964,29 @@ export function completeCupLeagueMatchAndAdvance(params: {
 }
 
 /**
- * Computes NHL / Hockey-style league standings:
- * Points = W * 2 + T (Losses = 0).
- * Tiebreakers: PTS -> W -> DIFF (PF - PA) -> PF -> Team Name.
+ * Computes NHL-style hockey standings:
+ * - Regulation Win (W): 2 pts
+ * - Overtime Win (OTW, Round 5+): 2 pts
+ * - Overtime Loss (OTL, Round 5+ or legacy tie): 1 pt
+ * - Regulation Loss (L): 0 pts
+ * Points = (W + OTW) * 2 + OTL.
+ * Tiebreakers: PTS -> Total Wins (W+OTW) -> Regulation Wins (W) -> DIFF (PF - PA) -> PF -> Team Name.
  */
 export function computeHockeyStandings(league: CupLeagueSeason): CupStandingRow[] {
+  type ResultCode = 'W' | 'L' | 'OTL';
   const acc = new Map<
     string,
     {
       team: CupLeagueTeam;
       gp: number;
-      w: number;
-      l: number;
+      regW: number;
+      otW: number;
+      regL: number;
+      otL: number;
       t: number;
       pf: number;
       pa: number;
-      results: ('W' | 'L' | 'T')[];
+      results: ResultCode[];
     }
   >();
 
@@ -970,8 +994,10 @@ export function computeHockeyStandings(league: CupLeagueSeason): CupStandingRow[
     acc.set(team.id, {
       team,
       gp: 0,
-      w: 0,
-      l: 0,
+      regW: 0,
+      otW: 0,
+      regL: 0,
+      otL: 0,
       t: 0,
       pf: 0,
       pa: 0,
@@ -990,6 +1016,7 @@ export function computeHockeyStandings(league: CupLeagueSeason): CupStandingRow[
     if (!home || !away) continue;
     const hs = Math.round(f.homeScore ?? 0);
     const as = Math.round(f.awayScore ?? 0);
+    const isOT = Boolean(f.overtime || (typeof f.roundsPlayed === 'number' && f.roundsPlayed > 4));
 
     home.gp += 1;
     away.gp += 1;
@@ -999,24 +1026,41 @@ export function computeHockeyStandings(league: CupLeagueSeason): CupStandingRow[
     away.pa += hs;
 
     if (hs > as) {
-      home.w += 1;
-      away.l += 1;
-      home.results.push('W');
-      away.results.push('L');
+      if (isOT) {
+        home.otW += 1;
+        away.otL += 1;
+        home.results.push('W');
+        away.results.push('OTL');
+      } else {
+        home.regW += 1;
+        away.regL += 1;
+        home.results.push('W');
+        away.results.push('L');
+      }
     } else if (as > hs) {
-      away.w += 1;
-      home.l += 1;
-      away.results.push('W');
-      home.results.push('L');
+      if (isOT) {
+        away.otW += 1;
+        home.otL += 1;
+        away.results.push('W');
+        home.results.push('OTL');
+      } else {
+        away.regW += 1;
+        home.regL += 1;
+        away.results.push('W');
+        home.results.push('L');
+      }
     } else {
+      // Legacy tie: awards 1 NHL point to both teams under OTL
       home.t += 1;
       away.t += 1;
-      home.results.push('T');
-      away.results.push('T');
+      home.otL += 1;
+      away.otL += 1;
+      home.results.push('OTL');
+      away.results.push('OTL');
     }
   }
 
-  const computeStreak = (results: ('W' | 'L' | 'T')[]): string => {
+  const computeStreak = (results: ResultCode[]): string => {
     if (results.length === 0) return '—';
     const last = results[results.length - 1];
     let count = 0;
@@ -1027,34 +1071,41 @@ export function computeHockeyStandings(league: CupLeagueSeason): CupStandingRow[
     return `${last}${count}`;
   };
 
-  const computeLast5 = (results: ('W' | 'L' | 'T')[]): string => {
+  const computeLast5 = (results: ResultCode[]): string => {
     if (results.length === 0) return '0-0-0';
     const slice = results.slice(-5);
     const w = slice.filter((r) => r === 'W').length;
     const l = slice.filter((r) => r === 'L').length;
-    const t = slice.filter((r) => r === 'T').length;
-    return `${w}-${l}-${t}`;
+    const otl = slice.filter((r) => r === 'OTL').length;
+    return `${w}-${l}-${otl}`;
   };
 
-  const rows: CupStandingRow[] = Array.from(acc.values()).map((entry) => ({
-    rank: 1,
-    team: entry.team,
-    gp: entry.gp,
-    w: entry.w,
-    l: entry.l,
-    t: entry.t,
-    pts: entry.w * 2 + entry.t,
-    pf: entry.pf,
-    pa: entry.pa,
-    diff: entry.pf - entry.pa,
-    streak: computeStreak(entry.results),
-    last5: computeLast5(entry.results),
-    inPlayoffSpot: false,
-  }));
+  const rows: CupStandingRow[] = Array.from(acc.values()).map((entry) => {
+    const totalW = entry.regW + entry.otW;
+    return {
+      rank: 1,
+      team: entry.team,
+      gp: entry.gp,
+      w: totalW,
+      regW: entry.regW,
+      otW: entry.otW,
+      l: entry.regL,
+      otL: entry.otL,
+      t: entry.t,
+      pts: totalW * 2 + entry.otL,
+      pf: entry.pf,
+      pa: entry.pa,
+      diff: entry.pf - entry.pa,
+      streak: computeStreak(entry.results),
+      last5: computeLast5(entry.results),
+      inPlayoffSpot: false,
+    };
+  });
 
   rows.sort((a, b) => {
     if (b.pts !== a.pts) return b.pts - a.pts;
     if (b.w !== a.w) return b.w - a.w;
+    if (b.regW !== a.regW) return b.regW - a.regW;
     if (b.diff !== a.diff) return b.diff - a.diff;
     if (b.pf !== a.pf) return b.pf - a.pf;
     return a.team.name.localeCompare(b.team.name);
@@ -1080,11 +1131,17 @@ export function recordRegularFixtureResult(
   fixtureId: string,
   homeScore: number,
   awayScore: number,
-  options?: { simulated?: boolean; playedAtMs?: number }
+  options?: { simulated?: boolean; playedAtMs?: number; overtime?: boolean; roundsPlayed?: number }
 ): CupLeagueSeason {
   const hs = Math.round(homeScore);
   const as = Math.round(awayScore);
   const now = options?.playedAtMs ?? Date.now();
+  const isOvertime =
+    typeof options?.overtime === 'boolean'
+      ? options.overtime
+      : typeof options?.roundsPlayed === 'number'
+        ? options.roundsPlayed > 4
+        : undefined;
 
   const nextFixtures = league.regularFixtures.map((f): CupRegularFixture => {
     if (f.id !== fixtureId) return f;
@@ -1096,6 +1153,10 @@ export function recordRegularFixtureResult(
       homeScore: hs,
       awayScore: as,
       winnerTeamId,
+      ...(typeof isOvertime === 'boolean' ? { overtime: isOvertime } : {}),
+      ...(typeof options?.roundsPlayed === 'number'
+        ? { roundsPlayed: Math.max(1, Math.min(10, Math.round(options.roundsPlayed))) }
+        : {}),
       playedAtMs: now,
       simulated: Boolean(options?.simulated),
     };
@@ -1296,7 +1357,8 @@ function getPlayerStrength(
 }
 
 /**
- * Produces realistic 4-round Rimouski Canasta scores (multiples of 5, ~7,000–13,500 pts)
+ * Produces realistic Rimouski Canasta scores (multiples of 5, 10,000-pt target,
+ * 4 regulation rounds + Round 5+ overtime when neither team hits 10,000 or tied)
  * for simulating Bot-vs-Bot league or playoff matches.
  */
 export function simulateRimouskiCupMatch(
@@ -1304,7 +1366,7 @@ export function simulateRimouskiCupMatch(
   awayTeam: CupLeagueTeam,
   roster: readonly PlayerRosterEntry[],
   options?: { allowTie?: boolean; rng?: () => number; skillOverride?: BotSkillLevel | null }
-): { homeScore: number; awayScore: number } {
+): { homeScore: number; awayScore: number; overtime: boolean; roundsPlayed: number } {
   const rng = options?.rng ?? Math.random;
   const overrideStrength = options?.skillOverride ? SKILL_STRENGTH[options.skillOverride] : null;
   const homeRating =
@@ -1318,21 +1380,35 @@ export function simulateRimouskiCupMatch(
       getPlayerStrength(awayTeam.players[1], roster)) /
       2;
 
-  const sampleMatchScore = (rating: number): number => {
-    let total = 0;
-    for (let r = 0; r < 4; r++) {
-      // Box-Muller-like bell variance via sum of 3 uniforms
-      const variance = (rng() + rng() + rng() - 1.5) * 950;
-      const roundPts = Math.max(850, 2250 * rating + variance);
-      total += Math.round(roundPts / 5) * 5;
-    }
-    return total;
+  const sampleRoundScore = (rating: number): number => {
+    const variance = (rng() + rng() + rng() - 1.5) * 950;
+    const roundPts = Math.max(850, 2250 * rating + variance);
+    return Math.round(roundPts / 5) * 5;
   };
 
-  let homeScore = sampleMatchScore(homeRating);
-  let awayScore = sampleMatchScore(awayRating);
+  const TARGET_SCORE = 10000;
+  const MAX_ROUNDS = 10;
+  let maxRounds = 4;
+  let roundsPlayed = 0;
+  let homeScore = 0;
+  let awayScore = 0;
 
-  if (!options?.allowTie && homeScore === awayScore) {
+  for (let r = 0; r < maxRounds && r < MAX_ROUNDS; r++) {
+    roundsPlayed += 1;
+    homeScore += sampleRoundScore(homeRating);
+    awayScore += sampleRoundScore(awayRating);
+
+    const reachedTarget = homeScore >= TARGET_SCORE || awayScore >= TARGET_SCORE;
+    const isTied = homeScore === awayScore;
+    if (reachedTarget && !isTied) break;
+    if (r + 1 === maxRounds && (!reachedTarget || isTied) && maxRounds < MAX_ROUNDS) {
+      if (maxRounds === 4 || isTied) {
+        maxRounds += 1;
+      }
+    }
+  }
+
+  if (homeScore === awayScore) {
     if (rng() < homeRating / (homeRating + awayRating)) {
       homeScore += 150;
     } else {
@@ -1340,7 +1416,7 @@ export function simulateRimouskiCupMatch(
     }
   }
 
-  return { homeScore, awayScore };
+  return { homeScore, awayScore, overtime: roundsPlayed > 4, roundsPlayed };
 }
 
 export function isBotVsBotFixture(
@@ -1452,13 +1528,15 @@ export function advanceSequentialBotFixtures(
       const home = teamById.get(fixture.homeTeamId);
       const away = teamById.get(fixture.awayTeamId);
       if (!home || !away) continue;
-      const { homeScore, awayScore } = simulateRimouskiCupMatch(home, away, roster, {
-        allowTie: true,
+      const { homeScore, awayScore, overtime, roundsPlayed } = simulateRimouskiCupMatch(home, away, roster, {
+        allowTie: false,
         rng,
         skillOverride: getQuickLeagueDifficulty(updated),
       });
       updated = recordRegularFixtureResult(updated, fixture.id, homeScore, awayScore, {
         simulated: true,
+        overtime,
+        roundsPlayed,
       });
       simulatedCount += 1;
     }
@@ -1570,13 +1648,15 @@ export function simulateBotRegularFixtures(
     if (home.type !== 'bot' || away.type !== 'bot') continue;
     if (respectSequence && !isBotFixtureUnlocked(updated, fixture)) continue;
 
-    const { homeScore, awayScore } = simulateRimouskiCupMatch(home, away, roster, {
-      allowTie: true,
+    const { homeScore, awayScore, overtime, roundsPlayed } = simulateRimouskiCupMatch(home, away, roster, {
+      allowTie: false,
       rng,
       skillOverride: getQuickLeagueDifficulty(updated),
     });
     updated = recordRegularFixtureResult(updated, fixture.id, homeScore, awayScore, {
       simulated: true,
+      overtime,
+      roundsPlayed,
     });
     simulatedCount += 1;
   }
@@ -1635,6 +1715,10 @@ export function sanitizeCupLeagueSeason(raw: unknown): CupLeagueSeason | null {
           ...(typeof f.homeScore === 'number' ? { homeScore: Math.round(f.homeScore) } : {}),
           ...(typeof f.awayScore === 'number' ? { awayScore: Math.round(f.awayScore) } : {}),
           ...(typeof f.winnerTeamId === 'string' ? { winnerTeamId: f.winnerTeamId } : {}),
+          ...(typeof f.overtime === 'boolean' ? { overtime: f.overtime } : {}),
+          ...(typeof f.roundsPlayed === 'number'
+            ? { roundsPlayed: Math.max(1, Math.min(10, Math.round(f.roundsPlayed))) }
+            : {}),
           ...(typeof f.playedAtMs === 'number' ? { playedAtMs: Math.round(f.playedAtMs) } : {}),
           ...(typeof f.simulated === 'boolean' ? { simulated: f.simulated } : {}),
         }))
@@ -1770,9 +1854,10 @@ export function buildCupLeagueReportHtml(league: CupLeagueSeason, lang: Language
             <div style="font-size:11px;color:#475569;">${escapeHtml(row.team.players.join(' & '))}</div>
           </td>
           <td style="text-align:right;">${row.gp}</td>
-          <td style="text-align:right;">${row.w}</td>
+          <td style="text-align:right;">${row.regW}</td>
+          <td style="text-align:right;">${row.otW}</td>
           <td style="text-align:right;">${row.l}</td>
-          <td style="text-align:right;">${row.t}</td>
+          <td style="text-align:right;">${row.otL}</td>
           <td style="text-align:right;font-weight:800;color:#0f172a;">${row.pts}</td>
           <td style="text-align:right;">${row.pf.toLocaleString()}</td>
           <td style="text-align:right;">${row.pa.toLocaleString()}</td>
@@ -1841,7 +1926,7 @@ export function buildCupLeagueReportHtml(league: CupLeagueSeason, lang: Language
 </head>
 <body>
   <h1>${escapeHtml(league.name)}</h1>
-  <div class="sub">${escapeHtml(divisionLabel)} · ${fr ? 'Classement de saison régulière (2 pts victoire, 1 pt nulle)' : 'Regular Season Standings (2 pts Win, 1 pt Tie)'} · ${new Date().toLocaleDateString(fr ? 'fr-CA' : 'en-CA')}</div>
+  <div class="sub">${escapeHtml(divisionLabel)} · ${fr ? 'Barème LNH : V = 2 pts · VP (M5+) = 2 pts · DP = 1 pt · D = 0 pt' : 'NHL Standings: W = 2 pts · OTW (Rd 5+) = 2 pts · OTL = 1 pt · L = 0 pts'} · ${new Date().toLocaleDateString(fr ? 'fr-CA' : 'en-CA')}</div>
   ${
     champ
       ? `<div class="champ">🏆 ${fr ? 'Champions de la Coupe Canasta' : 'Canasta Cup Champions'}: ${escapeHtml(champ.name)} (${escapeHtml(champ.players.join(' & '))})</div>`
@@ -1853,9 +1938,10 @@ export function buildCupLeagueReportHtml(league: CupLeagueSeason, lang: Language
         <th>RK</th>
         <th style="text-align:left;">${fr ? 'Équipe' : 'Team'}</th>
         <th style="text-align:right;">GP</th>
-        <th style="text-align:right;">W</th>
-        <th style="text-align:right;">L</th>
-        <th style="text-align:right;">T</th>
+        <th style="text-align:right;">${fr ? 'V' : 'W'}</th>
+        <th style="text-align:right;">${fr ? 'VP' : 'OTW'}</th>
+        <th style="text-align:right;">${fr ? 'D' : 'L'}</th>
+        <th style="text-align:right;">${fr ? 'DP' : 'OTL'}</th>
         <th style="text-align:right;">PTS</th>
         <th style="text-align:right;">PF</th>
         <th style="text-align:right;">PA</th>

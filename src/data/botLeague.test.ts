@@ -5,16 +5,20 @@ import {
   buildAllComboPairingRounds,
   buildInitialAiBotTrainingLeague,
   classifyOpponentLeague,
+  compareHockeyStandingsDesc,
   computeHumanVsAiComparison,
   createEmptyAiTrainingStore,
   createEmptyHumanStandingsStore,
   getActiveBotLeagueTeamPairs,
   getAllComboTeamPairs,
+  getHockeyStandingStats,
   listHumanPlayersInStore,
+  parseBotSimCountDraft,
   recordHumanMatchOnStore,
   runAllCombosSimulationOnStore,
   runBotTrainingSimulationOnStore,
   sanitizeAiTrainingStore,
+  sanitizeBotSimCountDraft,
   sanitizeHumanStandingsStore,
 } from './botLeague';
 import {
@@ -188,8 +192,9 @@ test('AI Bot Training league uses strictly the 16 new avatar bots across 8 teams
   }
   for (const tm of teamValues) {
     assert.equal(tm.matchesPlayed, 1000);
-    assert.equal(tm.roundsPlayed, 4000);
+    assert.ok(tm.roundsPlayed >= 1000 * 2 && tm.roundsPlayed <= 1000 * 6);
   }
+  assert.ok(teamValues.some((tm) => tm.roundsPlayed > tm.matchesPlayed * 4));
 });
 
 test('AI Bot Training simulator produces realistic, skill-ordered Canasta stats with exact team=p1+p2 accounting', () => {
@@ -202,10 +207,21 @@ test('AI Bot Training simulator produces realistic, skill-ordered Canasta stats 
 
   for (const tm of teams) {
     assert.equal(tm.matchesPlayed, 500);
-    assert.equal(tm.roundsPlayed, 2000);
+    // With Rimouski rules (early finish at 10,000 pts or Round 5+ overtime under 10,000),
+    // actual rounds played varies around 3–5 rounds per match rather than fixed 4.
+    assert.ok(tm.roundsPlayed >= 500 * 2 && tm.roundsPlayed <= 500 * 6);
     const p1 = league.players[tm.player1Name!];
     const p2 = league.players[tm.player2Name!];
     assert.ok(p1 && p2);
+
+    assert.equal(tm.matchesPlayed, p1.matchesPlayed);
+    assert.equal(tm.matchesPlayed, p2.matchesPlayed);
+    assert.equal(tm.matchesWon, p1.matchesWon);
+    assert.equal(tm.matchesWon, p2.matchesWon);
+    assert.equal(tm.roundsPlayed, p1.roundsPlayed);
+    assert.equal(tm.roundsPlayed, p2.roundsPlayed);
+    assert.equal(tm.roundsWon, p1.roundsWon);
+    assert.equal(tm.roundsWon, p2.roundsWon);
 
     assert.equal(tm.canastasPure, p1.canastasPure + p2.canastasPure);
     assert.equal(tm.canastasImpure, p1.canastasImpure + p2.canastasImpure);
@@ -217,6 +233,8 @@ test('AI Bot Training simulator produces realistic, skill-ordered Canasta stats 
     assert.equal(tm.cut22Count, p1.cut22Count + p2.cut22Count);
     assert.equal(tm.totalPoints, p1.totalPoints + p2.totalPoints);
   }
+  // Confirm variable round lengths actually occur (not stuck at exact 4.00 rounds/match)
+  assert.ok(teams.some((tm) => tm.roundsPlayed !== tm.matchesPlayed * 4));
 
   const guruPts = league.teams['team_guru_1'].totalPoints;
   const expertPts = league.teams['team_expert_1'].totalPoints;
@@ -434,14 +452,20 @@ test('runAllCombosSimulationOnStore simulates all 120 pairings across all 10 ski
   assert.equal(teams.length, 120);
   assert.equal(players.length, 16);
 
+  let totalTeamRounds = 0;
   for (const tm of teams) {
     assert.equal(tm.matchesPlayed, 20);
-    assert.equal(tm.roundsPlayed, 80);
+    assert.ok(tm.roundsPlayed >= 20 * 2 && tm.roundsPlayed <= 20 * 6);
+    totalTeamRounds += tm.roundsPlayed;
   }
+  let totalPlayerRounds = 0;
   for (const pl of players) {
     assert.equal(pl.matchesPlayed, 20 * 15);
-    assert.equal(pl.roundsPlayed, 20 * 15 * 4);
+    assert.ok(pl.roundsPlayed >= 20 * 15 * 2 && pl.roundsPlayed <= 20 * 15 * 6);
+    totalPlayerRounds += pl.roundsPlayed;
   }
+  // Each team has 2 players, so sum of player rounds must equal exactly 2 × sum of team rounds
+  assert.equal(totalPlayerRounds, totalTeamRounds * 2);
 
   // Every one of the 10 skill combos must be present
   const avgPtsByCombo = new Map<string, number>();
@@ -500,4 +524,89 @@ test('Active bot league teams pair 1 Male + 1 Female per team (2 per skill level
     assert.equal(pair.teamName, `${pair.p1.name} & ${pair.p2.name}`);
   }
 });
+
+test('Bot simulator count input allows clearing, caps at 4 digits (9999), and runs >200 combo cycles', () => {
+  assert.equal(sanitizeBotSimCountDraft(''), '');
+  assert.equal(sanitizeBotSimCountDraft('2500'), '2500');
+  assert.equal(sanitizeBotSimCountDraft('123456'), '1234');
+  assert.equal(sanitizeBotSimCountDraft('99a9b9c'), '9999');
+
+  assert.equal(parseBotSimCountDraft(''), null);
+  assert.equal(parseBotSimCountDraft('0'), null);
+  assert.equal(parseBotSimCountDraft('000'), null);
+  assert.equal(parseBotSimCountDraft('1'), 1);
+  assert.equal(parseBotSimCountDraft('250'), 250);
+  assert.equal(parseBotSimCountDraft('9999'), 9999);
+
+  // Verify runAllCombosSimulationOnStore no longer caps at 200 cycles
+  const fresh = createEmptyAiTrainingStore();
+  let seed = 1337;
+  const rng = () => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const sim = runAllCombosSimulationOnStore(fresh, 250, undefined, rng);
+  const teams = Object.values(sim.all_combos.teams);
+  assert.equal(teams.length, 120);
+  assert.equal(teams[0].matchesPlayed, 250);
+});
+
+test('NHL-style standings math computes GP = W + OTW + L + OTL and PTS = (W + OTW)*2 + OTL with exact teammate parity', () => {
+  // 80-game hockey season example: 35 W, 10 OTW, 27 L, 8 OTL -> 80 GP, 45 total wins, 98 PTS
+  const sample = getHockeyStandingStats({
+    matchesPlayed: 80,
+    matchesWon: 45,
+    matchesOTWon: 10,
+    matchesOTLost: 8,
+  });
+  assert.equal(sample.gp, 80);
+  assert.equal(sample.w, 35);
+  assert.equal(sample.otw, 10);
+  assert.equal(sample.l, 27);
+  assert.equal(sample.otl, 8);
+  assert.equal(sample.totalWins, 45);
+  assert.equal(sample.pts, 98);
+
+  // Tiebreaker test: same PTS (20), more total wins ranks higher; same total wins, more RW ranks higher
+  const teamMoreWins = { matchesPlayed: 10, matchesWon: 10, matchesOTWon: 2, matchesOTLost: 0, totalPoints: 90000 }; // 20 pts, 10W
+  const teamFewerWins = { matchesPlayed: 12, matchesWon: 9, matchesOTWon: 0, matchesOTLost: 2, totalPoints: 120000 }; // 20 pts, 9W
+  assert.ok(compareHockeyStandingsDesc(teamMoreWins, teamFewerWins) < 0);
+
+  const teamMoreRW = { matchesPlayed: 10, matchesWon: 8, matchesOTWon: 1, matchesOTLost: 1, totalPoints: 80000 }; // 17 pts, 7 RW
+  const teamMoreOTW = { matchesPlayed: 10, matchesWon: 8, matchesOTWon: 4, matchesOTLost: 1, totalPoints: 99000 }; // 17 pts, 4 RW
+  assert.ok(compareHockeyStandingsDesc(teamMoreRW, teamMoreOTW) < 0);
+
+  // Simulated Rimouski matches record overtime wins & losses identically across teammates
+  const fresh = createEmptyAiTrainingStore();
+  let seed = 424242;
+  const rng = () => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const sim = runBotTrainingSimulationOnStore(fresh, 100, false, undefined, rng);
+  const league = sim.ai_bot_training;
+  const teams = Object.values(league.teams);
+  let totalOTW = 0;
+  let totalOTL = 0;
+  for (const tm of teams) {
+    const h = getHockeyStandingStats(tm);
+    assert.equal(h.gp, h.w + h.otw + h.l + h.otl);
+    assert.equal(h.pts, (h.w + h.otw) * 2 + h.otl);
+    totalOTW += h.otw;
+    totalOTL += h.otl;
+    const p1 = league.players[tm.player1Name!];
+    const p2 = league.players[tm.player2Name!];
+    assert.equal(tm.matchesOTWon, p1.matchesOTWon);
+    assert.equal(tm.matchesOTWon, p2.matchesOTWon);
+    assert.equal(tm.matchesOTLost, p1.matchesOTLost);
+    assert.equal(tm.matchesOTLost, p2.matchesOTLost);
+  }
+  assert.ok(totalOTW > 0, 'Expected overtime wins in 100-match Rimouski simulation');
+  assert.equal(totalOTW, totalOTL, 'Every overtime win must have a matching overtime loss');
+});
+
 

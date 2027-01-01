@@ -4,9 +4,10 @@ import { Language } from '../types/canasta';
 
 interface OfflineBadgeProps {
   lang: Language;
+  inline?: boolean;
 }
 
-export const OfflineBadge: React.FC<OfflineBadgeProps> = ({ lang }) => {
+export const OfflineBadge: React.FC<OfflineBadgeProps> = ({ lang, inline = false }) => {
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -25,7 +26,13 @@ export const OfflineBadge: React.FC<OfflineBadgeProps> = ({ lang }) => {
   if (isOnline) return null;
 
   return (
-    <div className="fixed top-[calc(env(safe-area-inset-top)+3.5rem)] left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 shadow-lg">
+    <div
+      className={
+        inline
+          ? 'pointer-events-auto flex items-center gap-2 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 shadow-lg'
+          : 'fixed top-[calc(env(safe-area-inset-top)+3.5rem)] left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 shadow-lg'
+      }
+    >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
       <span>
         {lang === 'fr'

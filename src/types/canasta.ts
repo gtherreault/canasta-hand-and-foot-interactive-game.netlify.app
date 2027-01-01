@@ -26,6 +26,9 @@ export interface Meld {
   id: string;
   rank: Rank; // Natural rank ('4'..'A')
   cards: Card[];
+  bonified?: boolean;
+  bonifiedBy?: string;
+  bonifiedWildCard?: Card;
 }
 
 export type TeamId = 'team1' | 'team2';
@@ -81,7 +84,7 @@ export interface PlayerCutInfo {
   bonusEarned: boolean;
 }
 
-export type TableActionType = 'pure' | 'impure' | 'open' | 'pile' | 'foot' | 'meld';
+export type TableActionType = 'pure' | 'impure' | 'open' | 'pile' | 'foot' | 'meld' | 'reshuffle' | 'bonifie';
 
 export interface TableActionEvent {
   id: string;
@@ -195,6 +198,26 @@ export interface MultiplayerFirstPlayerCutState {
   latestAttempt: MultiplayerFirstPlayerCutAttempt | null;
 }
 
+export interface DeckReshuffleEvent {
+  id: string;
+  cardsReshuffled: number;
+  perPlayerCounts: [number, number, number, number];
+  minPerPlayer: number;
+  maxPerPlayer: number;
+  reshuffleNumber: number;
+  triggeredByName: string;
+}
+
+export interface BonifieEvent {
+  id: string;
+  playerName: string;
+  partnerName: string;
+  teamId: TeamId;
+  rank: Rank;
+  wildRank: '2' | 'JOKER';
+  meldId: string;
+}
+
 export interface GameState {
   status: GameStatus;
   roundNumber: number; // 1..4
@@ -219,6 +242,9 @@ export interface GameState {
   mpCut22Submissions?: Record<string, number>;
   mpFirstPlayerCut?: MultiplayerFirstPlayerCutState | null;
   actionLog?: TableActionEvent[];
+  deckReshuffleCount?: number;
+  deckReshuffleEvent?: DeckReshuffleEvent | null;
+  bonifieEvent?: BonifieEvent | null;
   pendingGoOutRequest?: PendingGoOutRequest | null;
   humanGoOutReply?: {
     requesterIndex: number;

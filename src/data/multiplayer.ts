@@ -85,6 +85,8 @@ export interface RoomReaction {
   senderUid: string;
   senderSeatIndex: 0 | 1 | 2 | 3;
   senderName: string;
+  targetName?: string;
+  cardRank?: string;
   sentAtMs: number;
 }
 
@@ -1547,17 +1549,23 @@ export async function sendRoomReaction(params: {
   reactionKey: TableReactionKey;
   seatIndex: 0 | 1 | 2 | 3;
   senderName: string;
+  targetName?: string | null;
+  cardRank?: string | null;
 }): Promise<RoomReaction | null> {
   const uid = auth.currentUser?.uid;
   const code = normalizeRoomCode(params.roomCode);
   if (!uid || !isValidRoomCodeClient(code)) return null;
   const cleanName = params.senderName.trim().slice(0, 18) || 'Player';
+  const cleanTarget = params.targetName?.trim().slice(0, 18) || '';
+  const cleanCardRank = params.cardRank?.trim().slice(0, 2) || '';
   const reaction: RoomReaction = {
     id: `rx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     reactionKey: params.reactionKey,
     senderUid: uid,
     senderSeatIndex: params.seatIndex,
     senderName: cleanName,
+    ...(cleanTarget ? { targetName: cleanTarget } : {}),
+    ...(cleanCardRank ? { cardRank: cleanCardRank } : {}),
     sentAtMs: Date.now(),
   };
   const path = `rooms/${code}`;

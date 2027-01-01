@@ -37,6 +37,8 @@ export interface PlayerStatRecord {
   isHuman?: boolean;
   matchesPlayed: number;
   matchesWon: number;
+  matchesOTWon?: number;
+  matchesOTLost?: number;
   roundsPlayed: number;
   roundsWon: number;
   canastasPure: number;
@@ -56,6 +58,8 @@ export interface TeamStatRecord {
   player2Name?: string;
   matchesPlayed: number;
   matchesWon: number;
+  matchesOTWon?: number;
+  matchesOTLost?: number;
   roundsPlayed: number;
   roundsWon: number;
   canastasPure: number;
@@ -67,6 +71,61 @@ export interface TeamStatRecord {
   lastCanastaCloses: number;
   roundsEndedCount: number;
   footOpensCount: number;
+}
+
+/**
+ * NHL-style hockey standings breakdown for any team or player record:
+ * - Regulation Win (W): won in <= 4 rounds -> 2 pts
+ * - Overtime Win (OTW): won in Round 5+ -> 2 pts
+ * - Overtime Loss (OTL): lost in Round 5+ -> 1 pt
+ * - Regulation Loss (L): lost in <= 4 rounds -> 0 pts
+ * Invariant: gp === w + otw + l + otl, pts === (w + otw) * 2 + otl.
+ */
+export interface HockeyStandingStats {
+  gp: number;
+  w: number;
+  otw: number;
+  l: number;
+  otl: number;
+  totalWins: number;
+  pts: number;
+  ptsPct: number;
+  winRate: number;
+}
+
+export function getHockeyStandingStats(rec: {
+  matchesPlayed: number;
+  matchesWon: number;
+  matchesOTWon?: number;
+  matchesOTLost?: number;
+}): HockeyStandingStats {
+  const gp = Math.max(0, Math.round(rec.matchesPlayed || 0));
+  const totalWins = Math.min(gp, Math.max(0, Math.round(rec.matchesWon || 0)));
+  const totalLosses = Math.max(0, gp - totalWins);
+  const otw = Math.min(totalWins, Math.max(0, Math.round(rec.matchesOTWon || 0)));
+  const w = Math.max(0, totalWins - otw);
+  const otl = Math.min(totalLosses, Math.max(0, Math.round(rec.matchesOTLost || 0)));
+  const l = Math.max(0, totalLosses - otl);
+  const pts = totalWins * 2 + otl;
+  const ptsPct = gp > 0 ? Math.round((pts / (gp * 2)) * 100) : 0;
+  const winRate = gp > 0 ? Math.round((totalWins / gp) * 100) : 0;
+  return { gp, w, otw, l, otl, totalWins, pts, ptsPct, winRate };
+}
+
+/**
+ * NHL standings comparator (descending order when used directly):
+ * PTS -> Total Wins (W+OTW) -> Regulation Wins (W) -> Card Total Points.
+ */
+export function compareHockeyStandingsDesc(
+  a: { matchesPlayed: number; matchesWon: number; matchesOTWon?: number; matchesOTLost?: number; totalPoints: number },
+  b: { matchesPlayed: number; matchesWon: number; matchesOTWon?: number; matchesOTLost?: number; totalPoints: number }
+): number {
+  const ha = getHockeyStandingStats(a);
+  const hb = getHockeyStandingStats(b);
+  if (hb.pts !== ha.pts) return hb.pts - ha.pts;
+  if (hb.totalWins !== ha.totalWins) return hb.totalWins - ha.totalWins;
+  if (hb.w !== ha.w) return hb.w - ha.w;
+  return b.totalPoints - a.totalPoints;
 }
 
 export interface LeagueStats<TId extends string = AnyLeagueId> {
@@ -326,6 +385,8 @@ function createEmptyTeamRecord(teamName: string, p1Name: string, p2Name: string)
     player2Name: p2Name,
     matchesPlayed: 0,
     matchesWon: 0,
+    matchesOTWon: 0,
+    matchesOTLost: 0,
     roundsPlayed: 0,
     roundsWon: 0,
     canastasPure: 0,
@@ -353,6 +414,8 @@ function createEmptyPlayerRecord(
     isHuman,
     matchesPlayed: 0,
     matchesWon: 0,
+    matchesOTWon: 0,
+    matchesOTLost: 0,
     roundsPlayed: 0,
     roundsWon: 0,
     canastasPure: 0,
@@ -434,9 +497,15 @@ function simulateHeadToHeadMatch<TId extends string>(
   let teamBMatchPts = 0;
   let teamARoundsWon = 0;
   let teamBRoundsWon = 0;
+  let roundsPlayed = 0;
 
-  for (let round = 0; round < 4; round++) {
-    const thresholdFactor = 1 - round * 0.04;
+  const TARGET_SCORE = 10000;
+  const MAX_SIM_ROUNDS = 10;
+  let maxRounds = 4;
+
+  for (let round = 0; round < maxRounds && round < MAX_SIM_ROUNDS; round++) {
+    roundsPlayed += 1;
+    const thresholdFactor = Math.max(0.8, 1 - Math.min(round, 4) * 0.04);
 
     const rPure = [0, 0, 0, 0];
     const rImpure = [0, 0, 0, 0];
@@ -583,39 +652,70 @@ function simulateHeadToHeadMatch<TId extends string>(
     if (lastCanastaIdx === 2 || lastCanastaIdx === 3) recB.team.lastCanastaCloses += 1;
     if (wentOutIdx === 2 || wentOutIdx === 3) recB.team.roundsEndedCount += 1;
     recB.team.totalPoints += teamBRoundScore;
+
+    // Live Rimouski rule: match ends as soon as a team reaches 10,000+ points (and isn't tied);
+    // if Round 4 finishes with neither team at 10,000 pts (or tied), play an overtime round (Round 5+).
+    const reachedTarget = teamAMatchPts >= TARGET_SCORE || teamBMatchPts >= TARGET_SCORE;
+    const isTied = teamAMatchPts === teamBMatchPts;
+    if (reachedTarget && !isTied) {
+      break;
+    }
+    if (round + 1 === maxRounds && (!reachedTarget || isTied) && maxRounds < MAX_SIM_ROUNDS) {
+      // Rimouski overtime: unlock Round 5 if under 10,000 after Round 4, or another round if still tied
+      if (maxRounds === 4 || isTied) {
+        maxRounds += 1;
+      }
+    }
   }
 
   const teamAWonMatch =
     teamAMatchPts > teamBMatchPts ||
     (teamAMatchPts === teamBMatchPts && teamARoundsWon >= teamBRoundsWon);
+  const isOvertime = roundsPlayed > 4;
 
   recA.team.matchesPlayed += 1;
-  recA.team.roundsPlayed += 4;
+  recA.team.roundsPlayed += roundsPlayed;
   recA.team.roundsWon += teamARoundsWon;
-  if (teamAWonMatch) recA.team.matchesWon += 1;
+  if (teamAWonMatch) {
+    recA.team.matchesWon += 1;
+    if (isOvertime) recA.team.matchesOTWon = (recA.team.matchesOTWon ?? 0) + 1;
+  } else if (isOvertime) {
+    recA.team.matchesOTLost = (recA.team.matchesOTLost ?? 0) + 1;
+  }
 
   recB.team.matchesPlayed += 1;
-  recB.team.roundsPlayed += 4;
+  recB.team.roundsPlayed += roundsPlayed;
   recB.team.roundsWon += teamBRoundsWon;
-  if (!teamAWonMatch) recB.team.matchesWon += 1;
+  if (!teamAWonMatch) {
+    recB.team.matchesWon += 1;
+    if (isOvertime) recB.team.matchesOTWon = (recB.team.matchesOTWon ?? 0) + 1;
+  } else if (isOvertime) {
+    recB.team.matchesOTLost = (recB.team.matchesOTLost ?? 0) + 1;
+  }
 
   for (const pRec of [recA.p1, recA.p2]) {
     pRec.matchesPlayed += 1;
-    pRec.roundsPlayed += 4;
+    pRec.roundsPlayed += roundsPlayed;
     pRec.roundsWon += teamARoundsWon;
     if (teamAWonMatch) {
       pRec.matchesWon += 1;
+      if (isOvertime) pRec.matchesOTWon = (pRec.matchesOTWon ?? 0) + 1;
       onBotWin?.(pRec.skillLevel);
+    } else if (isOvertime) {
+      pRec.matchesOTLost = (pRec.matchesOTLost ?? 0) + 1;
     }
   }
 
   for (const pRec of [recB.p1, recB.p2]) {
     pRec.matchesPlayed += 1;
-    pRec.roundsPlayed += 4;
+    pRec.roundsPlayed += roundsPlayed;
     pRec.roundsWon += teamBRoundsWon;
     if (!teamAWonMatch) {
       pRec.matchesWon += 1;
+      if (isOvertime) pRec.matchesOTWon = (pRec.matchesOTWon ?? 0) + 1;
       onBotWin?.(pRec.skillLevel);
+    } else if (isOvertime) {
+      pRec.matchesOTLost = (pRec.matchesOTLost ?? 0) + 1;
     }
   }
 }
@@ -871,6 +971,27 @@ export function loadAiTrainingStore(): AiTrainingStore {
   return defaults;
 }
 
+export const MAX_BOT_SIM_COUNT = 9999;
+
+/**
+ * Strips non-digits and limits input to 4 digits (0..9999) while preserving an empty string
+ * so users on mobile/desktop can freely clear the field before typing a new number.
+ */
+export function sanitizeBotSimCountDraft(raw: string): string {
+  return raw.replace(/\D/g, '').slice(0, 4);
+}
+
+/**
+ * Parses a bot simulator input draft into a valid count in [1, 9999], or null while empty/zero.
+ */
+export function parseBotSimCountDraft(draft: string): number | null {
+  const digits = sanitizeBotSimCountDraft(draft);
+  if (!digits) return null;
+  const parsed = parseInt(digits, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return null;
+  return Math.min(MAX_BOT_SIM_COUNT, parsed);
+}
+
 export function runBotTrainingSimulationOnStore(
   inputStore: AiTrainingStore,
   numGames = 1,
@@ -880,7 +1001,7 @@ export function runBotTrainingSimulationOnStore(
 ): AiTrainingStore {
   const { store } = sanitizeAiTrainingStore(inputStore);
   const teamPairs = getActiveBotLeagueTeamPairs();
-  const totalRuns = Math.max(1, Math.min(5000, Math.floor(numGames) || 1));
+  const totalRuns = Math.max(1, Math.min(MAX_BOT_SIM_COUNT, Math.floor(numGames) || 1));
 
   for (let roundIdx = 0; roundIdx < totalRuns; roundIdx++) {
     const scheduleOffset = (roundIdx % 7) * 4;
@@ -932,7 +1053,10 @@ export function runAllCombosSimulationOnStore(
 ): AiTrainingStore {
   const { store } = sanitizeAiTrainingStore(inputStore);
   const effectiveProfiles = getEffectiveDefaultProfiles();
-  const totalCycles = Math.max(1, Math.min(200, Math.floor(matchesPerComboTeam) || 1));
+  const totalCycles = Math.max(
+    1,
+    Math.min(MAX_BOT_SIM_COUNT, Math.floor(matchesPerComboTeam) || 1)
+  );
 
   // Pre-build the 120 BotLeagueTeamPair descriptors keyed by "minSlot_maxSlot"
   const pairLookup = new Map<string, BotLeagueTeamPair>();
@@ -1081,6 +1205,7 @@ export function recordHumanMatchOnStore(
   const t2NameClean = parseTeamDisplayName(t2ResolvedRaw || `${t2p1} & ${t2p2}`, t2p1, t2p2).teamName;
 
   const roundsPlayed = Math.max(1, game.roundHistory.length);
+  const isOvertime = roundsPlayed > 4;
 
   const updateTeamRecord = (
     tId: 'team1' | 'team2',
@@ -1098,7 +1223,12 @@ export function recordHumanMatchOnStore(
     tRec.player1Name = p1;
     tRec.player2Name = p2;
     tRec.matchesPlayed += 1;
-    if (winningTeamId === tId) tRec.matchesWon += 1;
+    if (winningTeamId === tId) {
+      tRec.matchesWon += 1;
+      if (isOvertime) tRec.matchesOTWon = (tRec.matchesOTWon ?? 0) + 1;
+    } else if (isOvertime) {
+      tRec.matchesOTLost = (tRec.matchesOTLost ?? 0) + 1;
+    }
     tRec.roundsPlayed += roundsPlayed;
     tRec.totalPoints += tId === 'team1' ? t1Score : t2Score;
 
@@ -1179,7 +1309,12 @@ export function recordHumanMatchOnStore(
     pRec.skillLevel = skill;
     if (p.isHuman) pRec.isHuman = true;
     pRec.matchesPlayed += 1;
-    if (winningTeamId === p.teamId) pRec.matchesWon += 1;
+    if (winningTeamId === p.teamId) {
+      pRec.matchesWon += 1;
+      if (isOvertime) pRec.matchesOTWon = (pRec.matchesOTWon ?? 0) + 1;
+    } else if (isOvertime) {
+      pRec.matchesOTLost = (pRec.matchesOTLost ?? 0) + 1;
+    }
     pRec.roundsPlayed += roundsPlayed;
 
     let roundsWonCount = 0;
@@ -1382,6 +1517,11 @@ export interface HumanVsAiTierRow {
   matchesPlayed: number;
   matchesWon: number;
   matchesLost: number;
+  matchesRegWon: number;
+  matchesOTWon: number;
+  matchesRegLost: number;
+  matchesOTLost: number;
+  hockeyPts: number;
   winRate: number;
   roundsPlayed: number;
   roundsWon: number;
@@ -1436,6 +1576,12 @@ export function computeHumanVsAiComparison(
   ): HumanVsAiTierRow => {
     const matchesPlayed = rec?.matchesPlayed ?? 0;
     const matchesWon = rec?.matchesWon ?? 0;
+    const hockey = getHockeyStandingStats({
+      matchesPlayed,
+      matchesWon,
+      matchesOTWon: rec?.matchesOTWon,
+      matchesOTLost: rec?.matchesOTLost,
+    });
     const roundsPlayed = rec?.roundsPlayed ?? 0;
     const roundsWon = rec?.roundsWon ?? 0;
     const totalPoints = rec?.totalPoints ?? 0;
@@ -1444,7 +1590,12 @@ export function computeHumanVsAiComparison(
       matchesPlayed,
       matchesWon,
       matchesLost: Math.max(0, matchesPlayed - matchesWon),
-      winRate: matchesPlayed > 0 ? Math.round((matchesWon / matchesPlayed) * 100) : 0,
+      matchesRegWon: hockey.w,
+      matchesOTWon: hockey.otw,
+      matchesRegLost: hockey.l,
+      matchesOTLost: hockey.otl,
+      hockeyPts: hockey.pts,
+      winRate: hockey.winRate,
       roundsPlayed,
       roundsWon,
       roundWinRate: roundsPlayed > 0 ? Math.round((roundsWon / roundsPlayed) * 100) : 0,
@@ -1471,6 +1622,14 @@ export function computeHumanVsAiComparison(
 
   const sumMatches = tiers.reduce((acc, r) => acc + r.matchesPlayed, 0);
   const sumWon = tiers.reduce((acc, r) => acc + r.matchesWon, 0);
+  const sumOTWon = tiers.reduce((acc, r) => acc + r.matchesOTWon, 0);
+  const sumOTLost = tiers.reduce((acc, r) => acc + r.matchesOTLost, 0);
+  const overallHockey = getHockeyStandingStats({
+    matchesPlayed: sumMatches,
+    matchesWon: sumWon,
+    matchesOTWon: sumOTWon,
+    matchesOTLost: sumOTLost,
+  });
   const sumRounds = tiers.reduce((acc, r) => acc + r.roundsPlayed, 0);
   const sumRoundsWon = tiers.reduce((acc, r) => acc + r.roundsWon, 0);
   const sumPoints = tiers.reduce((acc, r) => acc + r.totalPoints, 0);
@@ -1480,7 +1639,12 @@ export function computeHumanVsAiComparison(
     matchesPlayed: sumMatches,
     matchesWon: sumWon,
     matchesLost: Math.max(0, sumMatches - sumWon),
-    winRate: sumMatches > 0 ? Math.round((sumWon / sumMatches) * 100) : 0,
+    matchesRegWon: overallHockey.w,
+    matchesOTWon: overallHockey.otw,
+    matchesRegLost: overallHockey.l,
+    matchesOTLost: overallHockey.otl,
+    hockeyPts: overallHockey.pts,
+    winRate: overallHockey.winRate,
     roundsPlayed: sumRounds,
     roundsWon: sumRoundsWon,
     roundWinRate: sumRounds > 0 ? Math.round((sumRoundsWon / sumRounds) * 100) : 0,

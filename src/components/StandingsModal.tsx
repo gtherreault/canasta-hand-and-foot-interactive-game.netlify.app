@@ -1106,28 +1106,28 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
               />
 
               <div className="rounded-xl bg-slate-950/80 border border-white/10 overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[640px]">
+                <table className="w-full text-left border-collapse min-w-[740px]">
                   <thead>
                     <tr className="border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400">
                       <th className="py-2.5 px-3 font-extrabold">
                         {fr ? 'Niveau IA' : 'Opponent Level'}
                       </th>
-                      <th className="py-2.5 px-2.5 text-right font-extrabold">
-                        {fr ? 'Matchs (V-D)' : 'Matches (W–L)'}
+                      <th className="py-2.5 px-2 text-right font-extrabold">GP</th>
+                      <th className="py-2.5 px-2 text-right font-extrabold">{fr ? 'V' : 'W'}</th>
+                      <th className="py-2.5 px-2 text-right font-extrabold text-teal-300">{fr ? 'VP' : 'OTW'}</th>
+                      <th className="py-2.5 px-2 text-right font-extrabold">{fr ? 'D' : 'L'}</th>
+                      <th className="py-2.5 px-2 text-right font-extrabold text-amber-200">{fr ? 'DP' : 'OTL'}</th>
+                      <th className="py-2.5 px-2 text-right font-extrabold text-amber-300">PTS</th>
+                      <th className="py-2.5 px-2 text-right font-extrabold">
+                        {fr ? '% Vic.' : 'Win %'}
                       </th>
-                      <th className="py-2.5 px-2.5 text-right font-extrabold">
-                        {fr ? '% Victoires' : 'Win %'}
-                      </th>
-                      <th className="py-2.5 px-2.5 text-right font-extrabold">
-                        {fr ? '% Manches' : 'Rounds %'}
-                      </th>
-                      <th className="py-2.5 px-2.5 text-right font-extrabold">
+                      <th className="py-2.5 px-2 text-right font-extrabold">
                         {fr ? 'Moy. Pts' : 'Avg Pts'}
                       </th>
-                      <th className="py-2.5 px-2.5 text-right font-extrabold">
+                      <th className="py-2.5 px-2 text-right font-extrabold">
                         {fr ? 'Coupes 22' : 'Cut 22'}
                       </th>
-                      <th className="py-2.5 px-2.5 text-right font-extrabold">
+                      <th className="py-2.5 px-2 text-right font-extrabold">
                         {fr ? 'Canastas P/I' : 'Canastas P/I'}
                       </th>
                       <th className="py-2.5 px-3 text-right font-extrabold">
@@ -1151,22 +1151,34 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
                               {meta[fr ? 'shortFr' : 'shortEn']}
                             </span>
                           </td>
-                          <td className="py-2.5 px-2.5 text-right text-slate-200">
-                            {played ? `${row.matchesWon}–${row.matchesLost}` : '—'}
+                          <td className="py-2.5 px-2 text-right text-slate-200">
+                            {played ? row.matchesPlayed : '—'}
                           </td>
-                          <td className="py-2.5 px-2.5 text-right font-extrabold text-emerald-300">
+                          <td className="py-2.5 px-2 text-right text-emerald-300 font-bold">
+                            {played ? row.matchesRegWon : '—'}
+                          </td>
+                          <td className="py-2.5 px-2 text-right text-teal-300 font-bold">
+                            {played ? row.matchesOTWon : '—'}
+                          </td>
+                          <td className="py-2.5 px-2 text-right text-rose-300">
+                            {played ? row.matchesRegLost : '—'}
+                          </td>
+                          <td className="py-2.5 px-2 text-right text-amber-200">
+                            {played ? row.matchesOTLost : '—'}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-black text-amber-300">
+                            {played ? row.hockeyPts : '—'}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-extrabold text-emerald-300">
                             {played ? `${row.winRate}%` : '—'}
                           </td>
-                          <td className="py-2.5 px-2.5 text-right text-slate-300">
-                            {played ? `${row.roundWinRate}%` : '—'}
-                          </td>
-                          <td className="py-2.5 px-2.5 text-right text-purple-300">
+                          <td className="py-2.5 px-2 text-right text-purple-300">
                             {played ? row.avgPointsPerMatch.toLocaleString() : '—'}
                           </td>
-                          <td className="py-2.5 px-2.5 text-right text-indigo-300">
+                          <td className="py-2.5 px-2 text-right text-indigo-300">
                             {played ? row.cut22Count : '—'}
                           </td>
-                          <td className="py-2.5 px-2.5 text-right text-amber-200">
+                          <td className="py-2.5 px-2 text-right text-amber-200">
                             {played ? `${row.canastasPure} / ${row.canastasImpure}` : '—'}
                           </td>
                           <td className="py-2.5 px-3 text-right text-sky-300">
@@ -1180,30 +1192,38 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
                       <td className="py-2.5 px-3 font-sans text-white">
                         {fr ? 'Total Carrière vs IA' : 'Overall Career vs AI'}
                       </td>
-                      <td className="py-2.5 px-2.5 text-right text-white">
-                        {comparison.overall.matchesPlayed > 0
-                          ? `${comparison.overall.matchesWon}–${comparison.overall.matchesLost}`
-                          : '0–0'}
+                      <td className="py-2.5 px-2 text-right text-white">
+                        {comparison.overall.matchesPlayed}
                       </td>
-                      <td className="py-2.5 px-2.5 text-right text-amber-300">
+                      <td className="py-2.5 px-2 text-right text-emerald-300">
+                        {comparison.overall.matchesRegWon}
+                      </td>
+                      <td className="py-2.5 px-2 text-right text-teal-300">
+                        {comparison.overall.matchesOTWon}
+                      </td>
+                      <td className="py-2.5 px-2 text-right text-rose-300">
+                        {comparison.overall.matchesRegLost}
+                      </td>
+                      <td className="py-2.5 px-2 text-right text-amber-200">
+                        {comparison.overall.matchesOTLost}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-black text-amber-300">
+                        {comparison.overall.hockeyPts}
+                      </td>
+                      <td className="py-2.5 px-2 text-right text-emerald-300">
                         {comparison.overall.matchesPlayed > 0
                           ? `${comparison.overall.winRate}%`
                           : '—'}
                       </td>
-                      <td className="py-2.5 px-2.5 text-right text-slate-200">
-                        {comparison.overall.roundsPlayed > 0
-                          ? `${comparison.overall.roundWinRate}%`
-                          : '—'}
-                      </td>
-                      <td className="py-2.5 px-2.5 text-right text-purple-200">
+                      <td className="py-2.5 px-2 text-right text-purple-200">
                         {comparison.overall.matchesPlayed > 0
                           ? comparison.overall.avgPointsPerMatch.toLocaleString()
                           : '—'}
                       </td>
-                      <td className="py-2.5 px-2.5 text-right text-indigo-200">
+                      <td className="py-2.5 px-2 text-right text-indigo-200">
                         {comparison.overall.cut22Count}
                       </td>
-                      <td className="py-2.5 px-2.5 text-right text-amber-300">
+                      <td className="py-2.5 px-2 text-right text-amber-300">
                         {comparison.overall.canastasPure} / {comparison.overall.canastasImpure}
                       </td>
                       <td className="py-2.5 px-3 text-right text-sky-200">
@@ -1212,6 +1232,11 @@ export const StandingsModal: React.FC<StandingsModalProps> = ({
                     </tr>
                   </tbody>
                 </table>
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {fr
+                  ? 'Barème LNH : V (≤4 manches) = 2 pts · VP (manche 5+) = 2 pts · DP = 1 pt · D = 0 pt'
+                  : 'NHL Standings: W (≤4 rounds) = 2 pts · OTW (Round 5+) = 2 pts · OTL = 1 pt · L = 0 pts'}
               </div>
             </div>
 

@@ -24,7 +24,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { Language } from '../types/canasta';
+import { BotSkillLevel, Language } from '../types/canasta';
 import { COPY } from '../i18n/translations';
 import { updateAdaptiveAIWeights } from '../engine/canastaRules';
 import {
@@ -35,9 +35,11 @@ import {
   TrainingLeagueId,
   createEmptyAiTrainingStore,
   loadAiTrainingStore,
+  parseBotSimCountDraft,
   runAllCombosSimulationOnStore,
   runBotTrainingSimulationOnStore,
   sanitizeAiTrainingStore,
+  sanitizeBotSimCountDraft,
   saveAiTrainingStore,
 } from '../data/botLeague';
 import {
@@ -117,10 +119,14 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [ratingsError, setRatingsError] = useState<string | null>(null);
   const [trainingStore, setTrainingStore] = useState<AiTrainingStore>(() => loadAiTrainingStore());
   const [simMode, setSimMode] = useState<'fixed' | 'all_combos'>('fixed');
-  const [simCount, setSimCount] = useState<number>(1000);
-  const [comboCycles, setComboCycles] = useState<number>(25);
+  const [simCountInput, setSimCountInput] = useState<string>('1000');
+  const [comboCyclesInput, setComboCyclesInput] = useState<string>('25');
   const [simulateTierSparring, setSimulateTierSparring] = useState<boolean>(false);
   const [simulating, setSimulating] = useState<boolean>(false);
+  const [simProgress, setSimProgress] = useState<{ done: number; total: number } | null>(null);
+  const simCancelRef = useRef<boolean>(false);
+  const simCount = parseBotSimCountDraft(simCountInput);
+  const comboCycles = parseBotSimCountDraft(comboCyclesInput);
   const initialRelease = releaseInfo ?? loadReleaseInfo();
   const [draftVersion, setDraftVersion] = useState<string>(initialRelease.version);
   const [draftBuildNumber, setDraftBuildNumber] = useState<number>(initialRelease.buildNumber);
@@ -129,6 +135,12 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
   const sortedTeamsRef = useRef<TeamStatRecord[]>([]);
   const sortedPlayersRef = useRef<PlayerStatRecord[]>([]);
+
+  useEffect(() => {
+    return () => {
+      simCancelRef.current = true;
+    };
+  }, []);
 
   const isVerifiedAdmin = isAdminFeedbackEmail(adminEmail, adminEmailVerified);
 
@@ -361,21 +373,59 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   };
 
   const handleSimulate = () => {
+    const activeCount = simMode === 'all_combos' ? comboCycles : simCount;
+    if (!activeCount || activeCount < 1 || simulating) return;
+    simCancelRef.current = false;
     setSimulating(true);
-    window.setTimeout(() => {
-      const current = loadAiTrainingStore();
-      const nextStore =
-        simMode === 'all_combos'
-          ? runAllCombosSimulationOnStore(current, comboCycles, (skill) =>
-              updateAdaptiveAIWeights(skill)
-            )
-          : runBotTrainingSimulationOnStore(current, simCount, simulateTierSparring, (skill) =>
-              updateAdaptiveAIWeights(skill)
-            );
-      saveAiTrainingStore(nextStore);
-      setTrainingStore({ ...nextStore });
+    setSimProgress({ done: 0, total: activeCount });
+
+    const mode = simMode;
+    const includeSparring = simulateTierSparring;
+    const chunkSize = mode === 'all_combos' ? 10 : 80;
+    let workingStore = loadAiTrainingStore();
+    let done = 0;
+    const winCounts: Partial<Record<BotSkillLevel, number>> = {};
+    const recordWin = (skill: BotSkillLevel) => {
+      winCounts[skill] = (winCounts[skill] ?? 0) + 1;
+    };
+
+    const finishSimulation = () => {
+      for (const [skill, wins] of Object.entries(winCounts) as [BotSkillLevel, number][]) {
+        if (wins > 0) {
+          updateAdaptiveAIWeights(skill, wins);
+        }
+      }
+      saveAiTrainingStore(workingStore);
+      setTrainingStore({ ...workingStore });
       setSimulating(false);
-    }, 250);
+      setSimProgress(null);
+    };
+
+    const runNextChunk = () => {
+      if (simCancelRef.current || done >= activeCount) {
+        finishSimulation();
+        return;
+      }
+      const batch = Math.min(chunkSize, activeCount - done);
+      workingStore =
+        mode === 'all_combos'
+          ? runAllCombosSimulationOnStore(workingStore, batch, recordWin)
+          : runBotTrainingSimulationOnStore(workingStore, batch, includeSparring, recordWin);
+      done += batch;
+      setSimProgress({ done, total: activeCount });
+
+      if (simCancelRef.current || done >= activeCount) {
+        finishSimulation();
+      } else {
+        window.setTimeout(runNextChunk, 0);
+      }
+    };
+
+    window.setTimeout(runNextChunk, 16);
+  };
+
+  const handleStopSimulation = () => {
+    simCancelRef.current = true;
   };
 
   const handleExportTrainingJson = () => {
@@ -1246,8 +1296,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   </div>
                   <p className="text-xs text-slate-400 mt-0.5">
                     {fr
-                      ? 'Simule des matchs complets de 4 manches entre bots IA uniquement. Ne modifie jamais les statistiques des joueurs humains.'
-                      : 'Simulates full 4-round AI-only matches to train and benchmark bots. Never writes into Human Standings.'}
+                      ? 'Simule des matchs complets selon les règles de Rimouski (10 000 pts, 4 manches + prolongation manche 5+ si requis). Ne modifie jamais les classements humains.'
+                      : 'Simulates full Rimouski AI-only matches (10,000-pt target, 4 rounds + Round 5+ overtime when needed). Never writes into Human Standings.'}
                   </p>
                 </div>
 
@@ -1285,14 +1335,21 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       <Cpu className="w-3.5 h-3.5" />
                       <span>{fr ? 'Matchs par équipe :' : 'Matches per team:'}</span>
                       <input
-                        type="number"
-                        min={1}
-                        max={5000}
-                        value={simCount}
-                        onChange={(e) =>
-                          setSimCount(Math.max(1, Math.min(5000, parseInt(e.target.value, 10) || 1)))
-                        }
-                        className="w-24 min-h-[34px] px-2 rounded-lg bg-slate-900 border border-white/20 text-xs font-mono-num font-bold text-white text-center focus:outline-none focus:border-amber-400"
+                        data-testid="bot-sim-fixed-input"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={4}
+                        placeholder="1–9999"
+                        value={simCountInput}
+                        onChange={(e) => setSimCountInput(sanitizeBotSimCountDraft(e.target.value))}
+                        onBlur={() => {
+                          const parsed = parseBotSimCountDraft(simCountInput);
+                          if (parsed !== null) {
+                            setSimCountInput(String(parsed));
+                          }
+                        }}
+                        className="w-24 min-h-[34px] px-2 rounded-lg bg-slate-900 border border-white/20 text-xs font-mono-num font-bold text-white text-center placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                       />
                     </label>
 
@@ -1312,50 +1369,80 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       <Layers className="w-3.5 h-3.5" />
                       <span>{fr ? 'Matchs / paire :' : 'Matches / combo team:'}</span>
                       <input
-                        type="number"
-                        min={1}
-                        max={200}
-                        value={comboCycles}
+                        data-testid="bot-sim-combo-input"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={4}
+                        placeholder="1–9999"
+                        value={comboCyclesInput}
                         onChange={(e) =>
-                          setComboCycles(
-                            Math.max(1, Math.min(200, parseInt(e.target.value, 10) || 1))
-                          )
+                          setComboCyclesInput(sanitizeBotSimCountDraft(e.target.value))
                         }
-                        className="w-20 min-h-[34px] px-2 rounded-lg bg-slate-900 border border-violet-400/40 text-xs font-mono-num font-bold text-white text-center focus:outline-none focus:border-violet-400"
+                        onBlur={() => {
+                          const parsed = parseBotSimCountDraft(comboCyclesInput);
+                          if (parsed !== null) {
+                            setComboCyclesInput(String(parsed));
+                          }
+                        }}
+                        className="w-24 min-h-[34px] px-2 rounded-lg bg-slate-900 border border-violet-400/40 text-xs font-mono-num font-bold text-white text-center placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                       />
                     </label>
                     <span className="text-[11px] text-slate-400 font-mono-num">
-                      {comboCycles} × 60 = {(comboCycles * 60).toLocaleString()}{' '}
-                      {fr ? 'matchs' : 'matches'} · {(comboCycles * 15).toLocaleString()} / bot
+                      {comboCycles !== null
+                        ? `${comboCycles.toLocaleString()} × 60 = ${(comboCycles * 60).toLocaleString()} ${
+                            fr ? 'matchs' : 'matches'
+                          } · ${(comboCycles * 15).toLocaleString()} / bot`
+                        : fr
+                          ? 'Entrez 1 à 9999'
+                          : 'Enter 1–9999'}
                     </span>
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={handleSimulate}
-                  disabled={simulating}
-                  className={`min-h-[38px] px-4 rounded-xl text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-lg transition-all disabled:opacity-50 ${
-                    simMode === 'all_combos'
-                      ? 'bg-gradient-to-r from-violet-400 to-fuchsia-400 hover:from-violet-300 hover:to-fuchsia-300 shadow-violet-500/25'
-                      : 'bg-gradient-to-r from-amber-400 to-yellow-400 hover:from-amber-300 hover:to-yellow-300 shadow-amber-500/25'
-                  }`}
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>
-                    {simulating
-                      ? fr
-                        ? 'Simulation...'
-                        : 'Simulating...'
-                      : simMode === 'all_combos'
-                        ? fr
-                          ? `Simuler Toutes les 120 Paires (${comboCycles}×)`
-                          : `Simulate All 120 Combos (${comboCycles}×)`
-                        : fr
-                          ? `Simuler ${simCount} Match(s) / Équipe`
-                          : `Simulate ${simCount} Match(es) / Team`}
-                  </span>
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleSimulate}
+                    disabled={
+                      simulating ||
+                      (simMode === 'all_combos' ? comboCycles === null : simCount === null)
+                    }
+                    className={`min-h-[38px] px-4 rounded-xl text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+                      simMode === 'all_combos'
+                        ? 'bg-gradient-to-r from-violet-400 to-fuchsia-400 hover:from-violet-300 hover:to-fuchsia-300 shadow-violet-500/25'
+                        : 'bg-gradient-to-r from-amber-400 to-yellow-400 hover:from-amber-300 hover:to-yellow-300 shadow-amber-500/25'
+                    }`}
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>
+                      {simulating
+                        ? simProgress
+                          ? `${fr ? 'Simulation' : 'Simulating'} ${Math.round(
+                              (simProgress.done / Math.max(1, simProgress.total)) * 100
+                            )}% (${simProgress.done.toLocaleString()}/${simProgress.total.toLocaleString()})`
+                          : fr
+                            ? 'Simulation...'
+                            : 'Simulating...'
+                        : simMode === 'all_combos'
+                          ? fr
+                            ? `Simuler Toutes les 120 Paires (${comboCycles ?? 0}×)`
+                            : `Simulate All 120 Combos (${comboCycles ?? 0}×)`
+                          : fr
+                            ? `Simuler ${simCount ?? 0} Match(s) / Équipe`
+                            : `Simulate ${simCount ?? 0} Match(es) / Team`}
+                    </span>
+                  </button>
+                  {simulating && (
+                    <button
+                      type="button"
+                      onClick={handleStopSimulation}
+                      className="min-h-[38px] px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-200 text-xs font-extrabold cursor-pointer"
+                    >
+                      {fr ? 'Arrêter' : 'Stop'}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 

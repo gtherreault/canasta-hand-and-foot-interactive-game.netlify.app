@@ -150,6 +150,7 @@ import { loadHumanStandingsStore, saveHumanStandingsStore } from './data/botLeag
 import {
   BotSkillLevel,
   Card,
+  DeckReshuffleEvent,
   GameState,
   HandSortOrder,
   HumanPlayerSetup,
@@ -166,14 +167,16 @@ import {
 } from './types/canasta';
 import {
   appendTableAction,
+  applyBonifieIfTriggered,
   assessPartnerGoOutWithThrees,
   canAddCardsToMeld,
   canLastFootCardLegallyFinish,
   canPickUpDiscardPile,
+  canReshuffleDiscardPile,
   canTeamGoOut,
   computeStrategicHint,
   createInitialRoundState,
-  drawCardsForPlayer,
+  drawCardsForPlayerDetailed,
   evaluateBotPartnerGoOutAnswer,
   executeBotTurn,
   finalizeRound,
@@ -190,6 +193,7 @@ import {
   isThreeCard,
   isWildCard,
   placeOpeningMeldsOnTeamTable,
+  reshuffleDiscardPileIntoPersonalDecks,
   resolveCutPhase,
   shufflePersonalDeck,
   sortCards,
@@ -229,6 +233,7 @@ import { SupportDevelopmentModal } from './components/SupportDevelopmentModal';
 import { AppRatingBar } from './components/AppRatingBar';
 import {
   TableReactionKey,
+  TableReactionRecipient,
   TableReactionToast,
   TableReactionsTrigger,
 } from './components/TableReactionsBar';
@@ -757,6 +762,8 @@ export default function App() {
     teamId: TeamId;
     canContinue: boolean;
   } | null>(null);
+  const [reshufflePopup, setReshufflePopup] = useState<DeckReshuffleEvent | null>(null);
+  const lastSeenReshuffleIdRef = useRef<string | null>(null);
   const [actionLogOpen, setActionLogOpen] = useState(false);
   const [seenActionIds, setSeenActionIds] = useState<string[]>([]);
   const [notificationExpanded, setNotificationExpanded] = useState(false);
@@ -870,7 +877,11 @@ export default function App() {
   const [activeReactionToast, setActiveReactionToast] = useState<{
     id: string;
     senderName: string;
+    targetName?: string | null;
     reactionKey: TableReactionKey;
+    cardRank?: Rank | null;
+    detailEn?: string | null;
+    detailFr?: string | null;
   } | null>(null);
   const [turnMeldHistory, setTurnMeldHistory] = useState<GameState[]>([]);
   const [partnerAskModal, setPartnerAskModal] = useState<{
@@ -890,6 +901,7 @@ export default function App() {
   const reactionToastTimerRef = useRef<number | null>(null);
   const reactionCooldownTimerRef = useRef<number | null>(null);
   const lastHandledReactionIdRef = useRef<string | null>(null);
+  const lastSeenBonifieIdRef = useRef<string | null>(null);
   const teamSetupRef = useRef<HTMLDivElement | null>(null);
   const suppressClickCardIdRef = useRef<string | null>(null);
   const prevInFootRef = useRef<boolean[]>([false, false, false, false]);
@@ -924,21 +936,43 @@ export default function App() {
   };
 
   const showReactionToast = useCallback(
-    (id: string, senderName: string, reactionKey: TableReactionKey) => {
+    (
+      id: string,
+      senderName: string,
+      reactionKey: TableReactionKey,
+      targetName?: string | null,
+      cardRank?: Rank | null,
+      detailEn?: string | null,
+      detailFr?: string | null,
+      durationMs = 3800
+    ) => {
       lastHandledReactionIdRef.current = id;
-      setActiveReactionToast({ id, senderName, reactionKey });
+      setActiveReactionToast({
+        id,
+        senderName,
+        targetName,
+        reactionKey,
+        cardRank,
+        detailEn,
+        detailFr,
+      });
       soundFx.playReaction();
       if (reactionToastTimerRef.current) {
         window.clearTimeout(reactionToastTimerRef.current);
       }
       reactionToastTimerRef.current = window.setTimeout(() => {
         setActiveReactionToast(null);
-      }, 3600);
+      }, durationMs);
     },
     []
   );
 
-  const handleSendTableReaction = (reactionKey: TableReactionKey, bypassCooldown = false) => {
+  const handleSendTableReaction = (
+    reactionKey: TableReactionKey,
+    targetName?: string | null,
+    cardRank?: Rank | null,
+    bypassCooldown = false
+  ) => {
     if (reactionCooldown && !bypassCooldown) return;
     setReactionsPickerOpen(false);
     setReactionCooldown(true);
@@ -961,17 +995,25 @@ export default function App() {
         reactionKey,
         seatIndex: localSeatIndex,
         senderName,
+        targetName: targetName ?? null,
+        cardRank: cardRank ?? null,
       })
         .then((sent) => {
           if (sent) {
-            showReactionToast(sent.id, sent.senderName, sent.reactionKey);
+            showReactionToast(
+              sent.id,
+              sent.senderName,
+              sent.reactionKey,
+              sent.targetName,
+              (sent.cardRank as Rank | undefined) ?? null
+            );
           }
         })
         .catch((err) => {
           console.error('Could not send table reaction:', err);
         });
     } else {
-      showReactionToast(`local_${Date.now()}`, senderName, reactionKey);
+      showReactionToast(`local_${Date.now()}`, senderName, reactionKey, targetName, cardRank);
     }
   };
 
@@ -1283,7 +1325,13 @@ export default function App() {
             rx.id !== lastHandledReactionIdRef.current &&
             Date.now() - rx.sentAtMs < 25000
           ) {
-            showReactionToast(rx.id, rx.senderName, rx.reactionKey);
+            showReactionToast(
+              rx.id,
+              rx.senderName,
+              rx.reactionKey,
+              rx.targetName,
+              (rx.cardRank as Rank | undefined) ?? null
+            );
           }
 
           // Deliver cross-phone partner go-out reply to the requesting player
@@ -1505,12 +1553,15 @@ export default function App() {
             ? game.teamScores.team2
             : game.teamScores.team1;
         const rosterForBotSim = getCombinedPlayerRoster(lang, customPlayers);
+        const liveRoundsPlayed = Math.max(1, game.roundHistory.length);
         const completion = completeCupLeagueMatchAndAdvance({
           league: targetLeague,
           stage: activeCupMatch.stage,
           fixtureOrSeriesId: activeCupMatch.fixtureOrSeriesId,
           homeScore,
           awayScore,
+          overtime: liveRoundsPlayed > 4,
+          roundsPlayed: liveRoundsPlayed,
           roster: rosterForBotSim,
           autoStartPlayoffs: isQuickGameLeague(targetLeague),
         });
@@ -1792,6 +1843,48 @@ export default function App() {
     }
     prevInFootRef.current = game.players.map((p) => p.inFoot);
   }, [game, fr, myTeamId]);
+
+  // Show a prominent announcement whenever the discard pile is reshuffled & equally dealt across all 4 personal decks
+  useEffect(() => {
+    if (!game) {
+      lastSeenReshuffleIdRef.current = null;
+      setReshufflePopup(null);
+      return;
+    }
+    if (game.status !== 'PLAYING') {
+      setReshufflePopup(null);
+      return;
+    }
+    const ev = game.deckReshuffleEvent;
+    if (ev && ev.id !== lastSeenReshuffleIdRef.current) {
+      lastSeenReshuffleIdRef.current = ev.id;
+      setReshufflePopup(ev);
+      soundFx.playCanasta();
+    }
+  }, [game?.deckReshuffleEvent?.id, game?.status]);
+
+  // Announce "J’investis sur les <rank>" to teammate whenever a player places a wild on a 4-natural + 1-wild impure meld
+  useEffect(() => {
+    if (!game) {
+      lastSeenBonifieIdRef.current = null;
+      return;
+    }
+    if (game.status !== 'PLAYING') return;
+    const ev = game.bonifieEvent;
+    if (ev && ev.id !== lastSeenBonifieIdRef.current) {
+      lastSeenBonifieIdRef.current = ev.id;
+      showReactionToast(
+        ev.id,
+        ev.playerName,
+        'je_bonifie',
+        ev.partnerName,
+        ev.rank,
+        null,
+        null,
+        4600
+      );
+    }
+  }, [game?.bonifieEvent?.id, game?.status, showReactionToast]);
 
   const availableRoster = useMemo(
     () => getCombinedPlayerRoster(lang, customPlayers),
@@ -3698,7 +3791,11 @@ export default function App() {
 
     const next = structuredClone(game) as GameState;
     const p = next.players[localSeatIndex];
-    const drawn = drawCardsForPlayer(next, localSeatIndex, 2);
+    const { drawn, borrowedFromNames, reshuffleEvent } = drawCardsForPlayerDetailed(
+      next,
+      localSeatIndex,
+      2
+    );
 
     if (drawn.length === 0) {
       commitGameState(
@@ -3725,12 +3822,20 @@ export default function App() {
     }, 5000);
 
     next.turnPhase = 'PLAY';
-    next.lastActionText = isMultiplayer
-      ? `${p.name} drew ${drawn.length} cards.`
-      : `You drew ${drawn.length} cards from your deck.`;
-    next.lastActionTextFr = isMultiplayer
-      ? `${p.name} a pigé ${drawn.length} cartes.`
-      : `Vous avez pigé ${drawn.length} cartes de votre paquet.`;
+    if (reshuffleEvent) {
+      next.lastActionText = `Discard pile (${reshuffleEvent.cardsReshuffled} cards) reshuffled equally into all 4 decks · ${isMultiplayer ? p.name : 'You'} drew ${drawn.length}.`;
+      next.lastActionTextFr = `Défausse (${reshuffleEvent.cardsReshuffled} cartes) remélangée également dans les 4 paquets · ${isMultiplayer ? `${p.name} a` : 'Vous avez'} pigé ${drawn.length}.`;
+    } else if (borrowedFromNames.length > 0) {
+      next.lastActionText = `${isMultiplayer ? `${p.name}'s` : 'Your'} deck ran empty — drew ${drawn.length} from ${borrowedFromNames.join(' & ')}'s deck.`;
+      next.lastActionTextFr = `${isMultiplayer ? `Paquet de ${p.name}` : 'Votre paquet'} vide — pigé ${drawn.length} du paquet de ${borrowedFromNames.join(' & ')}.`;
+    } else {
+      next.lastActionText = isMultiplayer
+        ? `${p.name} drew ${drawn.length} cards.`
+        : `You drew ${drawn.length} cards from your deck.`;
+      next.lastActionTextFr = isMultiplayer
+        ? `${p.name} a pigé ${drawn.length} cartes.`
+        : `Vous avez pigé ${drawn.length} cartes de votre paquet.`;
+    }
     setActiveHint(null);
     commitGameState(next);
   };
@@ -3953,9 +4058,21 @@ export default function App() {
         });
       }
     }
+    const pendingBonifieChecks: Array<{
+      target: Meld;
+      preNaturals: number;
+      preWilds: number;
+      addedCards: Card[];
+    }> = [];
     for (const ext of analysis.extensions) {
       const target = next.teamMelds[myTeamId].find((m) => m.id === ext.meldId);
-      if (target) target.cards.push(...ext.cards);
+      if (target) {
+        const preNaturals = target.cards.filter((c) => !isWildCard(c)).length;
+        const preWilds = target.cards.filter(isWildCard).length;
+        target.cards.push(...ext.cards);
+        if (target.cards.length >= 7) target.bonified = false;
+        pendingBonifieChecks.push({ target, preNaturals, preWilds, addedCards: ext.cards });
+      }
     }
 
     // Verify Foot last-card rule as cards are placed:
@@ -4071,6 +4188,10 @@ export default function App() {
           ? `${p.name} a complété ${diff > 1 ? `${diff} Canastas Impures` : 'une Canasta Impure (+300)'} !`
           : `Vous avez complété ${diff > 1 ? `${diff} Canastas Impures` : 'une Canasta Impure (+300)'} !`,
       });
+    }
+
+    for (const chk of pendingBonifieChecks) {
+      applyBonifieIfTriggered(next, chk.target, chk.preNaturals, chk.preWilds, chk.addedCards, p);
     }
 
     const madeCanasta =
@@ -4305,7 +4426,10 @@ export default function App() {
 
     const nextTarget = next.teamMelds[myTeamId].find((m) => m.id === meldId)!;
     const wasBelowSeven = nextTarget.cards.length < 7;
+    const preExtendNaturals = nextTarget.cards.filter((c) => !isWildCard(c)).length;
+    const preExtendWilds = nextTarget.cards.filter(isWildCard).length;
     nextTarget.cards.push(...selectedCards);
+    if (nextTarget.cards.length >= 7) nextTarget.bonified = false;
 
     // Verify Foot last-card rule as cards are added to a table meld:
     // If adding these cards leaves 1 card that CANNOT legally be placed to finish the round,
@@ -4400,6 +4524,15 @@ export default function App() {
           : `Vous avez complété une Canasta Impure de ${targetMeld.rank} (+300) !`,
       });
     }
+
+    applyBonifieIfTriggered(
+      next,
+      nextTarget,
+      preExtendNaturals,
+      preExtendWilds,
+      selectedCards,
+      p
+    );
 
     if (wasBelowSeven && nextTarget.cards.length >= 7) {
       soundFx.playCanasta();
@@ -4538,6 +4671,23 @@ export default function App() {
     next.lastActionTextFr = isMultiplayer
       ? `${p.name} a défaussé ${cardLabel}.`
       : `Vous avez défaussé ${cardLabel}.`;
+
+    if (canReshuffleDiscardPile(next)) {
+      const reshuffled = reshuffleDiscardPileIntoPersonalDecks(next, next.currentPlayerIndex);
+      if (reshuffled) {
+        const perEn =
+          reshuffled.minPerPlayer === reshuffled.maxPerPlayer
+            ? `${reshuffled.minPerPlayer} each`
+            : `${reshuffled.minPerPlayer}–${reshuffled.maxPerPlayer} each`;
+        const perFr =
+          reshuffled.minPerPlayer === reshuffled.maxPerPlayer
+            ? `${reshuffled.minPerPlayer} chacun`
+            : `${reshuffled.minPerPlayer} à ${reshuffled.maxPerPlayer} chacun`;
+        next.lastActionText = `All personal decks ran empty — discard pile (${reshuffled.cardsReshuffled} cards) reshuffled equally (${perEn}).`;
+        next.lastActionTextFr = `Paquets personnels vides — défausse (${reshuffled.cardsReshuffled} cartes) remélangée également (${perFr}).`;
+      }
+    }
+
     setSelectedIds([]);
     setTurnMeldHistory([]); // Cards committed by discard — no undo available
     clearJustDrawn();
@@ -4560,6 +4710,11 @@ export default function App() {
     next.lastActionTextFr = isMultiplayer
       ? `${p.name} a gardé sa dernière carte du Pied et passé son tour.`
       : `Vous avez gardé votre dernière carte du Pied et passé votre tour.`;
+
+    if (canReshuffleDiscardPile(next)) {
+      reshuffleDiscardPileIntoPersonalDecks(next, next.currentPlayerIndex);
+    }
+
     setSelectedIds([]);
     clearJustDrawn();
     setActiveHint(null);
@@ -5977,6 +6132,7 @@ export default function App() {
   const team1ReadyToGoOut = canTeamGoOut(game.teamMelds[myTeamId]);
   const team2ReadyToGoOut = canTeamGoOut(game.teamMelds[oppTeamId]);
   const personalDecksRemaining = totalPersonalDeckCount(game) > 0;
+  const canDrawWithReshuffle = personalDecksRemaining || canReshuffleDiscardPile(game);
   const partnerPlayer = game.players[partnerSeatIndex];
   const leftOppPlayer = game.players[seatPerspective.leftOppSeatIndex];
   const rightOppPlayer = game.players[seatPerspective.rightOppSeatIndex];
@@ -6086,14 +6242,6 @@ export default function App() {
         }
       }}
     >
-      <OfflineBadge lang={lang} />
-      {activeReactionToast && (
-        <TableReactionToast
-          senderName={activeReactionToast.senderName}
-          reactionKey={activeReactionToast.reactionKey}
-          lang={lang}
-        />
-      )}
       {showIntroSequence && (
         <IntroSequenceOverlay lang={lang} onComplete={handleCompleteIntro} />
       )}
@@ -6735,7 +6883,221 @@ export default function App() {
       </main>
 
       {/* Bottom Natural Thumb Zone: Post-Round Review Banner OR Always-Visible Hand + Dynamic Right Slot */}
-      <section className="relative z-20 shrink-0 bg-slate-950/92 backdrop-blur-md border-t border-white/15 px-2.5 sm:px-3 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
+      <section
+        data-testid="player-hand-section"
+        className="relative z-20 shrink-0 bg-slate-950/92 backdrop-blur-md border-t border-white/15 px-2.5 sm:px-3 pt-1.5 pb-[calc(env(safe-area-inset-bottom)+0.5rem)]"
+      >
+        {/* Unified Gameplay Messages Stack — Anchored Directly Above the Player's Hand */}
+        <div
+          data-testid="gameplay-messages-above-hand"
+          className="pointer-events-none absolute inset-x-0 bottom-[calc(100%+0.5rem)] z-40 flex flex-col items-center gap-2 px-3"
+        >
+          <OfflineBadge lang={lang} inline />
+
+          {activeReactionToast && (
+            <TableReactionToast
+              senderName={activeReactionToast.senderName}
+              targetName={activeReactionToast.targetName}
+              reactionKey={activeReactionToast.reactionKey}
+              cardRank={activeReactionToast.cardRank}
+              detailEn={activeReactionToast.detailEn}
+              detailFr={activeReactionToast.detailFr}
+              lang={lang}
+              placement="above-hand"
+            />
+          )}
+
+          {/* Prominent Rule Violation Alert (e.g., Wild on Pure Canasta / Completed Canasta / Last-Card Discard) */}
+          {ruleAlert && (
+            <div
+              data-testid="gameplay-rule-alert"
+              className="pointer-events-auto w-full max-w-md rounded-2xl bg-rose-950/95 border-2 border-rose-400 shadow-2xl p-3.5 flex items-start justify-between gap-3 text-white backdrop-blur-md"
+              role="alert"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-5 h-5 text-rose-300 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold uppercase tracking-wide text-rose-300">
+                    {ruleAlert.title}
+                  </div>
+                  <div className="text-xs sm:text-sm font-semibold text-white mt-0.5 leading-snug">
+                    {ruleAlert.message}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRuleAlert(null)}
+                className="min-h-[36px] px-3 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-extrabold text-xs cursor-pointer shrink-0"
+              >
+                OK
+              </button>
+            </div>
+          )}
+
+          {/* Waiting for Human Partner's Go-Out Response (Multiplayer) */}
+          {mpRoom?.pendingGoOutRequest &&
+            mpRoom.pendingGoOutRequest.requesterSeatIndex === localSeatIndex && (
+              <div
+                data-testid="waiting-partner-goout-notice"
+                className="pointer-events-auto w-full max-w-sm rounded-2xl bg-slate-900/95 border-2 border-amber-400 p-3.5 text-center space-y-1.5 shadow-2xl backdrop-blur-md"
+                role="status"
+              >
+                <div className="text-xs font-extrabold uppercase tracking-wide text-amber-300">
+                  {fr ? 'En attente du partenaire' : 'Waiting for Partner'}
+                </div>
+                <p className="text-xs sm:text-sm font-bold text-white">
+                  {fr
+                    ? `Demande envoyée à ${partnerPlayer?.name ?? 'votre partenaire'} pour terminer la manche...`
+                    : `Asked ${partnerPlayer?.name ?? 'your partner'} if you may finish the round...`}
+                </p>
+              </div>
+            )}
+
+          {/* Foot Pickup Popup Alert for Any Player (with "Pas de classe!" prompt for opposing team on direct play) */}
+          {footPopup && (() => {
+            const showPasDeClassePrompt = footPopup.canContinue && footPopup.teamId !== myTeamId;
+            return (
+              <div
+                data-testid="foot-pickup-banner"
+                className={`pointer-events-auto w-full max-w-md rounded-2xl bg-slate-900/95 border-2 shadow-2xl p-3.5 text-slate-100 space-y-3 backdrop-blur-md ${
+                  showPasDeClassePrompt ? 'border-rose-400' : 'border-amber-400'
+                }`}
+                role="status"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <PlayerAvatar player={footPopup.player} size="sm" active />
+                    <div className="min-w-0">
+                      <div
+                        className={`text-[11px] font-extrabold uppercase tracking-wide ${
+                          showPasDeClassePrompt ? 'text-rose-300' : 'text-amber-300'
+                        }`}
+                      >
+                        {fr ? 'Pied de 11 cartes ramassé !' : '11-Card Foot Picked Up!'}
+                      </div>
+                      <div className="text-sm font-bold text-white leading-snug">
+                        <span
+                          className={getPlayerNameColorClass(
+                            resolvePlayerGender(footPopup.player, customPlayers),
+                            footPopup.player.id === currentPlayer?.id
+                          )}
+                        >
+                          {footPopup.playerName}
+                        </span>{' '}
+                        {footPopup.canContinue
+                          ? fr
+                            ? 'continue à jouer tout de suite !'
+                            : 'continues playing right away!'
+                          : fr
+                            ? 'jouera son Pied au prochain tour.'
+                            : `will play ${getPronouns(resolvePlayerGender(footPopup.player)).pos} Foot next turn.`}
+                      </div>
+                    </div>
+                  </div>
+                  {!showPasDeClassePrompt && (
+                    <button
+                      type="button"
+                      onClick={() => setFootPopup(null)}
+                      className="min-h-[36px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer shrink-0"
+                    >
+                      OK
+                    </button>
+                  )}
+                </div>
+
+                {showPasDeClassePrompt && (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSendTableReaction('pas_de_classe', footPopup.playerName, null, true);
+                        if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
+                        setFootPopup(null);
+                      }}
+                      className="flex-1 min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 hover:from-rose-400 hover:to-amber-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 cursor-pointer transition-all"
+                    >
+                      <span className="text-base leading-none" aria-hidden="true">😤</span>
+                      <span>{fr ? 'Pas de classe !' : 'Pas de classe!'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
+                        setFootPopup(null);
+                      }}
+                      className="min-h-[42px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-slate-200 font-bold text-xs cursor-pointer shrink-0"
+                    >
+                      OK
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Discard Pile Reshuffled & Equally Distributed Announcement Banner */}
+          {reshufflePopup && (() => {
+            const perPlayerEn =
+              reshufflePopup.minPerPlayer === reshufflePopup.maxPerPlayer
+                ? `${reshufflePopup.minPerPlayer} cards per player`
+                : `${reshufflePopup.minPerPlayer}–${reshufflePopup.maxPerPlayer} cards per player`;
+            const perPlayerFr =
+              reshufflePopup.minPerPlayer === reshufflePopup.maxPerPlayer
+                ? `${reshufflePopup.minPerPlayer} cartes par joueur`
+                : `${reshufflePopup.minPerPlayer} à ${reshufflePopup.maxPerPlayer} cartes par joueur`;
+            return (
+              <div
+                data-testid="deck-reshuffle-banner"
+                className="pointer-events-auto w-full max-w-md rounded-2xl bg-slate-900/95 border-2 border-emerald-400 shadow-2xl p-3.5 text-slate-100 space-y-2.5 backdrop-blur-md"
+                role="alertdialog"
+                aria-label={fr ? 'Défausse remélangée' : 'Discard Pile Reshuffled'}
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center shrink-0">
+                    <Shuffle className="w-5 h-5 text-emerald-300" />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-300">
+                      {fr ? 'Défausse remélangée' : 'Discard Pile Reshuffled'}
+                    </div>
+                    <p className="text-xs sm:text-sm font-semibold text-white leading-snug">
+                      {fr
+                        ? `Tous les paquets personnels étaient vides. La défausse (${reshufflePopup.cardsReshuffled} cartes) a été remélangée et distribuée également dans le paquet de chaque joueur (${perPlayerFr}).`
+                        : `All 4 personal decks ran empty. The discard pile (${reshufflePopup.cardsReshuffled} cards) was reshuffled and equally placed into each player's personal deck (${perPlayerEn}).`}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {game.players.map((pl, idx) => (
+                    <div
+                      key={pl.id}
+                      className="rounded-lg bg-slate-950/80 border border-white/10 px-2 py-1 text-center"
+                    >
+                      <div className="text-[10px] font-bold text-slate-300 truncate">{pl.name}</div>
+                      <div className="text-xs font-extrabold font-mono-num text-emerald-300">
+                        +{reshufflePopup.perPlayerCounts[idx] ?? 0}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    data-testid="deck-reshuffle-ok-btn"
+                    onClick={() => setReshufflePopup(null)}
+                    className="min-h-[38px] px-5 rounded-xl bg-emerald-400 hover:bg-emerald-300 active:scale-[0.98] text-slate-950 font-extrabold text-sm cursor-pointer transition-all"
+                  >
+                    OK
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
         {game.status === 'ROUND_SUMMARY' || game.status === 'GAME_OVER' ? (
           (() => {
             const lastRecord =
@@ -6967,15 +7329,58 @@ export default function App() {
                   </span>
                 )}
               </button>
-              <TableReactionsTrigger
-                open={reactionsPickerOpen}
-                lang={lang}
-                cooldownActive={reactionCooldown}
-                placement="up"
-                onToggle={() => setReactionsPickerOpen((v) => !v)}
-                onClose={() => setReactionsPickerOpen(false)}
-                onSelect={handleSendTableReaction}
-              />
+              {(() => {
+                const openTeamMelds = game.teamMelds[myTeamId].filter((m) => m.cards.length < 7);
+                const impureOpen = openTeamMelds
+                  .filter((m) => m.cards.some(isWildCard))
+                  .sort((a, b) => {
+                    const aPriority = a.bonified ? 2 : a.cards.length === 5 ? 1 : 0;
+                    const bPriority = b.bonified ? 2 : b.cards.length === 5 ? 1 : 0;
+                    if (bPriority !== aPriority) return bPriority - aPriority;
+                    return b.cards.length - a.cards.length;
+                  });
+                const otherOpen = openTeamMelds.filter((m) => !m.cards.some(isWildCard));
+                const orderedInvestRanks = Array.from(
+                  new Set([...impureOpen.map((m) => m.rank), ...otherOpen.map((m) => m.rank)])
+                );
+                const selectedNaturalRank = selectedCards.find((c) => !isWildCard(c) && !isThreeCard(c))?.rank;
+                const defaultInvestRank =
+                  (selectedNaturalRank && orderedInvestRanks.includes(selectedNaturalRank)
+                    ? selectedNaturalRank
+                    : null) ??
+                  orderedInvestRanks[0] ??
+                  selectedNaturalRank ??
+                  '9';
+                return (
+                  <TableReactionsTrigger
+                    open={reactionsPickerOpen}
+                    lang={lang}
+                    cooldownActive={reactionCooldown}
+                    placement="up"
+                    recipients={
+                      [
+                        partnerPlayer
+                          ? { id: partnerPlayer.id, name: partnerPlayer.name, role: 'partner' as const }
+                          : null,
+                        leftOppPlayer
+                          ? { id: leftOppPlayer.id, name: leftOppPlayer.name, role: 'opponent' as const }
+                          : null,
+                        rightOppPlayer
+                          ? { id: rightOppPlayer.id, name: rightOppPlayer.name, role: 'opponent' as const }
+                          : null,
+                      ].filter(Boolean) as TableReactionRecipient[]
+                    }
+                    defaultTargetName={partnerPlayer?.name ?? null}
+                    investRanks={orderedInvestRanks}
+                    defaultInvestRank={defaultInvestRank}
+                    onToggle={() => setReactionsPickerOpen((v) => !v)}
+                    onClose={() => setReactionsPickerOpen(false)}
+                    onSelect={(key, targetName, cardRank) =>
+                      handleSendTableReaction(key, targetName, cardRank)
+                    }
+                  />
+                );
+              })()}
               {/* Merged Coach + Hint Button (both display the exact same strategic guidance) */}
               <button
                 type="button"
@@ -7283,7 +7688,7 @@ export default function App() {
                       <span className="truncate">{fr ? 'Défausse' : 'Discard'}</span>
                     </button>
                   )
-                ) : isHumanTurn && game.turnPhase === 'DRAW' && !personalDecksRemaining ? (
+                ) : isHumanTurn && game.turnPhase === 'DRAW' && !canDrawWithReshuffle ? (
                   <button
                     type="button"
                     data-testid="action-draw-btn"
@@ -7357,54 +7762,6 @@ export default function App() {
       </section>
 
       <RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)} lang={lang} />
-
-
-
-      {/* Prominent Rule Violation Alert (e.g., Wild on Pure Canasta / Completed Canasta / Last-Card Discard) — Centered Mid-Screen */}
-      {ruleAlert && (
-        <div
-          className="fixed inset-x-0 top-1/2 -translate-y-1/2 z-50 flex justify-center px-4 pointer-events-none"
-          role="alert"
-        >
-          <div className="pointer-events-auto w-full max-w-md rounded-2xl bg-rose-950/95 border-2 border-rose-400 shadow-2xl p-4 flex items-start justify-between gap-3 text-white">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <AlertTriangle className="w-5 h-5 text-rose-300 shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <div className="text-xs font-extrabold uppercase tracking-wide text-rose-300">
-                  {ruleAlert.title}
-                </div>
-                <div className="text-xs sm:text-sm font-semibold text-white mt-0.5 leading-snug">
-                  {ruleAlert.message}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setRuleAlert(null)}
-              className="min-h-[36px] px-3 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-extrabold text-xs cursor-pointer shrink-0"
-            >
-              OK
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Waiting for Human Partner's Go-Out Response (Multiplayer) */}
-      {mpRoom?.pendingGoOutRequest &&
-        mpRoom.pendingGoOutRequest.requesterSeatIndex === localSeatIndex && (
-          <div className="fixed inset-x-0 top-1/2 -translate-y-1/2 z-50 flex justify-center px-4 pointer-events-none">
-            <div className="pointer-events-auto w-full max-w-sm rounded-2xl bg-slate-900/95 border-2 border-amber-400 p-4 text-center space-y-2 shadow-2xl">
-              <div className="text-xs font-extrabold uppercase tracking-wide text-amber-300">
-                {fr ? 'En attente du partenaire' : 'Waiting for Partner'}
-              </div>
-              <p className="text-sm font-bold text-white">
-                {fr
-                  ? `Demande envoyée à ${partnerPlayer?.name ?? 'votre partenaire'} pour terminer la manche...`
-                  : `Asked ${partnerPlayer?.name ?? 'your partner'} if you may finish the round...`}
-              </p>
-            </div>
-          </div>
-        )}
 
       {/* Teammate Asks YOU: Yes or No to Finish the Round (Solo Bot OR Cross-Phone Human Partner) */}
       {(() => {
@@ -7670,91 +8027,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Foot Pickup Popup Alert for Any Player — Centered Mid-Screen (with "Pas de classe!" prompt for opposing team on direct play) */}
-      {footPopup && (() => {
-        const showPasDeClassePrompt = footPopup.canContinue && footPopup.teamId !== myTeamId;
-        return (
-          <div
-            className="fixed inset-x-0 top-1/2 -translate-y-1/2 z-40 flex justify-center px-4 pointer-events-none"
-            role="status"
-          >
-            <div
-              className={`pointer-events-auto w-full max-w-md rounded-2xl bg-slate-900/95 border-2 shadow-2xl p-3.5 text-slate-100 space-y-3 ${
-                showPasDeClassePrompt ? 'border-rose-400' : 'border-amber-400'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <PlayerAvatar player={footPopup.player} size="sm" active />
-                  <div className="min-w-0">
-                    <div
-                      className={`text-[11px] font-extrabold uppercase tracking-wide ${
-                        showPasDeClassePrompt ? 'text-rose-300' : 'text-amber-300'
-                      }`}
-                    >
-                      {fr ? 'Pied de 11 cartes ramassé !' : '11-Card Foot Picked Up!'}
-                    </div>
-                    <div className="text-sm font-bold text-white leading-snug">
-                      <span
-                        className={getPlayerNameColorClass(
-                          resolvePlayerGender(footPopup.player, customPlayers),
-                          footPopup.player.id === currentPlayer?.id
-                        )}
-                      >
-                        {footPopup.playerName}
-                      </span>{' '}
-                      {footPopup.canContinue
-                        ? fr
-                          ? 'continue à jouer tout de suite !'
-                          : 'continues playing right away!'
-                        : fr
-                          ? 'jouera son Pied au prochain tour.'
-                          : `will play ${getPronouns(resolvePlayerGender(footPopup.player)).pos} Foot next turn.`}
-                    </div>
-                  </div>
-                </div>
-                {!showPasDeClassePrompt && (
-                  <button
-                    type="button"
-                    onClick={() => setFootPopup(null)}
-                    className="min-h-[36px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer shrink-0"
-                  >
-                    OK
-                  </button>
-                )}
-              </div>
-
-              {showPasDeClassePrompt && (
-                <div className="flex items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleSendTableReaction('pas_de_classe', true);
-                      if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
-                      setFootPopup(null);
-                    }}
-                    className="flex-1 min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 hover:from-rose-400 hover:to-amber-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 cursor-pointer transition-all"
-                  >
-                    <span className="text-base leading-none" aria-hidden="true">😤</span>
-                    <span>{fr ? 'Pas de classe !' : 'Pas de classe!'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
-                      setFootPopup(null);
-                    }}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-slate-200 font-bold text-xs cursor-pointer shrink-0"
-                  >
-                    OK
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        );
-      })()}
-
       {/* Choice Prompt: Start New Pure Meld vs Merge into Completed Canasta */}
       {pendingMeldChoice && (
         <div
@@ -7873,7 +8145,11 @@ export default function App() {
                           ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
                           : ev.type === 'open'
                             ? 'bg-rose-500/20 text-rose-300 border-rose-400/50'
-                            : 'bg-slate-800 text-slate-300 border-slate-600';
+                            : ev.type === 'reshuffle'
+                              ? 'bg-teal-500/20 text-teal-300 border-teal-400/50'
+                              : ev.type === 'bonifie'
+                                ? 'bg-amber-400/25 text-amber-200 border-amber-300/60'
+                                : 'bg-slate-800 text-slate-300 border-slate-600';
                   const tagText =
                     ev.type === 'pure'
                       ? 'PURE +500'
@@ -7883,7 +8159,11 @@ export default function App() {
                           ? fr ? 'PIED 11' : 'FOOT 11'
                           : ev.type === 'open'
                             ? fr ? 'OUVERT' : 'OPENED'
-                            : fr ? 'PILE' : 'PILE';
+                            : ev.type === 'reshuffle'
+                              ? fr ? 'REMÉLANGE' : 'RESHUFFLE'
+                              : ev.type === 'bonifie'
+                                ? 'INVEST'
+                                : fr ? 'PILE' : 'PILE';
                   return (
                     <div
                       key={ev.id}

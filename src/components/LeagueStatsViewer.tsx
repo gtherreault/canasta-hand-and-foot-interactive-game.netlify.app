@@ -12,11 +12,14 @@ import {
   PlayerStatRecord,
   SKILL_COMBO_ORDER,
   TeamStatRecord,
+  compareHockeyStandingsDesc,
+  getHockeyStandingStats,
   parseTeamDisplayName,
 } from '../data/botLeague';
 import { buildLeagueReportHtml, openAndPrintReportHtml } from '../data/reportHtml';
 
 export type PlayerSortKey =
+  | 'hockeyPts'
   | 'name'
   | 'matches'
   | 'rounds'
@@ -31,6 +34,7 @@ export type PlayerSortKey =
   | 'points';
 
 export type TeamSortKey =
+  | 'hockeyPts'
   | 'name'
   | 'player1'
   | 'player2'
@@ -76,9 +80,9 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
   const [activeTab, setActiveTab] = useState<'teams' | 'players'>(
     leagueData.leagueId === 'all_combos' ? 'teams' : 'players'
   );
-  const [playerSortKey, setPlayerSortKey] = useState<PlayerSortKey>('points');
+  const [playerSortKey, setPlayerSortKey] = useState<PlayerSortKey>('hockeyPts');
   const [playerSortDir, setPlayerSortDir] = useState<'asc' | 'desc'>('desc');
-  const [teamSortKey, setTeamSortKey] = useState<TeamSortKey>('points');
+  const [teamSortKey, setTeamSortKey] = useState<TeamSortKey>('hockeyPts');
   const [teamSortDir, setTeamSortDir] = useState<'asc' | 'desc'>('desc');
   const [selectedCombo, setSelectedCombo] = useState<string>('all');
 
@@ -102,6 +106,10 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
         };
       })
       .sort((a, b) => {
+        if (teamSortKey === 'hockeyPts') {
+          const cmp = compareHockeyStandingsDesc(a, b);
+          return teamSortDir === 'desc' ? cmp : -cmp;
+        }
         if (teamSortKey === 'name') {
           return teamSortDir === 'asc'
             ? a.teamName.localeCompare(b.teamName)
@@ -152,6 +160,10 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
   const playerList = useMemo(() => {
     const raw = Object.values(leagueData.players || {});
     return [...raw].sort((a, b) => {
+      if (playerSortKey === 'hockeyPts') {
+        const cmp = compareHockeyStandingsDesc(a, b);
+        return playerSortDir === 'desc' ? cmp : -cmp;
+      }
       if (playerSortKey === 'name') {
         return playerSortDir === 'asc'
           ? a.name.localeCompare(b.name)
@@ -198,6 +210,14 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
       const group = teamList.filter((t) => t.teamName === comboLabel);
       const matchesPlayed = group.reduce((s, t) => s + t.matchesPlayed, 0);
       const matchesWon = group.reduce((s, t) => s + t.matchesWon, 0);
+      const matchesOTWon = group.reduce((s, t) => s + (t.matchesOTWon ?? 0), 0);
+      const matchesOTLost = group.reduce((s, t) => s + (t.matchesOTLost ?? 0), 0);
+      const hockey = getHockeyStandingStats({
+        matchesPlayed,
+        matchesWon,
+        matchesOTWon,
+        matchesOTLost,
+      });
       const roundsPlayed = group.reduce((s, t) => s + t.roundsPlayed, 0);
       const roundsWon = group.reduce((s, t) => s + t.roundsWon, 0);
       const totalPoints = group.reduce((s, t) => s + t.totalPoints, 0);
@@ -208,7 +228,8 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
         pairingsCount: group.length,
         matchesPlayed,
         matchesWon,
-        winRate: matchesPlayed > 0 ? Math.round((matchesWon / matchesPlayed) * 100) : 0,
+        hockey,
+        winRate: hockey.winRate,
         roundsPlayed,
         roundsWon,
         roundWinRate: roundsPlayed > 0 ? Math.round((roundsWon / roundsPlayed) * 100) : 0,
@@ -219,7 +240,8 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
     }).filter((r) => r.pairingsCount > 0);
 
     return rows.sort((a, b) => {
-      if (b.winRate !== a.winRate) return b.winRate - a.winRate;
+      if (b.hockey.ptsPct !== a.hockey.ptsPct) return b.hockey.ptsPct - a.hockey.ptsPct;
+      if (b.hockey.pts !== a.hockey.pts) return b.hockey.pts - a.hockey.pts;
       return b.avgPoints - a.avgPoints;
     });
   }, [teamList]);
@@ -297,7 +319,8 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
               aria-label={fr ? 'Trier les joueurs' : 'Sort players'}
               className="bg-slate-950 border border-white/20 rounded-lg px-2 py-1 text-xs text-amber-300 font-bold focus:outline-none"
             >
-              <option value="points">{fr ? 'Points totaux' : 'Total Points'}</option>
+              <option value="hockeyPts">{fr ? 'Points LNH (PTS)' : 'NHL Standings (PTS)'}</option>
+              <option value="points">{fr ? 'Points Cartes (Total)' : 'Card Points (Total)'}</option>
               <option value="matches">{fr ? 'Taux de Victoire (Matchs)' : 'Win Rate (Matches)'}</option>
               <option value="rounds">{fr ? 'Manches Gagnées' : 'Rounds Won'}</option>
               <option value="canastasPure">{fr ? 'Canastas Pures' : 'Pure Canastas'}</option>
@@ -320,7 +343,8 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
               aria-label={fr ? 'Trier les équipes' : 'Sort teams'}
               className="bg-slate-950 border border-white/20 rounded-lg px-2 py-1 text-xs text-amber-300 font-bold focus:outline-none"
             >
-              <option value="points">{fr ? 'Points totaux' : 'Total Points'}</option>
+              <option value="hockeyPts">{fr ? 'Points LNH (PTS)' : 'NHL Standings (PTS)'}</option>
+              <option value="points">{fr ? 'Points Cartes (Total)' : 'Card Points (Total)'}</option>
               <option value="matches">{fr ? 'Taux de Victoire' : 'Win Rate'}</option>
               <option value="rounds">{fr ? 'Manches Gagnées' : 'Rounds Won'}</option>
               <option value="canastasPure">{fr ? 'Canastas Pures' : 'Pure Canastas'}</option>
@@ -343,6 +367,14 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
             {activeDir === 'desc' ? 'DESC ↓' : 'ASC ↑'}
           </button>
         </div>
+      </div>
+
+      <div className="px-4 py-1.5 border-b border-white/5 bg-slate-950/70 text-[10.5px] text-slate-400 flex items-center justify-between gap-2 flex-wrap shrink-0">
+        <span>
+          {fr
+            ? 'Barème LNH : V (≤4M) = 2 pts · VP (M5+) = 2 pts · DP = 1 pt · D = 0 pt'
+            : 'NHL Standings: W (≤4 Rd) = 2 pts · OTW (Rd 5+) = 2 pts · OTL = 1 pt · L = 0 pts'}
+        </span>
       </div>
 
       <div className="p-3 sm:p-4 overflow-y-auto flex-1 space-y-2.5">
@@ -379,19 +411,17 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
                           <th className="text-center px-1.5 py-1.5 font-bold">
                             {fr ? 'Paires' : 'Pairs'}
                           </th>
-                          <th className="text-right px-1.5 py-1.5 font-bold">
-                            {fr ? 'Matchs' : 'Matches'}
-                          </th>
+                          <th className="text-right px-1.5 py-1.5 font-bold">GP</th>
+                          <th className="text-right px-1.5 py-1.5 font-bold">{fr ? 'V' : 'W'}</th>
+                          <th className="text-right px-1.5 py-1.5 font-bold">{fr ? 'VP' : 'OTW'}</th>
+                          <th className="text-right px-1.5 py-1.5 font-bold">{fr ? 'D' : 'L'}</th>
+                          <th className="text-right px-1.5 py-1.5 font-bold">{fr ? 'DP' : 'OTL'}</th>
+                          <th className="text-right px-1.5 py-1.5 font-bold text-amber-300">PTS</th>
                           <th className="text-right px-1.5 py-1.5 font-bold">
                             {fr ? '% Vic.' : 'Win %'}
                           </th>
-                          <th className="text-right px-1.5 py-1.5 font-bold">
-                            {fr ? '% Man.' : 'Round %'}
-                          </th>
-                          <th className="text-right px-1.5 py-1.5 font-bold">Pure</th>
-                          <th className="text-right px-1.5 py-1.5 font-bold">Impure</th>
                           <th className="text-right pl-1.5 py-1.5 font-bold">
-                            {fr ? 'Pts Moy.' : 'Avg Pts'}
+                            {fr ? 'Score Moy.' : 'Avg Score'}
                           </th>
                         </tr>
                       </thead>
@@ -418,20 +448,26 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
                               <td className="text-center px-1.5 py-1.5 font-mono-num text-slate-400">
                                 {row.pairingsCount}
                               </td>
-                              <td className="text-right px-1.5 py-1.5 font-mono-num">
-                                {row.matchesWon}/{row.matchesPlayed}
+                              <td className="text-right px-1.5 py-1.5 font-mono-num text-slate-300">
+                                {row.hockey.gp.toLocaleString()}
+                              </td>
+                              <td className="text-right px-1.5 py-1.5 font-mono-num text-emerald-300">
+                                {row.hockey.w.toLocaleString()}
+                              </td>
+                              <td className="text-right px-1.5 py-1.5 font-mono-num text-teal-300">
+                                {row.hockey.otw.toLocaleString()}
+                              </td>
+                              <td className="text-right px-1.5 py-1.5 font-mono-num text-rose-300">
+                                {row.hockey.l.toLocaleString()}
+                              </td>
+                              <td className="text-right px-1.5 py-1.5 font-mono-num text-amber-200">
+                                {row.hockey.otl.toLocaleString()}
+                              </td>
+                              <td className="text-right px-1.5 py-1.5 font-mono-num font-black text-amber-300">
+                                {row.hockey.pts.toLocaleString()}
                               </td>
                               <td className="text-right px-1.5 py-1.5 font-mono-num font-extrabold text-emerald-300">
                                 {row.winRate}%
-                              </td>
-                              <td className="text-right px-1.5 py-1.5 font-mono-num text-teal-300">
-                                {row.roundWinRate}%
-                              </td>
-                              <td className="text-right px-1.5 py-1.5 font-mono-num text-amber-300">
-                                {row.canastasPure.toLocaleString()}
-                              </td>
-                              <td className="text-right px-1.5 py-1.5 font-mono-num text-yellow-300">
-                                {row.canastasImpure.toLocaleString()}
                               </td>
                               <td className="text-right pl-1.5 py-1.5 font-mono-num font-extrabold text-purple-300">
                                 {row.avgPoints.toLocaleString()}
@@ -447,10 +483,8 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
 
               <div className="space-y-2.5">
                 {displayedTeams.map((team, idx) => {
-                const winRate =
-                  team.matchesPlayed > 0
-                    ? Math.round((team.matchesWon / team.matchesPlayed) * 100)
-                    : 0;
+                const hockey = getHockeyStandingStats(team);
+                const winRate = hockey.winRate;
                 const roundWinRate =
                   team.roundsPlayed > 0
                     ? Math.round((team.roundsWon / team.roundsPlayed) * 100)
@@ -480,17 +514,31 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
                           #{idx + 1}
                         </div>
                         <div className="min-w-0">
-                          <div className="text-sm font-extrabold text-white">{team.teamName}</div>
-                          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-num">
-                            <span className="text-slate-500 font-sans uppercase text-[9px] font-bold">
-                              {fr ? 'Gagnés/Joués :' : 'Won/Played:'}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-extrabold text-white">{team.teamName}</span>
+                            <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/40 text-amber-300 font-mono-num text-[11px] font-black">
+                              {hockey.pts.toLocaleString()} PTS
                             </span>
-                            <span>
-                              {team.matchesWon}/{team.matchesPlayed} {fr ? 'matchs' : 'matches'} ({winRate}%)
+                          </div>
+                          <div className="text-[11px] text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-num mt-0.5">
+                            <span className="text-slate-400">
+                              <strong className="text-white">{hockey.gp.toLocaleString()}</strong> GP
                             </span>
-                            <span>·</span>
-                            <span>
-                              {team.roundsWon}/{team.roundsPlayed} {fr ? 'manches' : 'rounds'} ({roundWinRate}%)
+                            <span className="text-emerald-300">
+                              <strong>{hockey.w.toLocaleString()}</strong> {fr ? 'V' : 'W'}
+                            </span>
+                            <span className="text-teal-300">
+                              <strong>{hockey.otw.toLocaleString()}</strong> {fr ? 'VP' : 'OTW'}
+                            </span>
+                            <span className="text-rose-300">
+                              <strong>{hockey.l.toLocaleString()}</strong> {fr ? 'D' : 'L'}
+                            </span>
+                            <span className="text-amber-200">
+                              <strong>{hockey.otl.toLocaleString()}</strong> {fr ? 'DP' : 'OTL'}
+                            </span>
+                            <span className="text-slate-500">·</span>
+                            <span className="text-slate-400">
+                              {winRate}% · {team.roundsWon}/{team.roundsPlayed} {fr ? 'manches' : 'rounds'} ({roundWinRate}%)
                             </span>
                           </div>
                         </div>
@@ -635,10 +683,8 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
         ) : (
           <div className="space-y-2.5">
             {playerList.map((pl, idx) => {
-              const winRate =
-                pl.matchesPlayed > 0
-                  ? Math.round((pl.matchesWon / pl.matchesPlayed) * 100)
-                  : 0;
+              const hockey = getHockeyStandingStats(pl);
+              const winRate = hockey.winRate;
               const roundWinRate =
                 pl.roundsPlayed > 0
                   ? Math.round((pl.roundsWon / pl.roundsPlayed) * 100)
@@ -687,17 +733,29 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
                         >
                           {pl.isHuman ? (fr ? 'HUMAIN' : 'HUMAN') : pl.skillLevel.toUpperCase()}
                         </span>
+                        <span className="px-1.5 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/40 text-amber-300 font-mono-num text-[10.5px] font-black">
+                          {hockey.pts.toLocaleString()} PTS
+                        </span>
                       </div>
-                      <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-num">
-                        <span className="text-slate-500 font-sans uppercase text-[9px] font-bold">
-                          {fr ? 'Gagnés/Joués :' : 'Won/Played:'}
+                      <div className="text-[11px] text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-num mt-0.5">
+                        <span className="text-slate-400">
+                          <strong className="text-white">{hockey.gp.toLocaleString()}</strong> GP
                         </span>
-                        <span>
-                          {pl.matchesWon}/{pl.matchesPlayed} {fr ? 'matchs' : 'matches'} ({winRate}%)
+                        <span className="text-emerald-300">
+                          <strong>{hockey.w.toLocaleString()}</strong> {fr ? 'V' : 'W'}
                         </span>
-                        <span>·</span>
-                        <span>
-                          {pl.roundsWon}/{pl.roundsPlayed} {fr ? 'manches' : 'rounds'} ({roundWinRate}%)
+                        <span className="text-teal-300">
+                          <strong>{hockey.otw.toLocaleString()}</strong> {fr ? 'VP' : 'OTW'}
+                        </span>
+                        <span className="text-rose-300">
+                          <strong>{hockey.l.toLocaleString()}</strong> {fr ? 'D' : 'L'}
+                        </span>
+                        <span className="text-amber-200">
+                          <strong>{hockey.otl.toLocaleString()}</strong> {fr ? 'DP' : 'OTL'}
+                        </span>
+                        <span className="text-slate-500">·</span>
+                        <span className="text-slate-400">
+                          {winRate}% · {pl.roundsWon}/{pl.roundsPlayed} {fr ? 'manches' : 'rounds'} ({roundWinRate}%)
                         </span>
                       </div>
                     </div>

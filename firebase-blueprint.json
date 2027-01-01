@@ -523,7 +523,7 @@
         },
         "lastReaction": {
           "type": "object",
-          "description": "Optional latest quick table reaction sent by a seated member (id, reactionKey, senderUid, senderSeatIndex, senderName, sentAtMs)."
+          "description": "Optional latest quick table reaction sent by a seated member (id, reactionKey including je_bonifie, senderUid, senderSeatIndex, senderName, optional targetName maxLength 18, optional cardRank maxLength 2, sentAtMs)."
         },
         "createdAt": {
           "type": "string",

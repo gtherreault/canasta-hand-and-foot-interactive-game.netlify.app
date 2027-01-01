@@ -374,86 +374,76 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
           ) : (
             <div className="space-y-1.5">
               {completedMelds.length > 0 && (
-                <div className="space-y-1">
-                  <div
-                    className={`text-[9px] font-extrabold uppercase tracking-wider px-0.5 ${
-                      isTeam1 ? 'text-orange-950/80' : 'text-purple-950/80'
-                    }`}
-                  >
-                    {fr ? 'Canastas complétées' : 'Completed Canastas'} ({completedMelds.length})
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {completedMelds.map((meld: Meld) => {
-                      const canTapMeld =
-                        isTeam1 &&
-                        isHumanTurn &&
-                        game.turnPhase === 'PLAY' &&
-                        selectedCards.length > 0;
-                      const extendAllowed =
-                        canTapMeld && humanHasOpened && canAddCardsToMeld(selectedCards, meld);
-                      const isHintTarget = Boolean(
-                        isTeam1 && activeHint?.targetMeldId === meld.id
-                      );
+                <div className="flex flex-wrap items-center gap-1">
+                  {completedMelds.map((meld: Meld) => {
+                    const canTapMeld =
+                      isTeam1 &&
+                      isHumanTurn &&
+                      game.turnPhase === 'PLAY' &&
+                      selectedCards.length > 0;
+                    const extendAllowed =
+                      canTapMeld && humanHasOpened && canAddCardsToMeld(selectedCards, meld);
+                    const isHintTarget = Boolean(
+                      isTeam1 && activeHint?.targetMeldId === meld.id
+                    );
 
-                      return (
-                        <MeldGroup
-                          key={meld.id}
-                          meld={meld}
-                          canExtend={extendAllowed}
-                          hintHighlight={isHintTarget}
-                          onExtend={canTapMeld ? onExtendMeld : undefined}
-                          lang={lang}
-                          compact={compactMode}
-                        />
-                      );
-                    })}
-                  </div>
+                    return (
+                      <MeldGroup
+                        key={meld.id}
+                        meld={meld}
+                        canExtend={extendAllowed}
+                        hintHighlight={isHintTarget}
+                        onExtend={canTapMeld ? onExtendMeld : undefined}
+                        lang={lang}
+                        compact={compactMode}
+                      />
+                    );
+                  })}
                 </div>
               )}
 
-              {inProgressMelds.length > 0 && (
-                <div className="space-y-1">
-                  {completedMelds.length > 0 && (
-                    <div
-                      className={`text-[9px] font-extrabold uppercase tracking-wider px-0.5 ${
-                        isTeam1 ? 'text-orange-950/80' : 'text-purple-950/80'
-                      }`}
-                    >
-                      {fr ? 'En cours' : 'In Progress'} ({inProgressMelds.length})
-                    </div>
-                  )}
-                  <div
-                    className={
-                      compactMode
-                        ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1'
-                        : 'grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-1.5'
-                    }
-                  >
-                    {inProgressMelds.map((meld: Meld) => {
-                      const canTapMeld =
-                        isTeam1 &&
-                        isHumanTurn &&
-                        game.turnPhase === 'PLAY' &&
-                        selectedCards.length > 0;
-                      const extendAllowed =
-                        canTapMeld && humanHasOpened && canAddCardsToMeld(selectedCards, meld);
-                      const isHintTarget = Boolean(
-                        isTeam1 && activeHint?.targetMeldId === meld.id
-                      );
+              {completedMelds.length > 0 && inProgressMelds.length > 0 && (
+                <div
+                  data-testid="melds-section-divider"
+                  role="separator"
+                  className={`h-[1.5px] w-full rounded-full ${
+                    isTeam1 ? 'bg-orange-900/20' : 'bg-purple-900/20'
+                  }`}
+                />
+              )}
 
-                      return (
-                        <MeldGroup
-                          key={meld.id}
-                          meld={meld}
-                          canExtend={extendAllowed}
-                          hintHighlight={isHintTarget}
-                          onExtend={canTapMeld ? onExtendMeld : undefined}
-                          lang={lang}
-                          compact={compactMode}
-                        />
-                      );
-                    })}
-                  </div>
+              {inProgressMelds.length > 0 && (
+                <div
+                  className={
+                    compactMode
+                      ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1'
+                      : 'grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-1.5'
+                  }
+                >
+                  {inProgressMelds.map((meld: Meld) => {
+                    const canTapMeld =
+                      isTeam1 &&
+                      isHumanTurn &&
+                      game.turnPhase === 'PLAY' &&
+                      selectedCards.length > 0;
+                    const extendAllowed =
+                      canTapMeld && humanHasOpened && canAddCardsToMeld(selectedCards, meld);
+                    const isHintTarget = Boolean(
+                      isTeam1 && activeHint?.targetMeldId === meld.id
+                    );
+
+                    return (
+                      <MeldGroup
+                        key={meld.id}
+                        meld={meld}
+                        canExtend={extendAllowed}
+                        hintHighlight={isHintTarget}
+                        onExtend={canTapMeld ? onExtendMeld : undefined}
+                        lang={lang}
+                        compact={compactMode}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </div>

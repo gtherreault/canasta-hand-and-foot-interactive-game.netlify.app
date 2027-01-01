@@ -572,17 +572,19 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     const home = teamById.get(fixture.homeTeamId);
     const away = teamById.get(fixture.awayTeamId);
     if (!home || !away) return;
-    const { homeScore, awayScore } = simulateRimouskiCupMatch(home, away, availableRoster, {
-      allowTie: true,
+    const { homeScore, awayScore, overtime, roundsPlayed } = simulateRimouskiCupMatch(home, away, availableRoster, {
+      allowTie: false,
     });
     const next = recordRegularFixtureResult(activeLeague, fixture.id, homeScore, awayScore, {
       simulated: true,
+      overtime,
+      roundsPlayed,
     });
     onSaveLeague(next);
     onNotify?.(
       fr
-        ? `Simulé : ${home.name} ${homeScore.toLocaleString()} – ${awayScore.toLocaleString()} ${away.name}`
-        : `Simulated: ${home.name} ${homeScore.toLocaleString()} – ${awayScore.toLocaleString()} ${away.name}`
+        ? `Simulé${overtime ? ' (Prol.)' : ''} : ${home.name} ${homeScore.toLocaleString()} – ${awayScore.toLocaleString()} ${away.name}`
+        : `Simulated${overtime ? ' (OT)' : ''}: ${home.name} ${homeScore.toLocaleString()} – ${awayScore.toLocaleString()} ${away.name}`
     );
   };
 
@@ -1817,16 +1819,17 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
             <table className="w-full text-left border-collapse md:min-w-[680px]">
               <thead>
                 <tr className="border-b border-white/10 text-[10px] sm:text-[11px] font-extrabold text-slate-400 bg-slate-900/70">
-                  <th className="py-2 sm:py-2.5 px-1.5 sm:px-3 text-center w-7 sm:w-10">RK</th>
+                  <th className="py-2 sm:py-2.5 px-1 sm:px-3 text-center w-6 sm:w-10">RK</th>
                   <th className="py-2 sm:py-2.5 px-1.5 sm:px-3">{fr ? 'Équipe' : 'Team'}</th>
                   <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num">GP</th>
-                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num">W</th>
-                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num">L</th>
-                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num">T</th>
+                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num">{fr ? 'V' : 'W'}</th>
+                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num text-teal-300">{fr ? 'VP' : 'OTW'}</th>
+                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num">{fr ? 'D' : 'L'}</th>
+                  <th className="py-2 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num text-amber-200">{fr ? 'DP' : 'OTL'}</th>
                   <th className="py-2 sm:py-2.5 px-1.5 sm:px-2.5 text-right font-mono-num text-amber-300">PTS</th>
                   <th className="hidden md:table-cell py-2.5 px-2 text-right font-mono-num">PF</th>
                   <th className="hidden md:table-cell py-2.5 px-2 text-right font-mono-num">PA</th>
-                  <th className="py-2 sm:py-2.5 px-1.5 sm:px-2.5 text-right font-mono-num">DIFF</th>
+                  <th className="hidden sm:table-cell py-2 sm:py-2.5 px-1.5 sm:px-2.5 text-right font-mono-num">DIFF</th>
                   <th className="hidden md:table-cell py-2.5 px-2 text-center font-mono-num">STRK</th>
                   <th className="hidden md:table-cell py-2.5 px-3 text-center font-mono-num">L5</th>
                 </tr>
@@ -1841,10 +1844,10 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                   return (
                     <React.Fragment key={row.team.id}>
                       <tr className="hover:bg-white/[0.03] transition-colors">
-                        <td className="py-1.5 sm:py-2.5 px-1.5 sm:px-3 text-center font-mono-num font-extrabold text-slate-300">
+                        <td className="py-1.5 sm:py-2.5 px-1 sm:px-3 text-center font-mono-num font-extrabold text-slate-300">
                           {row.rank}
                         </td>
-                        <td className="py-1.5 sm:py-2.5 px-1.5 sm:px-3 max-w-[132px] sm:max-w-none">
+                        <td className="py-1.5 sm:py-2.5 px-1.5 sm:px-3 max-w-[118px] sm:max-w-none">
                           <div className="flex items-center gap-1 font-extrabold text-white truncate">
                             {isChamp && <Trophy className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-300 shrink-0" />}
                             <span className="truncate">{row.team.name}</span>
@@ -1869,13 +1872,16 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                           {row.gp}
                         </td>
                         <td className="py-1.5 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num tabular-nums text-emerald-300 font-bold">
-                          {row.w}
+                          {row.regW}
+                        </td>
+                        <td className="py-1.5 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num tabular-nums text-teal-300 font-bold">
+                          {row.otW}
                         </td>
                         <td className="py-1.5 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num tabular-nums text-rose-300">
                           {row.l}
                         </td>
-                        <td className="py-1.5 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num tabular-nums text-slate-300">
-                          {row.t}
+                        <td className="py-1.5 sm:py-2.5 px-1 sm:px-2 text-right font-mono-num tabular-nums text-amber-200">
+                          {row.otL}
                         </td>
                         <td className="py-1.5 sm:py-2.5 px-1.5 sm:px-2.5 text-right font-mono-num tabular-nums font-black text-amber-300 text-xs sm:text-sm">
                           {row.pts}
@@ -1887,7 +1893,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                           {row.pa.toLocaleString()}
                         </td>
                         <td
-                          className={`py-1.5 sm:py-2.5 px-1.5 sm:px-2.5 text-right font-mono-num tabular-nums font-bold ${
+                          className={`hidden sm:table-cell py-1.5 sm:py-2.5 px-1.5 sm:px-2.5 text-right font-mono-num tabular-nums font-bold ${
                             row.diff > 0
                               ? 'text-emerald-300'
                               : row.diff < 0
@@ -1902,9 +1908,11 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                           className={`hidden md:table-cell py-2.5 px-2 text-center font-mono-num tabular-nums font-bold ${
                             row.streak.startsWith('W')
                               ? 'text-emerald-300'
-                              : row.streak.startsWith('L')
-                                ? 'text-rose-300'
-                                : 'text-slate-400'
+                              : row.streak.startsWith('OTL')
+                                ? 'text-amber-200'
+                                : row.streak.startsWith('L')
+                                  ? 'text-rose-300'
+                                  : 'text-slate-400'
                           }`}
                         >
                           {row.streak}
@@ -1916,7 +1924,7 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                       {showCutoffBelow && (
                         <tr>
                           <td
-                            colSpan={12}
+                            colSpan={13}
                             className="py-1.5 px-2.5 sm:px-3 bg-amber-500/10 border-y border-dashed border-amber-400/50 text-[10px] font-extrabold text-amber-300 text-center tracking-wide"
                           >
                             {fr
@@ -1935,8 +1943,8 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
           <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-400">
             <span>
               {fr
-                ? 'Barème hockey : Victoire = 2 pts · Nulle = 1 pt · Défaite = 0 pt · Bris d’égalité : PTS → V → DIFF → PF'
-                : 'Hockey scoring: Win = 2 pts · Tie = 1 pt · Loss = 0 pts · Tiebreakers: PTS → W → DIFF → PF'}
+                ? 'Barème LNH : V (≤4M) = 2 pts · VP (M5+) = 2 pts · DP = 1 pt · D = 0 pt · Bris : PTS → V tot. → V rég. → DIFF → PF'
+                : 'NHL scoring: W (≤4 Rd) = 2 pts · OTW (Rd 5+) = 2 pts · OTL = 1 pt · L = 0 pts · Tiebreakers: PTS → Wins → RW → DIFF → PF'}
             </span>
             {activeLeague.status === 'REGULAR_SEASON' && (
               <button

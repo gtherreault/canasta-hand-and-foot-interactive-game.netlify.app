@@ -121,8 +121,8 @@ export const RulesModal: React.FC<RulesModalProps> = ({ open, onClose, lang }) =
           </p>
           <p>
             {fr
-              ? '3. La défausse n’est jamais jouée tant que les paquets personnels ne sont pas épuisés. Pour finir une manche : demandez d’abord Oui/Non à votre partenaire, ayez 3 Pure + 3 Impure, et étalez toutes vos dernières cartes (0 carte en main — jamais de wild sur une Canasta complète et jamais en défaussant votre dernière carte).'
-              : '3. The discard pile is never played unless all personal decks are depleted. To finish a round: ask your teammate Yes/No first, have at least 3 Pure + 3 Impure Canastas, and meld out to 0 cards (never placing a wild on a completed Canasta and never discarding your last card to end the round).'}
+              ? '3. La défausse n’est jamais jouée tant que les paquets personnels ont des cartes. Si un paquet personnel se vide, le joueur pige dans le paquet suivant; si les 4 paquets personnels sont tous vides, la défausse est remélangée et distribuée également dans chaque paquet (avec un avis à l’écran). Pour finir une manche : demandez d’abord Oui/Non à votre partenaire, ayez 3 Pure + 3 Impure, et étalez toutes vos dernières cartes (0 carte en main — jamais de wild sur une Canasta complète et jamais en défaussant votre dernière carte).'
+              : '3. The discard pile is never played while personal decks have cards. If your own deck runs empty, you draw from the next available deck; if all 4 personal decks run empty, the discard pile is automatically reshuffled and equally dealt back into each player’s deck (with an on-screen notice). To finish a round: ask your teammate Yes/No first, have at least 3 Pure + 3 Impure Canastas, and meld out to 0 cards (never placing a wild on a completed Canasta and never discarding your last card to end the round).'}
           </p>
         </section>
       </div>

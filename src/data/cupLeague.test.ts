@@ -4,6 +4,7 @@ import {
   CupLeagueTeam,
   advanceSequentialBotFixtures,
   advanceSequentialBotPlayoffGames,
+  buildCupLeagueReportHtml,
   buildDefaultCupTeams,
   completeCupLeagueMatchAndAdvance,
   computeHockeyStandings,
@@ -586,4 +587,41 @@ test('Per-level Quick Game Leagues keep separate Firestore-safe standings for Be
   assert.equal(findQuickLeagueForDifficulty([legacy], 'beginner')?.id, legacy.id);
   assert.equal(findQuickLeagueForDifficulty([legacy], 'guru'), null);
 });
+
+test('Cup League NHL standings separate Regulation W/L from Overtime OTW/OTL (2 pts win, 1 pt OTL, 0 pt L)', () => {
+  let league = createCupLeagueSeason({
+    name: 'NHL Rimouski Cup',
+    teams: makeTeams(4),
+    matchesPerTeam: 3,
+    playoffTeamCount: 4,
+    playoffBestOf: 3,
+  });
+
+  // Match 1 (Reg): home wins -> 2 pts home (1 W), 0 pts away (1 L)
+  // Match 2 (OT, 5 rounds): home wins in OT -> 2 pts home (1 OTW), 1 pt away (1 OTL)
+  // Match 3 (OT, 5 rounds): away wins in OT -> 2 pts away (1 OTW), 1 pt home (1 OTL)
+  const f = league.regularFixtures;
+  league = recordRegularFixtureResult(league, f[0].id, 10800, 8200, { overtime: false, roundsPlayed: 4 });
+  league = recordRegularFixtureResult(league, f[1].id, 10150, 9900, { overtime: true, roundsPlayed: 5 });
+  league = recordRegularFixtureResult(league, f[2].id, 9600, 10400, { overtime: true, roundsPlayed: 5 });
+
+  const standings = computeHockeyStandings(league);
+  let sumOTW = 0;
+  let sumOTL = 0;
+  for (const row of standings) {
+    assert.equal(row.gp, row.regW + row.otW + row.l + row.otL);
+    assert.equal(row.w, row.regW + row.otW);
+    assert.equal(row.pts, (row.regW + row.otW) * 2 + row.otL);
+    sumOTW += row.otW;
+    sumOTL += row.otL;
+  }
+  assert.equal(sumOTW, 2);
+  assert.equal(sumOTL, 2);
+
+  const html = buildCupLeagueReportHtml(league, 'en');
+  assert.match(html, />OTW</);
+  assert.match(html, />OTL</);
+  assert.match(html, /NHL Standings: W = 2 pts/);
+});
+
 

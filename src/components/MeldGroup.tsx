@@ -1,6 +1,11 @@
 import React from 'react';
-import { Language, Meld, Suit } from '../types/canasta';
-import { isImpureCanasta, isPureCanasta, isWildCard } from '../engine/canastaRules';
+import { Card, Language, Meld, Suit } from '../types/canasta';
+import {
+  isImpureCanasta,
+  isMeldCurrentlyBonified,
+  isPureCanasta,
+  isWildCard,
+} from '../engine/canastaRules';
 
 interface MeldGroupProps {
   meld: Meld;
@@ -19,7 +24,46 @@ const SUIT_SYMBOL: Record<Suit, string> = {
   joker: '🃏',
 };
 
-const SEVEN_LEVELS = [0, 1, 2, 3, 4, 5, 6] as const;
+export type MeldBarSlot = 'natural' | '2' | 'J' | 'empty';
+
+/**
+ * Computes the 7 vertical bar slots for an in-progress meld:
+ * natural cards fill from the left, followed by individual '2' and 'J' wild bars at the end of the filled sequence.
+ */
+export function buildMeldBarSlots(cards: readonly Card[]): MeldBarSlot[] {
+  const filled = Math.min(7, cards.length);
+  const twosCount = cards.filter((c) => c.rank === '2').length;
+  const jokersCount = cards.filter((c) => c.rank === 'JOKER').length;
+  const naturalCount = Math.max(0, filled - twosCount - jokersCount);
+
+  const slots: MeldBarSlot[] = [];
+  for (let i = 0; i < 7; i++) {
+    if (i < naturalCount) {
+      slots.push('natural');
+    } else if (i < Math.min(filled, naturalCount + twosCount)) {
+      slots.push('2');
+    } else if (i < filled) {
+      slots.push('J');
+    } else {
+      slots.push('empty');
+    }
+  }
+  return slots;
+}
+
+/**
+ * Returns individual wild tokens ('2' followed by 'J') for compact end-bar rendering on completed impure Canastas.
+ */
+export function buildWildTokens(cards: readonly Card[]): ('2' | 'J')[] {
+  const tokens: ('2' | 'J')[] = [];
+  for (const c of cards) {
+    if (c.rank === '2') tokens.push('2');
+  }
+  for (const c of cards) {
+    if (c.rank === 'JOKER') tokens.push('J');
+  }
+  return tokens;
+}
 
 export const MeldGroup: React.FC<MeldGroupProps> = ({
   meld,
@@ -33,11 +77,14 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
   const impureComplete = isImpureCanasta(meld);
   const hasWild = meld.cards.some(isWildCard);
   const isComplete = pureComplete || impureComplete;
+  const isSixCardMeld = !isComplete && meld.cards.length === 6;
+  const isBonified = !isComplete && isMeldCurrentlyBonified(meld);
 
   const twosCount = meld.cards.filter((c) => c.rank === '2').length;
   const jokersCount = meld.cards.filter((c) => c.rank === 'JOKER').length;
   const count = meld.cards.length;
-  const filledLevels = Math.min(7, count);
+  const barSlots = buildMeldBarSlots(meld.cards);
+  const wildTokens = buildWildTokens(meld.cards);
 
   const sampleNatural = meld.cards.find((c) => !isWildCard(c));
   const sampleSuit: Suit = sampleNatural?.suit ?? 'spades';
@@ -49,7 +96,7 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
 
   const ariaLabel = `${meld.rank}s ${hasWild ? 'Impure' : 'Pure'} ${count} ${lang === 'fr' ? 'cartes' : 'cards'}${
     wildParts.length > 0 ? ` (${wildParts.join(' ')})` : ''
-  }`;
+  }${isSixCardMeld ? (lang === 'fr' ? ' — carte tournée (manque 1 carte)' : ' — card turned sideways (1 card left)') : ''}`;
 
   // Reduced-size sleek box once a Canasta is completed (7+ cards) to save screen space
   // and visually differentiate completed Canastas from 7-level in-progress melds.
@@ -65,8 +112,8 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
         disabled={!onExtend}
         aria-label={ariaLabel}
         title={ariaLabel}
-        className={`relative ${
-          compact ? 'h-[28px] px-1 py-0.5 gap-1 rounded-md' : 'h-[34px] px-1.5 py-0.5 gap-1 rounded-lg'
+        className={`relative overflow-hidden ${
+          compact ? 'h-[26px] pl-1 pr-1 gap-1 rounded-md' : 'h-[30px] pl-1 pr-1.5 gap-1 rounded-lg'
         } border inline-flex items-center transition-all duration-200 text-left ${completeOuterStyle} ${
           hintHighlight
             ? 'ring-2 ring-sky-300 scale-[1.03] cursor-pointer'
@@ -80,35 +127,44 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
         {/* Compact mini card */}
         <div
           className={`${
-            compact ? 'w-[18px] h-[20px]' : 'w-[20px] h-[24px]'
+            compact ? 'w-[17px] h-[19px]' : 'w-[19px] h-[22px]'
           } rounded-[3px] bg-white border border-slate-500/60 flex flex-col items-center justify-center shrink-0 ${
             isRedSuit ? 'text-red-600' : 'text-slate-950'
           }`}
         >
-          <span className={`${compact ? 'text-[9px]' : 'text-[10px]'} font-extrabold leading-none`}>
+          <span className={`${compact ? 'text-[8.5px]' : 'text-[9.5px]'} font-extrabold leading-none`}>
             {meld.rank}
           </span>
-          <span className={`${compact ? 'text-[7px]' : 'text-[8px]'} leading-none`}>
+          <span className={`${compact ? 'text-[6.5px]' : 'text-[7.5px]'} leading-none`}>
             {SUIT_SYMBOL[sampleSuit]}
           </span>
         </div>
 
-        {/* Count + compact vertically-stacked wild counts (2×2 above 1×J) or pure check */}
-        <div className="flex items-center gap-0.5 leading-none">
-          <span className={`${compact ? 'text-xs' : 'text-sm'} font-extrabold font-mono-num text-slate-950`}>
+        {/* Count + compact wild mini-bars (2 / J) at the end, or pure check */}
+        <div className="flex items-center gap-1 leading-none">
+          <span className={`${compact ? 'text-xs' : 'text-[13px]'} font-extrabold font-mono-num text-slate-950`}>
             {count}
           </span>
-          {wildParts.length > 0 ? (
+          {wildTokens.length > 0 ? (
             <span
-              data-testid={`meld-wild-stack-${meld.rank}`}
-              className={`inline-flex flex-col items-center justify-center font-extrabold font-mono-num text-slate-900 bg-black/10 rounded shrink-0 ${
-                compact
-                  ? 'text-[7.5px] leading-[1.0] px-1 py-[1px]'
-                  : 'text-[8px] leading-[1.02] px-1 py-[1.5px]'
-              }`}
+              data-testid={`meld-wild-bars-${meld.rank}`}
+              className="inline-flex items-center gap-[2px] shrink-0"
             >
-              {twosCount > 0 && <span>{twosCount}×2</span>}
-              {jokersCount > 0 && <span>{jokersCount}×J</span>}
+              {wildTokens.map((tok, idx) => (
+                <span
+                  key={`${tok}_${idx}`}
+                  data-wild-token={tok}
+                  className={`inline-flex items-center justify-center font-black font-mono-num rounded-[3px] ${
+                    compact ? 'w-[11px] h-[18px] text-[8.5px]' : 'w-[12px] h-[21px] text-[9.5px]'
+                  } ${
+                    tok === 'J'
+                      ? 'bg-emerald-950/90 text-white border border-emerald-100/75'
+                      : 'bg-emerald-950/75 text-emerald-100 border border-emerald-200/45'
+                  }`}
+                >
+                  {tok}
+                </span>
+              ))}
             </span>
           ) : (
             <span className="text-[9px] font-black text-yellow-950/80" aria-hidden="true">
@@ -125,22 +181,29 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
     );
   }
 
-  // In-progress meld (< 7 cards): 7-level progress bar tile
-  // Pure: soft yellow | Impure: soft green
-  const outerStyle = hasWild
-    ? 'bg-slate-900/92 border-emerald-500/70 text-emerald-50 shadow-xs'
-    : 'bg-slate-900/92 border-yellow-400/75 text-yellow-50 shadow-xs';
+  // In-progress meld (< 7 cards): full-height 7-level progress bar tile with 2/J directly in the wild bars
+  // Pure: strictly yellow | Impure: strictly green | 6-card meld (1 card away): horizontal card laid across vertical stack
+  const outerStyle = isSixCardMeld
+    ? hasWild
+      ? 'bg-slate-900/95 border-emerald-300 text-emerald-50 shadow-sm ring-1 ring-emerald-300/70'
+      : 'bg-slate-900/95 border-yellow-300 text-yellow-50 shadow-sm ring-1 ring-yellow-300/65'
+    : hasWild
+      ? 'bg-slate-900/92 border-emerald-500/70 text-emerald-50 shadow-xs'
+      : 'bg-slate-900/92 border-yellow-400/75 text-yellow-50 shadow-xs';
 
   return (
     <button
       type="button"
+      data-testid={`meld-tile-${meld.rank}`}
+      data-six-cards={isSixCardMeld ? 'true' : 'false'}
+      data-bonified={isBonified ? 'true' : 'false'}
       onClick={() => onExtend?.(meld.id)}
       disabled={!onExtend}
       aria-label={ariaLabel}
       title={ariaLabel}
       className={`relative overflow-hidden ${
-        compact ? 'min-h-[44px] rounded-lg p-1' : 'min-h-[60px] rounded-xl p-1.5'
-      } border flex flex-col justify-between transition-all duration-200 text-left ${outerStyle} ${
+        compact ? 'h-[34px] rounded-lg pl-1 pr-1 py-0.5' : 'h-[40px] rounded-xl pl-1 pr-1.5 py-1'
+      } border flex items-center transition-all duration-200 text-left ${outerStyle} ${
         hintHighlight
           ? 'ring-2 ring-sky-300 scale-[1.02] cursor-pointer'
           : canExtend
@@ -150,93 +213,147 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
               : 'cursor-default'
       }`}
     >
-      {/* 7-level background fill sweeping across the box */}
+      {/* 7-level full-height vertical progress bars sweeping across the box, with 2/J rendered in green inside impure wild bars */}
       <div
         className="absolute inset-0 grid grid-cols-7 pointer-events-none"
         aria-hidden="true"
       >
-        {SEVEN_LEVELS.map((lvl) => {
-          const filled = lvl < filledLevels;
+        {barSlots.map((slot, lvl) => {
+          const isWildSlot = slot === '2' || slot === 'J';
+          const filled = slot !== 'empty';
           return (
             <div
               key={lvl}
-              className={`h-full border-r last:border-r-0 transition-colors duration-200 ${
-                hasWild
-                  ? filled
-                    ? 'bg-emerald-300/30 border-emerald-200/15'
-                    : 'bg-transparent border-white/5'
-                  : filled
-                    ? 'bg-yellow-200/35 border-yellow-100/15'
-                    : 'bg-transparent border-white/5'
+              data-testid={isWildSlot ? `meld-bar-wild-${meld.rank}-${lvl}` : undefined}
+              data-wild-slot={isWildSlot ? slot : undefined}
+              className={`h-full border-r last:border-r-0 flex items-end justify-center pb-[2px] transition-colors duration-200 ${
+                slot === 'J'
+                  ? 'bg-emerald-400/55 border-emerald-100/40'
+                  : slot === '2'
+                    ? 'bg-emerald-300/45 border-emerald-100/35'
+                    : hasWild
+                      ? filled
+                        ? 'bg-emerald-300/28 border-emerald-200/20'
+                        : 'bg-transparent border-white/5'
+                      : filled
+                        ? 'bg-yellow-200/38 border-yellow-100/20'
+                        : 'bg-transparent border-white/5'
               }`}
-            />
+            >
+              {isWildSlot && (
+                <span
+                  className={`${
+                    compact ? 'text-[8px]' : 'text-[9.5px]'
+                  } font-black font-mono-num leading-none text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)]`}
+                >
+                  {slot}
+                </span>
+              )}
+            </div>
           );
         })}
       </div>
 
-      {/* Main Content: Mini Card + Card Count + Impure Wild Counts */}
-      <div className="relative z-10 flex items-center justify-between gap-1 w-full">
-        {/* Card inside the box */}
+      {/* Main Content: Mini Card (sideways across stack at 6 cards) + Top-Right Card Count */}
+      <div className="relative z-10 flex items-center justify-between gap-1 w-full h-full">
+        {/* Card inside the box — at 6 cards, a crisp horizontal card laid visibly across the vertical backing card with upright rank on top & suit below */}
         <div
-          className={`${
-            compact ? 'w-5 h-6 rounded-[3px]' : 'w-6 h-8 rounded-[4px]'
-          } border flex flex-col items-center justify-center shrink-0 shadow-xs ${
-            hasWild
-              ? 'bg-[#ECFDF5] border-emerald-300/80'
-              : 'bg-[#FEFCE8] border-yellow-300/80'
-          } ${isRedSuit ? 'text-red-600' : 'text-slate-950'}`}
+          className={`relative flex items-center justify-center shrink-0 ${
+            isSixCardMeld
+              ? compact
+                ? 'w-[30px] h-[27px]'
+                : 'w-[33px] h-[31px]'
+              : compact
+                ? 'w-[18px] h-[24px]'
+                : 'w-[20px] h-[29px]'
+          }`}
         >
-          <span className={`${compact ? 'text-[10px]' : 'text-[11px]'} font-extrabold leading-none`}>
-            {meld.rank}
-          </span>
-          <span className={`${compact ? 'text-[8px]' : 'text-[9px] mt-0.5'} leading-none`}>
-            {SUIT_SYMBOL[sampleSuit]}
-          </span>
+          {isSixCardMeld && (
+            <div
+              aria-hidden="true"
+              className={`absolute ${
+                compact ? 'w-[16px] h-[27px] rounded-[3px]' : 'w-[18px] h-[31px] rounded-[3.5px]'
+              } border ${
+                hasWild
+                  ? 'bg-emerald-50/45 border-emerald-200/75'
+                  : 'bg-yellow-50/45 border-yellow-200/75'
+              }`}
+            />
+          )}
+          <div
+            data-testid={isSixCardMeld ? `meld-sideways-${meld.rank}` : undefined}
+            className={`relative z-10 ${
+              isSixCardMeld
+                ? compact
+                  ? 'w-[30px] h-[18px] rounded-[3px]'
+                  : 'w-[33px] h-[20px] rounded-[3.5px]'
+                : compact
+                  ? 'w-[18px] h-[24px] rounded-[3px]'
+                  : 'w-[20px] h-[29px] rounded-[4px]'
+            } border flex flex-col items-center justify-center shrink-0 shadow-sm transition-all ${
+              isSixCardMeld
+                ? hasWild
+                  ? 'bg-[#ECFDF5] border-emerald-400 shadow-black/40'
+                  : 'bg-[#FEFCE8] border-yellow-400 shadow-black/40'
+                : hasWild
+                  ? 'bg-[#ECFDF5] border-emerald-300/80'
+                  : 'bg-[#FEFCE8] border-yellow-300/80'
+            } ${isRedSuit ? 'text-red-600' : 'text-slate-950'}`}
+          >
+            <div
+              className={`flex flex-col items-center justify-center leading-none ${
+                isSixCardMeld ? '-rotate-90' : ''
+              }`}
+            >
+              <span
+                className={`${
+                  isSixCardMeld
+                    ? compact
+                      ? 'text-[9px]'
+                      : 'text-[10px]'
+                    : compact
+                      ? 'text-[9.5px]'
+                      : 'text-[10.5px]'
+                } font-extrabold leading-none`}
+              >
+                {meld.rank}
+              </span>
+              <span
+                className={`${
+                  isSixCardMeld
+                    ? compact
+                      ? 'text-[7.5px] mt-[1px]'
+                      : 'text-[8.5px] mt-[1px]'
+                    : compact
+                      ? 'text-[7.5px]'
+                      : 'text-[8.5px] mt-0.5'
+                } leading-none`}
+              >
+                {SUIT_SYMBOL[sampleSuit]}
+              </span>
+            </div>
+          </div>
         </div>
 
-        {/* Count number + 2s/Jokers for Impure */}
-        <div className="flex flex-col items-end justify-center min-w-0 flex-1">
-          <div className="flex items-center gap-0.5">
-            <span className={`${compact ? 'text-sm' : 'text-base'} font-extrabold font-mono-num leading-none text-white`}>
-              {count}
+        {/* Count number cleanly tucked in upper-right (leaves lower bars wide open for 2 / J markers) */}
+        <div
+          className={`flex items-center gap-0.5 shrink-0 ${
+            hasWild ? 'self-start pt-[1px]' : 'self-center'
+          }`}
+        >
+          <span
+            className={`${
+              compact ? 'text-xs' : 'text-sm'
+            } font-extrabold font-mono-num leading-none text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]`}
+          >
+            {count}
+          </span>
+          {canExtend && (
+            <span className="w-3.5 h-3.5 rounded-full bg-white text-slate-950 text-[10px] font-black flex items-center justify-center leading-none shadow">
+              +
             </span>
-            {canExtend && (
-              <span className="w-3.5 h-3.5 rounded-full bg-white text-slate-950 text-[10px] font-black flex items-center justify-center leading-none shadow">
-                +
-              </span>
-            )}
-          </div>
-
-          {wildParts.length > 0 && (
-            <div className={`${compact ? 'text-[8px]' : 'text-[9px] mt-0.5'} font-extrabold font-mono-num leading-tight truncate max-w-full text-emerald-200`}>
-              {wildParts.join(' ')}
-            </div>
           )}
         </div>
-      </div>
-
-      {/* Crisp 7-level progress bar at bottom of box */}
-      <div
-        className={`relative z-10 grid grid-cols-7 gap-[2px] w-full ${compact ? 'pt-1' : 'pt-1.5'}`}
-        aria-hidden="true"
-      >
-        {SEVEN_LEVELS.map((lvl) => {
-          const filled = lvl < filledLevels;
-          return (
-            <div
-              key={lvl}
-              className={`${compact ? 'h-1' : 'h-1.5'} rounded-[2px] transition-colors duration-200 ${
-                hasWild
-                  ? filled
-                    ? 'bg-emerald-300'
-                    : 'bg-slate-900/80 border border-emerald-300/20'
-                  : filled
-                    ? 'bg-yellow-200'
-                    : 'bg-slate-900/80 border border-yellow-200/20'
-              }`}
-            />
-          );
-        })}
       </div>
     </button>
   );

@@ -7,6 +7,8 @@ import {
   PlayerStatRecord,
   SKILL_COMBO_ORDER,
   TeamStatRecord,
+  compareHockeyStandingsDesc,
+  getHockeyStandingStats,
   parseTeamDisplayName,
 } from './botLeague';
 
@@ -40,6 +42,8 @@ const REPORT_BASE_STYLES = `
 interface UnifiedStatMetrics {
   matchesWon: number;
   matchesPlayed: number;
+  matchesOTWon?: number;
+  matchesOTLost?: number;
   roundsWon: number;
   roundsPlayed: number;
   roundsEndedCount: number;
@@ -65,19 +69,25 @@ function avgPtsLabel(totalPoints: number, matchesPlayed: number): string {
 
 function renderUnifiedStatHeaderRow1(fr: boolean): string {
   return `
-    <th colspan="4">${escapeHtml(fr ? 'Gagnés/Joués' : 'Won/Played')}</th>
+    <th colspan="6">${escapeHtml(fr ? 'Classement LNH' : 'NHL Standings')}</th>
+    <th colspan="3">${escapeHtml(fr ? 'Gagnés/Joués' : 'Won/Played')}</th>
     <th rowspan="2">${escapeHtml(fr ? 'Fins' : 'Rounds Out')}</th>
     <th rowspan="2">${escapeHtml(fr ? 'Coupe 22' : 'Cut 22')}</th>
     <th colspan="4">Canasta</th>
     <th colspan="2">Foot</th>
-    <th colspan="2">${escapeHtml(fr ? 'Points' : 'Points')}</th>
+    <th colspan="2">${escapeHtml(fr ? 'Score' : 'Card Score')}</th>
   `;
 }
 
 function renderUnifiedStatHeaderRow2(fr: boolean): string {
   return `
-    <th>${escapeHtml(fr ? 'Matchs' : 'Matches')}</th>
-    <th>${escapeHtml(fr ? '% Matchs' : 'Win %')}</th>
+    <th>GP</th>
+    <th>${escapeHtml(fr ? 'V' : 'W')}</th>
+    <th>${escapeHtml(fr ? 'VP' : 'OTW')}</th>
+    <th>${escapeHtml(fr ? 'D' : 'L')}</th>
+    <th>${escapeHtml(fr ? 'DP' : 'OTL')}</th>
+    <th>PTS</th>
+    <th>${escapeHtml(fr ? '% Vic.' : 'Win %')}</th>
     <th>${escapeHtml(fr ? 'Manches' : 'Rounds')}</th>
     <th>${escapeHtml(fr ? '% Manches' : 'Round %')}</th>
     <th>Pure</th>
@@ -93,8 +103,14 @@ function renderUnifiedStatHeaderRow2(fr: boolean): string {
 
 function renderUnifiedStatCells(m: UnifiedStatMetrics, showDashWhenZero = false): string {
   const empty = showDashWhenZero && m.matchesPlayed === 0;
+  const h = getHockeyStandingStats(m);
   return `
-    <td>${empty ? '—' : `${m.matchesWon}/${m.matchesPlayed}`}</td>
+    <td>${empty ? '—' : h.gp.toLocaleString()}</td>
+    <td>${empty ? '—' : h.w.toLocaleString()}</td>
+    <td>${empty ? '—' : h.otw.toLocaleString()}</td>
+    <td>${empty ? '—' : h.l.toLocaleString()}</td>
+    <td>${empty ? '—' : h.otl.toLocaleString()}</td>
+    <td style="font-weight:800;color:#b45309;">${empty ? '—' : h.pts.toLocaleString()}</td>
     <td class="pct">${empty ? '—' : pctLabel(m.matchesWon, m.matchesPlayed)}</td>
     <td>${empty ? '—' : `${m.roundsWon}/${m.roundsPlayed}`}</td>
     <td class="pct">${empty ? '—' : pctLabel(m.roundsWon, m.roundsPlayed)}</td>
@@ -186,6 +202,8 @@ function sumPlayerMetrics(players: readonly PlayerStatRecord[]): UnifiedStatMetr
     (acc, pl) => ({
       matchesWon: acc.matchesWon + pl.matchesWon,
       matchesPlayed: acc.matchesPlayed + pl.matchesPlayed,
+      matchesOTWon: (acc.matchesOTWon ?? 0) + (pl.matchesOTWon ?? 0),
+      matchesOTLost: (acc.matchesOTLost ?? 0) + (pl.matchesOTLost ?? 0),
       roundsWon: acc.roundsWon + pl.roundsWon,
       roundsPlayed: acc.roundsPlayed + pl.roundsPlayed,
       roundsEndedCount: acc.roundsEndedCount + pl.roundsEndedCount,
@@ -201,6 +219,8 @@ function sumPlayerMetrics(players: readonly PlayerStatRecord[]): UnifiedStatMetr
     {
       matchesWon: 0,
       matchesPlayed: 0,
+      matchesOTWon: 0,
+      matchesOTLost: 0,
       roundsWon: 0,
       roundsPlayed: 0,
       roundsEndedCount: 0,
@@ -275,6 +295,8 @@ function sumTeamMetrics(teams: readonly TeamStatRecord[]): UnifiedStatMetrics {
     (acc, tm) => ({
       matchesWon: acc.matchesWon + tm.matchesWon,
       matchesPlayed: acc.matchesPlayed + tm.matchesPlayed,
+      matchesOTWon: (acc.matchesOTWon ?? 0) + (tm.matchesOTWon ?? 0),
+      matchesOTLost: (acc.matchesOTLost ?? 0) + (tm.matchesOTLost ?? 0),
       roundsWon: acc.roundsWon + tm.roundsWon,
       roundsPlayed: acc.roundsPlayed + tm.roundsPlayed,
       roundsEndedCount: acc.roundsEndedCount + tm.roundsEndedCount,
@@ -290,6 +312,8 @@ function sumTeamMetrics(teams: readonly TeamStatRecord[]): UnifiedStatMetrics {
     {
       matchesWon: 0,
       matchesPlayed: 0,
+      matchesOTWon: 0,
+      matchesOTLost: 0,
       roundsWon: 0,
       roundsPlayed: 0,
       roundsEndedCount: 0,
@@ -323,9 +347,10 @@ function renderTeamComboSummaryTableHtml(
   }
 
   comboGroups.sort((a, b) => {
-    const winRateA = a.totals.matchesPlayed > 0 ? a.totals.matchesWon / a.totals.matchesPlayed : 0;
-    const winRateB = b.totals.matchesPlayed > 0 ? b.totals.matchesWon / b.totals.matchesPlayed : 0;
-    if (Math.abs(winRateB - winRateA) > 0.0001) return winRateB - winRateA;
+    const ha = getHockeyStandingStats(a.totals);
+    const hb = getHockeyStandingStats(b.totals);
+    if (hb.ptsPct !== ha.ptsPct) return hb.ptsPct - ha.ptsPct;
+    if (hb.pts !== ha.pts) return hb.pts - ha.pts;
     const avgA = a.totals.matchesPlayed > 0 ? a.totals.totalPoints / a.totals.matchesPlayed : 0;
     const avgB = b.totals.matchesPlayed > 0 ? b.totals.totalPoints / b.totals.matchesPlayed : 0;
     return avgB - avgA;
@@ -389,7 +414,7 @@ export function buildLeagueReportHtml(
 </head>
 <body>
   <h1>Canasta Hand &amp; Foot - ${escapeHtml(subtitle)}</h1>
-  <p class="meta"><strong>${escapeHtml(fr ? 'Catégorie :' : 'Category:')}</strong> ${escapeHtml(title)} (${escapeHtml(dateLabel)})</p>
+  <p class="meta"><strong>${escapeHtml(fr ? 'Catégorie :' : 'Category:')}</strong> ${escapeHtml(title)} (${escapeHtml(dateLabel)}) &nbsp;|&nbsp; ${escapeHtml(fr ? 'Barème LNH : V (≤4M) = 2 pts · VP (M5+) = 2 pts · DP = 1 pt · D = 0 pt' : 'NHL Standings: W (≤4 Rd) = 2 pts · OTW (Rd 5+) = 2 pts · OTL = 1 pt · L = 0 pts')}</p>
   ${comboSummaryHtml}
   ${summaryHtml}
   <h2>${escapeHtml(fr ? 'Statistiques Équipes' : 'Team Statistics')}</h2>
@@ -468,8 +493,8 @@ export function buildHumanStandingsReportHtml(
   let leaguesWithData = 0;
   for (const id of HUMAN_LEAGUE_IDS) {
     const league = store[id];
-    const teams = Object.values(league?.teams || {}).sort((a, b) => b.totalPoints - a.totalPoints);
-    const players = Object.values(league?.players || {}).sort((a, b) => b.totalPoints - a.totalPoints);
+    const teams = Object.values(league?.teams || {}).sort(compareHockeyStandingsDesc);
+    const players = Object.values(league?.players || {}).sort(compareHockeyStandingsDesc);
     if (teams.length === 0 && players.length === 0) continue;
     leaguesWithData += 1;
     const label = HUMAN_LEAGUE_LABELS[id][fr ? 'fr' : 'en'];
@@ -503,6 +528,10 @@ export function buildHumanStandingsReportHtml(
     comparison.humanName
   )} &nbsp;|&nbsp; <strong>${escapeHtml(fr ? 'Date :' : 'Date:')}</strong> ${escapeHtml(
     dateLabel
+  )} &nbsp;|&nbsp; ${escapeHtml(
+    fr
+      ? 'Barème LNH : V (≤4M) = 2 pts · VP (M5+) = 2 pts · DP = 1 pt · D = 0 pt'
+      : 'NHL Standings: W (≤4 Rd) = 2 pts · OTW (Rd 5+) = 2 pts · OTL = 1 pt · L = 0 pts'
   )}</p>
   <h2>${escapeHtml(
     fr ? 'Performance par Niveau d’Adversaires IA' : 'Performance by AI Opponent Level'
