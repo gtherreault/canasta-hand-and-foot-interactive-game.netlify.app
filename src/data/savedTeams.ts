@@ -149,6 +149,40 @@ export function findBuiltinBotTeamByMembers(
 }
 
 /**
+ * Canonical team name for an all-bot pair: uses the built-in "<Male> & <Female>"
+ * order if the two bots form one of the 8 built-in bot teams, otherwise "<Bot1> & <Bot2>".
+ */
+export function resolveBotPairTeamName(bot1: string, bot2: string): string {
+  const builtin = findBuiltinBotTeamByMembers(bot1, bot2);
+  if (builtin) return builtin.name;
+  return buildCombinedPairTeamName(bot1, bot2) || BUILTIN_BOT_TEAM_PRESETS[0];
+}
+
+/**
+ * Resolves the authoritative display name for a 2-player team:
+ * - If BOTH players are AI bots (`!p1.isHuman && !p2.isHuman`), the team name ALWAYS
+ *   matches the actual two bots playing on that team (e.g. "Prince & Whitney").
+ * - If at least one player is human, preserves the custom team name (falling back to
+ *   the combined player names or optional fallback label).
+ */
+export function resolveTeamDisplayName(
+  rawTeamName: string | undefined,
+  p1?: { name: string; isHuman?: boolean } | null,
+  p2?: { name: string; isHuman?: boolean } | null,
+  fallbackLabel = ''
+): string {
+  const p1Name = p1?.name?.trim() ?? '';
+  const p2Name = p2?.name?.trim() ?? '';
+  if (p1 && p2 && !p1.isHuman && !p2.isHuman && (p1Name || p2Name)) {
+    return resolveBotPairTeamName(p1Name, p2Name);
+  }
+  const cleanRaw = (rawTeamName ?? '').trim();
+  if (cleanRaw) return cleanRaw;
+  const combined = buildCombinedPairTeamName(p1Name, p2Name);
+  return combined || fallbackLabel;
+}
+
+/**
  * Suggests a default team name based on team composition:
  * - 2 Human players -> '' (humans create their own distinctive team name)
  * - 1 Human + 1 Bot -> "<Human> & <Bot>"
@@ -176,8 +210,7 @@ export function suggestDefaultTeamName(
   if (!p1IsHuman && p2IsHuman) {
     return buildCombinedPairTeamName(p2, p1);
   }
-  const builtin = findBuiltinBotTeamByMembers(p1, p2);
-  return builtin ? builtin.name : buildCombinedPairTeamName(p1, p2);
+  return resolveBotPairTeamName(p1, p2);
 }
 
 export function sanitizeFirestoreSafeId(rawId: string, prefix: string): string {
@@ -223,6 +256,8 @@ export function loadSavedTeamNames(): SavedTeamName[] {
         typeof obj.name === 'string' ? obj.name.trim().slice(0, MAX_TEAM_NAME_LENGTH) : '';
       const category: SavedTeamCategory = obj.category === 'bot' ? 'bot' : 'human';
       if (!name) continue;
+      // Auto-heal: built-in bot team names must never be overridden with mismatched rosters
+      if (category === 'bot' && findBuiltinBotTeamByName(name)) continue;
       const dedupeKey = `${category}__${name.toLowerCase()}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
@@ -316,6 +351,28 @@ export function upsertSavedTeamWithMembers(
     return { ok: false, created: false, reason: 'empty_name', nextList: [...list] };
   }
   const cleanMembers = sanitizeTeamMemberNames(memberNames);
+
+  // Never allow a built-in bot team (e.g. "Jim & Janis") to be overwritten with mismatched bots
+  if (category === 'bot') {
+    const builtin = findBuiltinBotTeamByName(cleanName);
+    if (builtin) {
+      const cleanedList = list.filter(
+        (t) => !(t.category === 'bot' && t.name.trim().toLowerCase() === builtin.name.toLowerCase())
+      );
+      return {
+        ok: true,
+        created: false,
+        entry: {
+          id: builtin.id,
+          name: builtin.name,
+          category: 'bot',
+          memberNames: [...builtin.memberNames],
+        },
+        nextList: cleanedList,
+      };
+    }
+  }
+
   const norm = cleanName.toLowerCase();
   const existing = list.find(
     (t) => t.category === category && t.name.trim().toLowerCase() === norm

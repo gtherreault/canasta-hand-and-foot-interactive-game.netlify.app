@@ -40,6 +40,7 @@ import {
   normalizePlayerNameForMatch,
   normalizeRoomCode,
   previewMultiplayerRoom,
+  resolveLobbyTeamNames,
   resumeMultiplayerRoom,
   rotateLobbyPartnerSeats,
   slugifyTournamentName,
@@ -54,6 +55,7 @@ import {
   SavedTeamName,
   findSavedTeamByName,
   getSavedHumanTeamNames,
+  resolveBotPairTeamName,
   validateTableLineupNoDuplicates,
 } from '../data/savedTeams';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -676,7 +678,12 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
   ) => {
     if (!activeRoom) return;
     const personalUrl = buildPlayerInviteUrl(activeRoom.roomCode, seatIndex, targetPlayerName);
-    const teamName = seatIndex % 2 === 0 ? activeRoom.team1Name : activeRoom.team2Name;
+    const resolvedLobbyNames = resolveLobbyTeamNames(
+      activeRoom.seats,
+      activeRoom.team1Name,
+      activeRoom.team2Name
+    );
+    const teamName = seatIndex % 2 === 0 ? resolvedLobbyNames.team1Name : resolvedLobbyNames.team2Name;
     const text = fr
       ? `Salut ${targetPlayerName} ! Rejoins ma table Canasta (${teamName}) · Code ${activeRoom.roomCode} : ${personalUrl}`
       : `Hi ${targetPlayerName}! Join my Canasta table (${teamName}) · Code ${activeRoom.roomCode}: ${personalUrl}`;
@@ -874,9 +881,19 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
       }
     }
 
+    const syncedNames = resolveLobbyTeamNames(
+      nextSeats,
+      activeRoom.team1Name,
+      activeRoom.team2Name
+    );
+
     setErrorMsg(null);
     try {
-      await updateRoomLobbySettings(activeRoom.roomCode, { seats: nextSeats });
+      await updateRoomLobbySettings(activeRoom.roomCode, {
+        seats: nextSeats,
+        team1Name: syncedNames.team1Name,
+        team2Name: syncedNames.team2Name,
+      });
     } catch (err) {
       handleFriendlyError(err);
     }
@@ -888,7 +905,16 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
     setErrorMsg(null);
     try {
       const rotated = rotateLobbyPartnerSeats(activeRoom.seats);
-      await updateRoomLobbySettings(activeRoom.roomCode, { seats: rotated });
+      const syncedNames = resolveLobbyTeamNames(
+        rotated,
+        activeRoom.team1Name,
+        activeRoom.team2Name
+      );
+      await updateRoomLobbySettings(activeRoom.roomCode, {
+        seats: rotated,
+        team1Name: syncedNames.team1Name,
+        team2Name: syncedNames.team2Name,
+      });
       showTransientNotice(
         fr
           ? `Partenaires échangés ! ${rotated[0]?.name} & ${rotated[2]?.name} contre ${rotated[1]?.name} & ${rotated[3]?.name}.`
@@ -903,38 +929,47 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
 
   const handleSaveLobbyTeams = (silent = false) => {
     if (!activeRoom || !onSaveTeamWithMembers) return;
+    const syncedNames = resolveLobbyTeamNames(
+      activeRoom.seats,
+      activeRoom.team1Name,
+      activeRoom.team2Name
+    );
     const t1Members = [activeRoom.seats[0]?.name, activeRoom.seats[2]?.name].filter(
       Boolean
     ) as string[];
     const t2Members = [activeRoom.seats[1]?.name, activeRoom.seats[3]?.name].filter(
       Boolean
     ) as string[];
-    const t1Saved = findSavedTeamByName(savedTeamNames, activeRoom.team1Name);
-    const t2Saved = findSavedTeamByName(savedTeamNames, activeRoom.team2Name);
+    const t1Saved = findSavedTeamByName(savedTeamNames, syncedNames.team1Name);
+    const t2Saved = findSavedTeamByName(savedTeamNames, syncedNames.team2Name);
+    const t1HasHuman = Boolean(
+      (activeRoom.seats[0] && (!activeRoom.seats[0].isBot || activeRoom.seats[0].expectedHuman)) ||
+        (activeRoom.seats[2] && (!activeRoom.seats[2].isBot || activeRoom.seats[2].expectedHuman))
+    );
     const t2HasHuman = Boolean(
-      (activeRoom.seats[1] && !activeRoom.seats[1].isBot) ||
-        (activeRoom.seats[3] && !activeRoom.seats[3].isBot)
+      (activeRoom.seats[1] && (!activeRoom.seats[1].isBot || activeRoom.seats[1].expectedHuman)) ||
+        (activeRoom.seats[3] && (!activeRoom.seats[3].isBot || activeRoom.seats[3].expectedHuman))
     );
 
-    if (!silent || !isGenericTeamName(activeRoom.team1Name) || t1Saved) {
+    if (t1HasHuman && (!silent || !isGenericTeamName(syncedNames.team1Name) || t1Saved)) {
       onSaveTeamWithMembers(
-        activeRoom.team1Name,
+        syncedNames.team1Name,
         t1Saved?.category ?? 'human',
         t1Members
       );
     }
-    if (!silent || !isGenericTeamName(activeRoom.team2Name) || t2Saved) {
+    if (t2HasHuman && (!silent || !isGenericTeamName(syncedNames.team2Name) || t2Saved)) {
       onSaveTeamWithMembers(
-        activeRoom.team2Name,
-        t2Saved?.category ?? (t2HasHuman ? 'human' : 'bot'),
+        syncedNames.team2Name,
+        t2Saved?.category ?? 'human',
         t2Members
       );
     }
     if (!silent) {
       showTransientNotice(
         fr
-          ? `Équipes et joueurs associés sauvegardés (${activeRoom.team1Name} & ${activeRoom.team2Name}).`
-          : `Saved both teams with their current players (${activeRoom.team1Name} & ${activeRoom.team2Name}).`
+          ? `Équipes et joueurs associés sauvegardés (${syncedNames.team1Name} & ${syncedNames.team2Name}).`
+          : `Saved both teams with their current players (${syncedNames.team1Name} & ${syncedNames.team2Name}).`
       );
     }
   };
@@ -1294,39 +1329,44 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         </div>
 
         {/* Teams & Scoreboard */}
-        <div className="rounded-xl bg-slate-900/80 border border-white/10 p-2.5 flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="text-[11px] font-extrabold text-orange-300 leading-tight break-words">
-              {room.team1Name}
+        {(() => {
+          const resolvedNames = resolveLobbyTeamNames(room.seats, room.team1Name, room.team2Name);
+          return (
+            <div className="rounded-xl bg-slate-900/80 border border-white/10 p-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-extrabold text-orange-300 leading-tight break-words">
+                  {resolvedNames.team1Name}
+                </div>
+                {hasStarted && (
+                  <div className="font-mono-num text-sm font-black text-white mt-0.5">
+                    {t1Score.toLocaleString()}
+                  </div>
+                )}
+              </div>
+              <div className="text-center px-1.5 shrink-0">
+                {hasStarted ? (
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-200 bg-amber-400/15 border border-amber-400/30 px-2 py-0.5 rounded-md whitespace-nowrap">
+                    {fr ? `Manche ${roundNumber}/${maxRounds}` : `Rd ${roundNumber}/${maxRounds}`}
+                  </div>
+                ) : (
+                  <div className="text-[10px] font-bold text-slate-400">
+                    {fr ? 'Pas commencée' : 'Not started'}
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 flex-1 text-right">
+                <div className="text-[11px] font-extrabold text-purple-300 leading-tight break-words">
+                  {resolvedNames.team2Name}
+                </div>
+                {hasStarted && (
+                  <div className="font-mono-num text-sm font-black text-white mt-0.5">
+                    {t2Score.toLocaleString()}
+                  </div>
+                )}
+              </div>
             </div>
-            {hasStarted && (
-              <div className="font-mono-num text-sm font-black text-white mt-0.5">
-                {t1Score.toLocaleString()}
-              </div>
-            )}
-          </div>
-          <div className="text-center px-1.5 shrink-0">
-            {hasStarted ? (
-              <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-200 bg-amber-400/15 border border-amber-400/30 px-2 py-0.5 rounded-md whitespace-nowrap">
-                {fr ? `Manche ${roundNumber}/${maxRounds}` : `Rd ${roundNumber}/${maxRounds}`}
-              </div>
-            ) : (
-              <div className="text-[10px] font-bold text-slate-400">
-                {fr ? 'Pas commencée' : 'Not started'}
-              </div>
-            )}
-          </div>
-          <div className="min-w-0 flex-1 text-right">
-            <div className="text-[11px] font-extrabold text-purple-300 leading-tight break-words">
-              {room.team2Name}
-            </div>
-            {hasStarted && (
-              <div className="font-mono-num text-sm font-black text-white mt-0.5">
-                {t2Score.toLocaleString()}
-              </div>
-            )}
-          </div>
-        </div>
+          );
+        })()}
 
         {/* Players + Last updated */}
         <div className="flex items-start justify-between gap-2 text-[11px] text-slate-300">
@@ -1668,35 +1708,44 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
               )}
 
               {/* Side-by-Side 2 Teams / 4 Seats */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Team 1 (Warm Orange) */}
-                <div className="rounded-2xl border border-orange-400/40 bg-orange-950/20 p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-black uppercase tracking-wide text-orange-300 truncate">
-                      {activeRoom.team1Name}
-                    </span>
-                    <span className="text-[10px] font-bold text-orange-200/70">
-                      {fr ? 'Équipe 1' : 'Team 1'}
-                    </span>
-                  </div>
-                  {renderSeatCard(0, 'orange')}
-                  {renderSeatCard(2, 'orange')}
-                </div>
+              {(() => {
+                const resolvedActiveNames = resolveLobbyTeamNames(
+                  activeRoom.seats,
+                  activeRoom.team1Name,
+                  activeRoom.team2Name
+                );
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {/* Team 1 (Warm Orange) */}
+                    <div className="rounded-2xl border border-orange-400/40 bg-orange-950/20 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black uppercase tracking-wide text-orange-300 truncate">
+                          {resolvedActiveNames.team1Name}
+                        </span>
+                        <span className="text-[10px] font-bold text-orange-200/70">
+                          {fr ? 'Équipe 1' : 'Team 1'}
+                        </span>
+                      </div>
+                      {renderSeatCard(0, 'orange')}
+                      {renderSeatCard(2, 'orange')}
+                    </div>
 
-                {/* Team 2 (Royal Purple) */}
-                <div className="rounded-2xl border border-purple-400/40 bg-purple-950/25 p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-black uppercase tracking-wide text-purple-300 truncate">
-                      {activeRoom.team2Name}
-                    </span>
-                    <span className="text-[10px] font-bold text-purple-200/70">
-                      {fr ? 'Équipe 2' : 'Team 2'}
-                    </span>
+                    {/* Team 2 (Royal Purple) */}
+                    <div className="rounded-2xl border border-purple-400/40 bg-purple-950/25 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black uppercase tracking-wide text-purple-300 truncate">
+                          {resolvedActiveNames.team2Name}
+                        </span>
+                        <span className="text-[10px] font-bold text-purple-200/70">
+                          {fr ? 'Équipe 2' : 'Team 2'}
+                        </span>
+                      </div>
+                      {renderSeatCard(1, 'purple')}
+                      {renderSeatCard(3, 'purple')}
+                    </div>
                   </div>
-                  {renderSeatCard(1, 'purple')}
-                  {renderSeatCard(3, 'purple')}
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Lobby Actions */}
               <div className="flex items-center gap-2 pt-1">
@@ -2130,7 +2179,9 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                               </div>
                               <div className="rounded-lg bg-purple-950/25 border border-purple-400/30 px-2.5 py-2">
                                 <div className="font-extrabold text-purple-300 truncate">
-                                  {team2Name.trim() || 'Team 2'}
+                                  {t2P1 && t2P2 && !t2P1.expectedHuman && !t2P2.expectedHuman
+                                    ? resolveBotPairTeamName(t2P1.name, t2P2.name)
+                                    : team2Name.trim() || 'Team 2'}
                                 </div>
                                 <div className="text-[11px] text-slate-200 mt-0.5 truncate">
                                   {t2P1 ? (

@@ -42,6 +42,7 @@ import {
   getEffectiveBuiltinBotTeams,
   getSavedBotTeamNames,
   getSavedHumanTeamNames,
+  resolveBotPairTeamName,
   suggestDefaultTeamName,
   validateTableLineupNoDuplicates,
 } from '../data/savedTeams';
@@ -1636,8 +1637,7 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                   </div>
                   {(() => {
                     const currentBotTeamLabel =
-                      teamNamesSetup.team2.trim() ||
-                      buildCombinedPairTeamName(selectedBots[0], selectedBots[2]) ||
+                      resolveBotPairTeamName(selectedBots[0], selectedBots[2]) ||
                       activeBotTeamValue;
                     const isListedInSelect =
                       savedBotTeams.some(

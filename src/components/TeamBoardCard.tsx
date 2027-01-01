@@ -226,16 +226,25 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
                 : 'px-1 py-0.5 rounded bg-purple-700 text-white font-extrabold'
               : 'font-extrabold text-slate-900';
 
+            const openingBadgeLabel = plOpened
+              ? `✓ ${teamThreshold}`
+              : compactMode || isActive
+                ? `${teamThreshold}`
+                : fr
+                  ? `Ouv. ${teamThreshold}`
+                  : `Open ${teamThreshold}`;
+
             return (
               <div
                 key={pl.id}
                 data-player-id={pl.id}
                 data-player-active={isActive ? 'true' : 'false'}
-                className={`rounded-lg px-1.5 py-1 border transition-all flex items-center justify-between gap-1 min-w-0 ${rowTone}`}
+                className={`rounded-lg px-1.5 py-1 border transition-all flex items-center gap-1.5 min-w-0 ${rowTone}`}
               >
-                <div className="flex items-center gap-1 min-w-0 flex-1">
-                  <PlayerAvatar player={pl} size="xs" active={isActive} />
-                  <div className="min-w-0 flex-1 leading-tight">
+                <PlayerAvatar player={pl} size="xs" active={isActive} />
+                <div className="min-w-0 flex-1 leading-tight">
+                  {/* Top Row: Player Name (+ TURN) · Opening Points Badge · Hand·Deck Counter */}
+                  <div className="flex items-center justify-between gap-1 min-w-0">
                     <div className="flex items-center gap-1 min-w-0">
                       <span className={`text-[10.5px] sm:text-xs font-extrabold truncate ${plNameColor}`}>
                         {pl.name}
@@ -246,7 +255,41 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-1 text-[9px] text-slate-600 font-semibold leading-none mt-0.5 flex-wrap">
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        data-testid={isLocalHuman ? 'opening-points-badge' : undefined}
+                        title={
+                          plOpened
+                            ? fr
+                              ? `Ouvert (${teamThreshold} pts)`
+                              : `Opened (${teamThreshold} pts)`
+                            : fr
+                              ? `${teamThreshold} pts requis pour ouvrir`
+                              : `${teamThreshold} pts required to open`
+                        }
+                        className={`inline-flex items-center gap-0.5 px-1 py-[1px] rounded border font-mono-num text-[8.5px] sm:text-[9.5px] font-extrabold leading-none whitespace-nowrap ${
+                          plOpened
+                            ? 'bg-emerald-100/90 border-emerald-600/45 text-emerald-900'
+                            : 'bg-amber-200/90 border-amber-600/60 text-amber-950'
+                        }`}
+                      >
+                        {!plOpened && <Lock className="w-2.5 h-2.5 text-amber-800 shrink-0" />}
+                        <span>{openingBadgeLabel}</span>
+                      </span>
+
+                      <span className={`font-mono-num text-[9.5px] sm:text-[10.5px] leading-none inline-block whitespace-nowrap tracking-tight ${counterClass}`}>
+                        {count}
+                        <span className={plOpened ? 'text-white/80 font-bold' : 'text-slate-500 font-semibold'}>
+                          ·{pl.personalDeck?.length ?? 0}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Bottom Row: Rank/Role · Hand/Foot Status · Optional +100 Cut Bonus */}
+                  <div className="flex items-center justify-between gap-1 text-[9px] text-slate-600 font-semibold leading-none mt-0.5 min-w-0">
+                    <div className="flex items-center gap-1 min-w-0 flex-wrap">
                       {pl.isHuman ? (
                         <HumanStarRankBadge
                           rank={computeHumanStarRank(effectiveStandingsStore, pl.name)}
@@ -258,7 +301,7 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
                         <span>{roleTag}</span>
                       )}
                       <span aria-hidden="true">·</span>
-                      <span className="inline-flex items-center gap-0.5">
+                      <span className="inline-flex items-center gap-0.5 whitespace-nowrap">
                         {plOpened ? (
                           <Check
                             className="w-2.5 h-2.5 text-emerald-700 shrink-0"
@@ -273,19 +316,12 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
                         <span>{pl.inFoot ? labels.footLabel : labels.handLabel}</span>
                       </span>
                     </div>
+                    {pl.bonusEarned && (
+                      <span className="font-mono-num text-[8px] font-extrabold text-amber-700 leading-none shrink-0">
+                        +100
+                      </span>
+                    )}
                   </div>
-                </div>
-
-                <div className="font-mono-num text-[9.5px] sm:text-[10.5px] leading-none shrink-0 flex flex-col items-end gap-1">
-                  <span className={`inline-block whitespace-nowrap tracking-tight ${counterClass}`}>
-                    {count}
-                    <span className={plOpened ? 'text-white/80 font-bold' : 'text-slate-500 font-semibold'}>
-                      ·{pl.personalDeck?.length ?? 0}
-                    </span>
-                  </span>
-                  {pl.bonusEarned && (
-                    <span className="text-[8px] font-extrabold text-amber-700 leading-none">+100</span>
-                  )}
                 </div>
               </div>
             );

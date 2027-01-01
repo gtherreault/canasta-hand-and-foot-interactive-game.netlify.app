@@ -16,6 +16,7 @@ import {
   BUILTIN_BOT_TEAM_SLOTS,
   buildCombinedPairTeamName,
   isLegacyNoveltyBotTeamName,
+  resolveTeamDisplayName,
 } from './savedTeams';
 import { hasLegacyNoveltyTeamReference } from './freshStart';
 
@@ -1074,8 +1075,10 @@ export function recordHumanMatchOnStore(
   const t2p1 = t2Players[0]?.name ?? 'Opponent 1';
   const t2p2 = t2Players[1]?.name ?? 'Opponent 2';
 
-  const t1NameClean = parseTeamDisplayName(game.teamNames?.team1 ?? `${t1p1} & ${t1p2}`, t1p1, t1p2).teamName;
-  const t2NameClean = parseTeamDisplayName(game.teamNames?.team2 ?? `${t2p1} & ${t2p2}`, t2p1, t2p2).teamName;
+  const t1ResolvedRaw = resolveTeamDisplayName(game.teamNames?.team1, t1Players[0], t1Players[1]);
+  const t2ResolvedRaw = resolveTeamDisplayName(game.teamNames?.team2, t2Players[0], t2Players[1]);
+  const t1NameClean = parseTeamDisplayName(t1ResolvedRaw || `${t1p1} & ${t1p2}`, t1p1, t1p2).teamName;
+  const t2NameClean = parseTeamDisplayName(t2ResolvedRaw || `${t2p1} & ${t2p2}`, t2p1, t2p2).teamName;
 
   const roundsPlayed = Math.max(1, game.roundHistory.length);
 

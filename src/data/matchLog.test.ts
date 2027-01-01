@@ -238,7 +238,7 @@ test('buildMatchLogEntryFromGame captures complete solo, multiplayer, and tourna
   assert.equal(soloEntry.mode, 'solo');
   assert.equal(soloEntry.leagueId, 'guru');
   assert.equal(soloEntry.team1Name, 'Gilles & Janis');
-  assert.equal(soloEntry.team2Name, 'The Wild Card Wizards (Freddie & Dolly)');
+  assert.equal(soloEntry.team2Name, 'Freddie & Dolly');
   assert.equal(soloEntry.team1Score, 9315);
   assert.equal(soloEntry.team2Score, 11550);
   assert.equal(soloEntry.team1Pure, 7);
@@ -285,7 +285,7 @@ test('buildMatchLogEntryFromGame captures complete solo, multiplayer, and tourna
   assert.equal(merged[0].id, mpTournamentEntry.id);
 
   const html = buildMatchLogReportHtml(merged, 'en', 'All Games');
-  assert.ok(html.includes('The Wild Card Wizards'));
+  assert.ok(html.includes('Freddie &amp; Dolly'));
   assert.ok(html.includes('Rimouski 2026'));
 });
 

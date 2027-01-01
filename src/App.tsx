@@ -49,6 +49,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { buildQuickGameSetup } from './utils/quickGame';
+import { useLayoutMode } from './hooks/useLayoutMode';
 import {
   getDefaultFallbackHumanName,
   getDefaultFallbackHumanProfile,
@@ -81,7 +82,9 @@ import {
   removePlayerFromSavedTeams,
   removeSavedTeamName,
   renamePlayerInSavedTeams,
+  resolveBotPairTeamName,
   resolveSavedTeamLineupSelection,
+  resolveTeamDisplayName,
   sanitizeTeamMemberNames,
   saveSavedTeamNames,
   updateSavedTeamById,
@@ -183,6 +186,7 @@ import {
   getUnmeldedCardPenalty,
   groupSelectionIntoMelds,
   hasPlayerOpened,
+  isPureCanasta,
   isThreeCard,
   isWildCard,
   placeOpeningMeldsOnTeamTable,
@@ -328,10 +332,7 @@ const STORAGE_LINEUP_KEY = 'canasta_iphone_lineup_v1';
 const STORAGE_TEAM_NAMES_KEY = 'canasta_iphone_team_names_v1';
 
 function resolveDefaultBotTeamName(opp1: string, opp2: string): string {
-  return (
-    findBuiltinBotTeamByMembers(opp1, opp2)?.name ??
-    (buildCombinedPairTeamName(opp1, opp2) || BUILTIN_BOT_TEAM_PRESETS[0])
-  );
+  return resolveBotPairTeamName(opp1, opp2);
 }
 
 function reconcileBotLineup(
@@ -508,17 +509,15 @@ export default function App() {
   });
 
   const [teamNamesSetup, setTeamNamesSetup] = useState<{ team1: string; team2: string }>(() => {
-    const defaultBotTeam = resolveDefaultBotTeamName(selectedBots[0], selectedBots[2]);
+    const defaultBotTeam = resolveBotPairTeamName(selectedBots[0], selectedBots[2]);
     try {
       const raw = localStorage.getItem(STORAGE_TEAM_NAMES_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<{ team1: string; team2: string }>;
         if (parsed && typeof parsed === 'object') {
-          const savedTeam2 = typeof parsed.team2 === 'string' ? parsed.team2.trim().slice(0, 24) : '';
-          const shouldMigrateTeam2 = !savedTeam2 || isLegacyNoveltyBotTeamName(savedTeam2);
           return {
             team1: typeof parsed.team1 === 'string' ? parsed.team1.slice(0, 24) : '',
-            team2: shouldMigrateTeam2 ? defaultBotTeam : savedTeam2,
+            team2: defaultBotTeam,
           };
         }
       }
@@ -823,7 +822,14 @@ export default function App() {
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
   }, [game, mpSession, lang]);
-  const [pendingMeldChoiceRanks, setPendingMeldChoiceRanks] = useState<Rank[] | null>(null);
+  const layout = useLayoutMode();
+  const isLandscapeTablet = layout.isLandscapeTablet;
+  const [pendingMeldChoice, setPendingMeldChoice] = useState<{
+    ranks: Rank[];
+    preferredMeldId?: string;
+    isPureCompleted: boolean;
+    cardCount: number;
+  } | null>(null);
   const [justDrawnIds, setJustDrawnIds] = useState<string[]>([]);
   const [tableViewOpen, setTableViewOpen] = useState(false);
   const [botPaused, setBotPaused] = useState(false);
@@ -1892,20 +1898,18 @@ export default function App() {
       setSelectedBots(nextBots);
     }
 
-    // Keep active saved teams' associated players synchronized
-    const listAfterT1 = syncSavedTeamRosterIfSaved(
+    // Keep Team 1 saved roster synchronized and always match Team 2 bot name to its actual bots
+    syncSavedTeamRosterIfSaved(
       teamNamesSetup.team1,
       'human',
       [prof.name, nextBots[1]],
       savedTeamNamesRef.current
     );
     if (seatIdx === 0 || seatIdx === 2) {
-      syncSavedTeamRosterIfSaved(
-        teamNamesSetup.team2,
-        'bot',
-        [nextBots[0], nextBots[2]],
-        listAfterT1
-      );
+      setTeamNamesSetup((prev) => ({
+        ...prev,
+        team2: resolveBotPairTeamName(nextBots[0], nextBots[2]),
+      }));
     }
   };
 
@@ -2220,9 +2224,18 @@ export default function App() {
       }
     }
 
-    setSelectedBots(
-      reconcileBotLineup(resolved.nextHumanName, lang, customPlayers, resolved.nextBots)
+    const reconciledBots = reconcileBotLineup(
+      resolved.nextHumanName,
+      lang,
+      customPlayers,
+      resolved.nextBots
     );
+    setSelectedBots(reconciledBots);
+    setTeamNamesSetup((prev) => ({
+      ...prev,
+      team1: category === 'human' ? teamName : prev.team1,
+      team2: resolveBotPairTeamName(reconciledBots[0], reconciledBots[2]),
+    }));
 
     if (resolved.conflictNotices.length > 0) {
       const notice = resolved.conflictNotices
@@ -2302,18 +2315,14 @@ export default function App() {
       ) as [string, string, string];
       setSelectedBots(nextBotsAfterRename);
 
-      // Update default/auto-combined Team 2 name if one of its bots was renamed
-      const team2IsCustomSaved =
-        Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'bot')) ||
-        Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'human'));
+      // Always keep Team 2 bot team name synced if one of its bots was renamed
       if (
-        !team2IsCustomSaved &&
-        (selectedBots[0].trim().toLowerCase() === prevNorm ||
-          selectedBots[2].trim().toLowerCase() === prevNorm)
+        selectedBots[0].trim().toLowerCase() === prevNorm ||
+        selectedBots[2].trim().toLowerCase() === prevNorm
       ) {
         setTeamNamesSetup((prev) => ({
           ...prev,
-          team2: resolveDefaultBotTeamName(nextBotsAfterRename[0], nextBotsAfterRename[2]),
+          team2: resolveBotPairTeamName(nextBotsAfterRename[0], nextBotsAfterRename[2]),
         }));
       }
 
@@ -2697,21 +2706,10 @@ export default function App() {
       );
     }
     if (seatIdx === 0 || seatIdx === 2 || existingIdx === 0 || existingIdx === 2) {
-      const savedBotMatch = findSavedTeamByName(updatedList, teamNamesSetup.team2, 'bot');
-      const savedHumanMatch = findSavedTeamByName(updatedList, teamNamesSetup.team2, 'human');
-      if (savedBotMatch) {
-        syncSavedTeamRosterIfSaved(
-          teamNamesSetup.team2,
-          'bot',
-          [reconciled[0], reconciled[2]],
-          updatedList
-        );
-      } else if (!savedHumanMatch) {
-        setTeamNamesSetup((prev) => ({
-          ...prev,
-          team2: resolveDefaultBotTeamName(reconciled[0], reconciled[2]),
-        }));
-      }
+      setTeamNamesSetup((prev) => ({
+        ...prev,
+        team2: resolveBotPairTeamName(reconciled[0], reconciled[2]),
+      }));
     }
 
     // When selecting or changing your Teammate (seatIdx === 1), flash-highlight and scroll right up to the top of Team Setup
@@ -2733,15 +2731,10 @@ export default function App() {
     const rotated: [string, string, string] = [selectedBots[1], selectedBots[2], selectedBots[0]];
     const reconciled = reconcileBotLineup(humanSetup.name.trim(), lang, customPlayers, rotated);
     setSelectedBots(reconciled);
-    const team2IsSaved =
-      Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'bot')) ||
-      Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'human'));
-    if (!team2IsSaved) {
-      setTeamNamesSetup((prev) => ({
-        ...prev,
-        team2: resolveDefaultBotTeamName(reconciled[0], reconciled[2]),
-      }));
-    }
+    setTeamNamesSetup((prev) => ({
+      ...prev,
+      team2: resolveBotPairTeamName(reconciled[0], reconciled[2]),
+    }));
     setPartnerHighlightFlash(true);
     if (partnerFlashTimerRef.current) window.clearTimeout(partnerFlashTimerRef.current);
     partnerFlashTimerRef.current = window.setTimeout(() => setPartnerHighlightFlash(false), 700);
@@ -2757,15 +2750,10 @@ export default function App() {
     const shuffled = [...pool].sort(() => Math.random() - 0.5);
     const nextBots: [string, string, string] = [shuffled[0], shuffled[1], shuffled[2]];
     setSelectedBots(nextBots);
-    const team2IsSaved =
-      Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'bot')) ||
-      Boolean(findSavedTeamByName(savedTeamNamesRef.current, teamNamesSetup.team2, 'human'));
-    if (!team2IsSaved) {
-      setTeamNamesSetup((prev) => ({
-        ...prev,
-        team2: resolveDefaultBotTeamName(nextBots[0], nextBots[2]),
-      }));
-    }
+    setTeamNamesSetup((prev) => ({
+      ...prev,
+      team2: resolveBotPairTeamName(nextBots[0], nextBots[2]),
+    }));
   };
 
   const launchSoloMatch = (
@@ -2794,7 +2782,7 @@ export default function App() {
     setFootPopup(null);
     setActionLogOpen(false);
     setSeenActionIds([]);
-    setPendingMeldChoiceRanks(null);
+    setPendingMeldChoice(null);
     const fresh = createInitialRoundState(
       1,
       { team1: 0, team2: 0 },
@@ -2835,8 +2823,7 @@ export default function App() {
     };
     const resolvedTeamNames: Record<TeamId, string> = {
       team1: teamNamesSetup.team1.trim() || `${cleanName} & ${finalBots[1]}`,
-      team2:
-        teamNamesSetup.team2.trim() || resolveDefaultBotTeamName(finalBots[0], finalBots[2]),
+      team2: resolveBotPairTeamName(finalBots[0], finalBots[2]),
     };
     launchSoloMatch(finalBots, cleanSetup, resolvedTeamNames);
   };
@@ -2983,7 +2970,7 @@ export default function App() {
     setFootPopup(null);
     setActionLogOpen(false);
     setSeenActionIds([]);
-    setPendingMeldChoiceRanks(null);
+    setPendingMeldChoice(null);
 
     const fresh = createInitialRoundState(
       1,
@@ -3063,7 +3050,7 @@ export default function App() {
     setFootPopup(null);
     setActionLogOpen(false);
     setSeenActionIds([]);
-    setPendingMeldChoiceRanks(null);
+    setPendingMeldChoice(null);
 
     const fresh = buildPassAndPlayRoundState({
       config,
@@ -3094,7 +3081,7 @@ export default function App() {
     setPartnerAskModal(null);
     setFootPopup(null);
     setActionLogOpen(false);
-    setPendingMeldChoiceRanks(null);
+    setPendingMeldChoice(null);
     // Sync any updated permanent personal photos onto the resumed match
     const syncedGame = structuredClone(savedGame) as GameState;
     for (const pl of syncedGame.players) {
@@ -3248,7 +3235,7 @@ export default function App() {
     setPartnerAskModal(null);
     setFootPopup(null);
     setActionLogOpen(false);
-    setPendingMeldChoiceRanks(null);
+    setPendingMeldChoice(null);
     setActiveCupMatch(null);
     setPassAndPlayHandoff(null);
     setGame(null);
@@ -3866,7 +3853,8 @@ export default function App() {
     completedRankMode: 'ask' | 'new' | 'extend',
     overridePartnerApproved = false,
     overrideCardIds?: string[],
-    overrideWildAssignments?: Record<string, Rank>
+    overrideWildAssignments?: Record<string, Rank>,
+    preferredExtendMeldId?: string
   ) => {
     if (!game || !isHumanTurn || game.turnPhase !== 'PLAY') return;
     const effectiveIds = overrideCardIds ?? selectedIds;
@@ -3881,11 +3869,20 @@ export default function App() {
       game.teamMelds[myTeamId],
       humanHasOpened,
       completedRankMode,
-      effectiveAssignments
+      effectiveAssignments,
+      preferredExtendMeldId
     );
     if (!analysis.valid) {
       if (analysis.errorKey === 'choose_completed_rank_mode' && analysis.ambiguousRanks?.length) {
-        setPendingMeldChoiceRanks(analysis.ambiguousRanks);
+        const isPureCompleted = analysis.ambiguousRanks.some((r) =>
+          game.teamMelds[myTeamId].some((m) => m.rank === r && isPureCanasta(m))
+        );
+        setPendingMeldChoice({
+          ranks: analysis.ambiguousRanks,
+          preferredMeldId: preferredExtendMeldId,
+          isPureCompleted,
+          cardCount: effectiveCards.length,
+        });
         return;
       }
       if (analysis.errorKey === 'threes') {
@@ -3924,7 +3921,7 @@ export default function App() {
       return;
     }
 
-    setPendingMeldChoiceRanks(null);
+    setPendingMeldChoice(null);
 
     const threshold = getOpeningThreshold(game.teamScores[myTeamId]);
     if (!humanHasOpened && analysis.totalPoints < threshold) {
@@ -3976,7 +3973,7 @@ export default function App() {
         const returnedLabels = effectiveCards.map(formatCardShort).join(', ');
         setSelectedIds([]);
         setImpureBuilderOpen(false);
-        setPendingMeldChoiceRanks(null);
+        setPendingMeldChoice(null);
         showRuleAlert(
           fr ? 'Impossible de finir — Cartes remises en main' : 'Cannot Finish — Cards Returned to Hand',
           humanGoOutApproved === false
@@ -4211,7 +4208,11 @@ export default function App() {
   };
 
   // Human Extend Existing Meld by Tapping the Meld Card
-  const handleExtendMeld = (meldId: string, overridePartnerApproved = false) => {
+  const handleExtendMeld = (
+    meldId: string,
+    overridePartnerApproved = false,
+    skipCompletedPrompt = false
+  ) => {
     if (!game || !isHumanTurn || game.turnPhase !== 'PLAY') return;
     if (selectedCards.length === 0) return;
     if (!humanHasOpened) {
@@ -4268,6 +4269,30 @@ export default function App() {
             : `Only ${targetMeld.rank}s or compatible wilds can be added to this meld.`
         );
       }
+      return;
+    }
+
+    // If tapping a completed Canasta (especially Pure) with 3+ matching natural cards and no open Pure track
+    // for that rank, always prompt the player to choose Start New Pure Meld vs Merge into Completed Canasta.
+    const teamMeldsForRank = game.teamMelds[myTeamId].filter((m) => m.rank === targetMeld.rank);
+    const hasIncompletePureForRank = teamMeldsForRank.some(
+      (m) => m.cards.length < 7 && !m.cards.some(isWildCard)
+    );
+    const canStartSecondPureMeld =
+      !skipCompletedPrompt &&
+      targetMeld.cards.length >= 7 &&
+      selectedCards.length >= 3 &&
+      !selectedCards.some(isWildCard) &&
+      selectedCards.every((c) => c.rank === targetMeld.rank) &&
+      !hasIncompletePureForRank;
+
+    if (canStartSecondPureMeld) {
+      setPendingMeldChoice({
+        ranks: [targetMeld.rank],
+        preferredMeldId: targetMeld.id,
+        isPureCompleted: isPureCanasta(targetMeld),
+        cardCount: selectedCards.length,
+      });
       return;
     }
 
@@ -4744,10 +4769,19 @@ export default function App() {
               ? 'Configurazione Partita'
               : 'Game Setup';
 
+    const homeTileClass = isLandscapeTablet
+      ? 'w-full h-full min-h-[86px] lg:min-h-[96px] p-2.5'
+      : 'aspect-square w-full p-1.5 sm:p-3';
+
     return (
       <div
         data-felt-theme={feltTheme}
-        className="min-h-[100dvh] felt-table flex flex-col items-center justify-between px-3.5 sm:px-4 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:pt-[calc(env(safe-area-inset-top)+1rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1rem)]"
+        data-layout-mode={layout.mode}
+        className={`min-h-[100dvh] felt-table flex flex-col items-center justify-between ${
+          isLandscapeTablet
+            ? 'px-6 pt-[calc(env(safe-area-inset-top)+0.75rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)]'
+            : 'px-3.5 sm:px-4 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:pt-[calc(env(safe-area-inset-top)+1rem)] sm:pb-[calc(env(safe-area-inset-bottom)+1rem)]'
+        }`}
       >
         {showIntroSequence && (
           <IntroSequenceOverlay lang={lang} onComplete={handleCompleteIntro} />
@@ -4757,7 +4791,7 @@ export default function App() {
         {/* Top Bar: Rimouski Rules & Language Selector at top of page */}
         <header
           data-testid="title-top-bar"
-          className="w-full max-w-xl mx-auto flex items-center justify-between gap-2"
+          className={`w-full ${isLandscapeTablet ? 'max-w-5xl' : 'max-w-xl'} mx-auto flex items-center justify-between gap-2`}
         >
           <span className="text-[11px] sm:text-xs font-bold tracking-wide text-emerald-200/85 whitespace-nowrap">
             <span className="sm:hidden">Rimouski · 4 {t.roundsWord}</span>
@@ -4815,53 +4849,119 @@ export default function App() {
           </div>
         </header>
 
-        {/* Compact Title Screen: Logo Left + Centered Credits Right -> Toolbar -> 4x2 Square Grid */}
-        <main className="w-full max-w-xl mx-auto flex flex-col items-center justify-start sm:justify-center flex-1 gap-3 sm:gap-4 pt-5 pb-3 sm:py-4">
-          {/* App Logo on Left & Centered Credits on Right */}
-          <div className="w-full flex items-center justify-center gap-3.5 sm:gap-6 px-1 mb-4 sm:mb-5">
-            <div className="w-[140px] sm:w-[168px] shrink-0">
-              <img
-                src="/assets/aistudio/IMG_1025_5beb314e.png"
-                alt="Canasta Hand and Foot Interactive Game"
-                width={320}
-                height={320}
-                loading="eager"
-                decoding="async"
-                fetchPriority="high"
-                className="w-full h-auto rounded-xl border border-amber-400/40 shadow-xl"
-              />
+        {/* Responsive Title Screen: 2-Column Balanced Layout on iPad Landscape | Classic Compact Stack on iPhone/Portrait */}
+        <main
+          className={
+            isLandscapeTablet
+              ? 'w-full max-w-5xl mx-auto flex-1 grid grid-cols-12 gap-6 items-center py-4'
+              : 'w-full max-w-xl mx-auto flex flex-col items-center justify-start sm:justify-center flex-1 gap-3 sm:gap-4 pt-5 pb-3 sm:py-4'
+          }
+        >
+          {/* Left Column (iPad Landscape) / Top Brand Header (iPhone Portrait) */}
+          <div
+            className={
+              isLandscapeTablet
+                ? 'col-span-5 flex flex-col items-center gap-4'
+                : 'w-full flex items-center justify-center gap-3.5 sm:gap-6 px-1 mb-4 sm:mb-5'
+            }
+          >
+            <div
+              className={
+                isLandscapeTablet
+                  ? 'w-full flex flex-col items-center gap-3.5'
+                  : 'contents'
+              }
+            >
+              <div className={isLandscapeTablet ? 'w-[184px] lg:w-[216px] shrink-0' : 'w-[140px] sm:w-[168px] shrink-0'}>
+                <img
+                  src="/assets/aistudio/IMG_1025_5beb314e.png"
+                  alt="Canasta Hand and Foot Interactive Game"
+                  width={320}
+                  height={320}
+                  loading="eager"
+                  decoding="async"
+                  fetchPriority="high"
+                  className="w-full h-auto rounded-xl border border-amber-400/40 shadow-xl"
+                />
+              </div>
+
+              <div className="flex-1 sm:flex-initial min-w-0 text-center space-y-1">
+                <div className="font-sans font-bold text-[10px] sm:text-[11px] uppercase tracking-wider text-amber-300">
+                  Designed by:
+                </div>
+                <div className="font-display font-extrabold text-[13px] sm:text-base text-yellow-300 leading-snug">
+                  <span className="block">Gilles Therreault</span>
+                  <span className="block">Johanne Boudreault</span>
+                </div>
+                <div
+                  onClick={handleVersionBuildTap}
+                  className="font-mono-num tabular-nums text-[11px] sm:text-xs text-amber-200/90 leading-snug select-none cursor-pointer"
+                  title={
+                    fr
+                      ? 'Touchez 5 fois pour ouvrir le panneau Admin'
+                      : 'Tap 5 times to open the Admin panel'
+                  }
+                >
+                  <span className="block">
+                    {releaseInfo.version} · Build {formatBuildCode(releaseInfo.buildNumber)}
+                  </span>
+                  <span className="block">Date: {releaseInfo.date}</span>
+                </div>
+                <div className="font-sans text-[10px] sm:text-xs tracking-wide font-extrabold text-yellow-400 pt-0.5 leading-snug">
+                  Built with Google AI Studio
+                </div>
+              </div>
             </div>
 
-            <div className="flex-1 sm:flex-initial min-w-0 text-center space-y-1">
-              <div className="font-sans font-bold text-[10px] sm:text-[11px] uppercase tracking-wider text-amber-300">
-                Designed by:
+            {isLandscapeTablet && (
+              <div className="w-full space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  data-testid="standings-box-btn"
+                  onClick={() => {
+                    soundFx.playTap();
+                    setShowStandingsModal(true);
+                  }}
+                  aria-label={fr ? 'Classements de Ligue et Tournois' : 'League and Tournament Standings'}
+                  className="w-full min-h-[54px] px-4 py-2.5 rounded-2xl bg-amber-400/20 hover:bg-amber-400/30 active:scale-[0.99] border-2 border-amber-400/65 text-amber-100 flex items-center justify-between gap-3 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Trophy className="w-5 h-5 text-amber-300 shrink-0" aria-hidden="true" />
+                    <span className="font-extrabold text-sm lg:text-base leading-tight text-left truncate">
+                      {fr ? 'Classements de Ligue et Tournois' : 'League & Tournament Standings'}
+                    </span>
+                  </span>
+                  <ChevronRight className="w-5 h-5 text-amber-300/90 shrink-0" aria-hidden="true" />
+                </button>
+
+                {savedGame && (
+                  <button
+                    type="button"
+                    onClick={resumeSavedMatch}
+                    className="w-full min-h-[46px] px-4 rounded-xl bg-slate-900/85 hover:bg-slate-900 border border-amber-400/50 text-amber-300 font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+                  >
+                    {t.resumeGame} ({t.roundLabel} {savedGame.roundNumber}/{savedGame.maxRounds || 4})
+                  </button>
+                )}
+
+                {canAccessAdmin && (
+                  <div className="flex justify-center pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminModal(true)}
+                      className="min-h-[36px] px-3 rounded-xl bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/40 text-xs font-bold text-sky-200 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    >
+                      <Shield className="w-3.5 h-3.5 text-sky-300 shrink-0" aria-hidden="true" />
+                      <span>Admin</span>
+                    </button>
+                  </div>
+                )}
               </div>
-              <div className="font-display font-extrabold text-[13px] sm:text-base text-yellow-300 leading-snug">
-                <span className="block">Gilles Therreault</span>
-                <span className="block">Johanne Boudreault</span>
-              </div>
-              <div
-                onClick={handleVersionBuildTap}
-                className="font-mono-num tabular-nums text-[11px] sm:text-xs text-amber-200/90 leading-snug select-none cursor-pointer"
-                title={
-                  fr
-                    ? 'Touchez 5 fois pour ouvrir le panneau Admin'
-                    : 'Tap 5 times to open the Admin panel'
-                }
-              >
-                <span className="block">
-                  {releaseInfo.version} · Build {formatBuildCode(releaseInfo.buildNumber)}
-                </span>
-                <span className="block">Date: {releaseInfo.date}</span>
-              </div>
-              <div className="font-sans text-[10px] sm:text-xs tracking-wide font-extrabold text-yellow-400 pt-0.5 leading-snug">
-                Built with Google AI Studio
-              </div>
-            </div>
+            )}
           </div>
 
-          {/* Main Page 4-Row Layout */}
-          <div className="w-full space-y-2 sm:space-y-3">
+          {/* Right Column (iPad Landscape) / Main 4-Row Grid (iPhone Portrait) */}
+          <div className={isLandscapeTablet ? 'col-span-7 w-full space-y-3' : 'w-full space-y-2 sm:space-y-3'}>
             {/* Row 1: Rules, Table Setup, Quick Game (larger 2-col box) */}
             <div
               data-testid="title-row-1"
@@ -4875,7 +4975,7 @@ export default function App() {
                   setRulesOpen(true);
                 }}
                 aria-label={t.rulesBtn}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-white/25 text-white flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                className={`${homeTileClass} rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-white/25 text-white flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300`}
               >
                 <BookOpen className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
                 <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
@@ -4892,7 +4992,7 @@ export default function App() {
                 }}
                 aria-label={fr ? 'Style de table & Coach' : 'Table Setup & Theme'}
                 title={fr ? 'Style de table & Coach débutant' : 'Table Style & Beginner Coach'}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-purple-500/20 hover:bg-purple-500/30 active:scale-[0.97] border-2 border-purple-400/60 text-purple-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-300"
+                className={`${homeTileClass} rounded-2xl bg-purple-500/20 hover:bg-purple-500/30 active:scale-[0.97] border-2 border-purple-400/60 text-purple-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-300`}
               >
                 <Palette className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
                 <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
@@ -4906,7 +5006,9 @@ export default function App() {
                 data-testid="quick-game-btn"
                 onClick={startQuickGame}
                 aria-label={`${quickGameLines[0]} ${quickGameLines[1]} — ${quickGameSub}`}
-                className="col-span-2 h-full w-full px-3 py-2 sm:px-5 sm:py-3 rounded-2xl bg-gradient-to-br from-emerald-400 via-emerald-400 to-teal-300 hover:from-emerald-300 hover:to-teal-200 active:scale-[0.98] border-2 border-emerald-200/90 text-slate-950 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-xl shadow-black/30 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+                className={`col-span-2 h-full w-full ${
+                  isLandscapeTablet ? 'min-h-[86px] lg:min-h-[96px] px-5 py-3' : 'px-3 py-2 sm:px-5 sm:py-3'
+                } rounded-2xl bg-gradient-to-br from-emerald-400 via-emerald-400 to-teal-300 hover:from-emerald-300 hover:to-teal-200 active:scale-[0.98] border-2 border-emerald-200/90 text-slate-950 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-xl shadow-black/30 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200`}
               >
                 <div className="flex items-center justify-center gap-1.5 sm:gap-2">
                   <Zap className="w-5 h-5 sm:w-7 sm:h-7 fill-current shrink-0" aria-hidden="true" />
@@ -4933,7 +5035,7 @@ export default function App() {
                   setGameSetupModalOpen(true);
                 }}
                 aria-label={`${gameSetupTitle} — ${gameSetupSub}`}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-950/80 hover:bg-slate-900/95 active:scale-[0.97] border-2 border-amber-300/65 text-amber-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                className={`${homeTileClass} rounded-2xl bg-slate-950/80 hover:bg-slate-900/95 active:scale-[0.97] border-2 border-amber-300/65 text-amber-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300`}
               >
                 <SlidersHorizontal className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
                 <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
@@ -4954,7 +5056,7 @@ export default function App() {
                     ? 'Jouer avec Amis · Code de salle (2–4 joueurs)'
                     : 'Play with Friends · Room Code (2–4 Players)'
                 }
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-gradient-to-br from-sky-500/20 via-emerald-500/20 to-emerald-400/20 hover:from-sky-500/30 hover:via-emerald-500/30 hover:to-emerald-400/30 active:scale-[0.97] border-2 border-emerald-400/65 text-emerald-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+                className={`${homeTileClass} rounded-2xl bg-gradient-to-br from-sky-500/20 via-emerald-500/20 to-emerald-400/20 hover:from-sky-500/30 hover:via-emerald-500/30 hover:to-emerald-400/30 active:scale-[0.97] border-2 border-emerald-400/65 text-emerald-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300`}
               >
                 <Wifi className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-300 shrink-0" aria-hidden="true" />
                 <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
@@ -4977,7 +5079,7 @@ export default function App() {
                     ? 'Passer & Jouer · Hors ligne (2–4 joueurs)'
                     : 'Pass & Play · Offline (1 Device, 2–4 Players)'
                 }
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-amber-400/15 hover:bg-amber-400/25 active:scale-[0.97] border-2 border-amber-400/60 text-amber-50 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                className={`${homeTileClass} rounded-2xl bg-amber-400/15 hover:bg-amber-400/25 active:scale-[0.97] border-2 border-amber-400/60 text-amber-50 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300`}
               >
                 <Smartphone className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
                 <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
@@ -4994,7 +5096,7 @@ export default function App() {
                 data-testid="start-game-btn"
                 onClick={startNewMatch}
                 aria-label={`${startGameLines[0]} ${startGameLines[1]} — ${startGameSub}`}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-emerald-500/25 hover:bg-emerald-500/35 active:scale-[0.97] border-2 border-emerald-400/75 text-emerald-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+                className={`${homeTileClass} rounded-2xl bg-emerald-500/25 hover:bg-emerald-500/35 active:scale-[0.97] border-2 border-emerald-400/75 text-emerald-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300`}
               >
                 <Play className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-300 fill-current shrink-0" aria-hidden="true" />
                 <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
@@ -5004,25 +5106,27 @@ export default function App() {
               </button>
             </div>
 
-            {/* Row 3: League and Tournament Standings */}
-            <button
-              type="button"
-              data-testid="standings-box-btn"
-              onClick={() => {
-                soundFx.playTap();
-                setShowStandingsModal(true);
-              }}
-              aria-label={fr ? 'Classements de Ligue et Tournois' : 'League and Tournament Standings'}
-              className="w-full min-h-[52px] sm:min-h-[58px] px-4 py-2.5 rounded-2xl bg-amber-400/20 hover:bg-amber-400/30 active:scale-[0.99] border-2 border-amber-400/65 text-amber-100 flex items-center justify-between gap-3 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
-            >
-              <span className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                <Trophy className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
-                <span className="font-extrabold text-xs sm:text-base md:text-lg leading-tight text-left truncate">
-                  {fr ? 'Classements de Ligue et Tournois' : 'League and Tournament Standings'}
+            {/* Row 3 (Portrait only): League and Tournament Standings */}
+            {!isLandscapeTablet && (
+              <button
+                type="button"
+                data-testid="standings-box-btn"
+                onClick={() => {
+                  soundFx.playTap();
+                  setShowStandingsModal(true);
+                }}
+                aria-label={fr ? 'Classements de Ligue et Tournois' : 'League and Tournament Standings'}
+                className="w-full min-h-[52px] sm:min-h-[58px] px-4 py-2.5 rounded-2xl bg-amber-400/20 hover:bg-amber-400/30 active:scale-[0.99] border-2 border-amber-400/65 text-amber-100 flex items-center justify-between gap-3 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+              >
+                <span className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                  <Trophy className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
+                  <span className="font-extrabold text-xs sm:text-base md:text-lg leading-tight text-left truncate">
+                    {fr ? 'Classements de Ligue et Tournois' : 'League and Tournament Standings'}
+                  </span>
                 </span>
-              </span>
-              <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300/90 shrink-0" aria-hidden="true" />
-            </button>
+                <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300/90 shrink-0" aria-hidden="true" />
+              </button>
+            )}
 
             {/* Row 4: Feedback, iPhone Tip, Support, Rate */}
             <div
@@ -5037,7 +5141,7 @@ export default function App() {
                   setFeedbackModalOpen(true);
                 }}
                 aria-label={fr ? 'Commentaires & Communauté' : 'Feedback & Community'}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 active:scale-[0.97] border-2 border-emerald-400/55 text-emerald-50 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+                className={`${homeTileClass} rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 active:scale-[0.97] border-2 border-emerald-400/55 text-emerald-50 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300`}
               >
                 <MessageSquare className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-300 shrink-0" aria-hidden="true" />
                 <span className="font-extrabold text-[10px] sm:text-sm md:text-base leading-tight text-center">
@@ -5057,7 +5161,7 @@ export default function App() {
                   setIphoneTipModalOpen(true);
                 }}
                 aria-label={fr ? 'Astuce iPhone — Installer sur l’écran d’accueil' : 'iPhone Tip — Install on Home Screen'}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-800/75 hover:bg-slate-800 active:scale-[0.97] border-2 border-teal-400/55 text-teal-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300"
+                className={`${homeTileClass} rounded-2xl bg-slate-800/75 hover:bg-slate-800 active:scale-[0.97] border-2 border-teal-400/55 text-teal-50 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-300`}
               >
                 <Lightbulb className="w-5 h-5 sm:w-6 sm:h-6 text-teal-300 shrink-0" aria-hidden="true" />
                 <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
@@ -5074,7 +5178,7 @@ export default function App() {
                   setSupportModalOpen(true);
                 }}
                 aria-label={fr ? 'Soutenir le jeu' : 'Support the Game'}
-                className="aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-amber-400/55 text-amber-100 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                className={`${homeTileClass} rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-amber-400/55 text-amber-100 flex flex-col items-center justify-center gap-1 sm:gap-2 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300`}
               >
                 <Heart className="w-5 h-5 sm:w-6 sm:h-6 text-amber-300 shrink-0" aria-hidden="true" />
                 <span className="font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center">
@@ -5084,13 +5188,13 @@ export default function App() {
 
               <AppRatingBar
                 lang={lang}
-                variant="square"
+                variant={isLandscapeTablet ? 'tile' : 'square'}
                 popoverAlign="right"
                 onOpenFeedback={() => setFeedbackModalOpen(true)}
               />
             </div>
 
-            {savedGame && (
+            {!isLandscapeTablet && savedGame && (
               <button
                 type="button"
                 onClick={resumeSavedMatch}
@@ -5101,8 +5205,8 @@ export default function App() {
             )}
           </div>
 
-          {/* Conditional Admin Footer */}
-          {canAccessAdmin && (
+          {/* Conditional Admin Footer (Portrait) */}
+          {!isLandscapeTablet && canAccessAdmin && (
             <footer
               data-testid="title-footer"
               className="w-full pt-1 flex flex-wrap items-center justify-center gap-2"
@@ -5383,8 +5487,7 @@ export default function App() {
                     const opp2Photo = getSavedPhotoForName(savedPlayerPhotos, opp2Name);
                     const t1Name =
                       teamNamesSetup.team1.trim() || `${humanDisplayName} & ${partnerName}`;
-                    const t2Name =
-                      teamNamesSetup.team2.trim() || resolveDefaultBotTeamName(opp1Name, opp2Name);
+                    const t2Name = resolveBotPairTeamName(opp1Name, opp2Name);
 
                     return (
                       <button
@@ -5931,9 +6034,12 @@ export default function App() {
     const teamPlayers: [Player, Player] = isMyBoard
       ? [game.players[localSeatIndex], game.players[partnerSeatIndex]]
       : [leftOppPlayer, rightOppPlayer];
-    const teamName = isMyBoard
-      ? game?.teamNames?.[actualTeamId]?.trim() || t.yourMelds
-      : game?.teamNames?.[actualTeamId]?.trim() || t.oppMelds;
+    const teamName = resolveTeamDisplayName(
+      game?.teamNames?.[actualTeamId],
+      teamPlayers[0],
+      teamPlayers[1],
+      isMyBoard ? t.yourMelds : t.oppMelds
+    );
 
     return (
       <TeamBoardCard
@@ -5971,6 +6077,7 @@ export default function App() {
   return (
     <div
       data-felt-theme={feltTheme}
+      data-layout-mode={layout.mode}
       className="h-[100dvh] felt-table flex flex-col overflow-hidden select-none relative"
       onClick={(e) => {
         if ((e.target as HTMLElement).classList.contains('felt-table') || e.target === e.currentTarget) {
@@ -5992,7 +6099,7 @@ export default function App() {
       )}
       {/* Compact Sticky-Feel Top HUD (~52px, well within 15% mobile cap) */}
       <header className="shrink-0 bg-slate-950/85 backdrop-blur-md border-b border-white/10 px-2 sm:px-3 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-2">
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-1 sm:gap-2">
+        <div className={`${isLandscapeTablet ? 'max-w-[1380px]' : 'max-w-5xl'} mx-auto flex items-center justify-between gap-1 sm:gap-2`}>
           <div className="flex items-center gap-1 min-w-0 shrink-0">
             <button
               type="button"
@@ -6144,11 +6251,17 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Playable Arena — Full-Length Melds Area */}
-      <main className="flex-1 min-h-0 flex flex-col overflow-hidden px-2.5 sm:px-3 py-1.5 sm:py-2">
-        <div className="max-w-6xl w-full mx-auto flex-1 min-h-0 flex flex-col gap-1.5 sm:gap-2">
+      {/* Main Playable Arena — Side-by-Side Two-Zone Layout on iPad Landscape | Vertical Stack on iPhone */}
+      <main className={`flex-1 min-h-0 flex flex-col overflow-hidden ${isLandscapeTablet ? 'px-4 py-2' : 'px-2.5 sm:px-3 py-1.5 sm:py-2'}`}>
+        <div
+          className={`w-full mx-auto flex-1 min-h-0 flex ${
+            isLandscapeTablet
+              ? 'max-w-[1380px] flex-row gap-3'
+              : 'max-w-6xl flex-col gap-1.5 sm:gap-2'
+          }`}
+        >
           {/* Unified Two-Team Arena: Left = Your Team (Human + Bot) & Canastas | Right = Bot Team (2 Bots) & Canastas */}
-          <div className="flex-1 min-h-0 flex flex-col gap-1.5">
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-1.5">
             {/* Compact Arena Toolbar: Team View Switcher + Quick Table Overview Toggle */}
             <div className="shrink-0 flex items-center justify-between gap-1.5">
               <div className="flex items-center gap-1 p-0.5 bg-slate-900/90 rounded-xl border border-white/10">
@@ -6279,6 +6392,159 @@ export default function App() {
                 dotClass: evDot,
                 textClass: evTextClass,
               });
+            }
+
+            if (isLandscapeTablet) {
+              return (
+                <aside
+                  data-testid="tablet-landscape-side-rail"
+                  className="w-[268px] xl:w-[296px] shrink-0 min-h-0 flex flex-col gap-2"
+                >
+                  {/* Turn Guidance & Foot Canasta Goal */}
+                  <div
+                    data-testid="human-turn-status-bar"
+                    className={`shrink-0 rounded-xl border px-3 py-2 flex flex-col gap-1 text-xs transition-colors shadow-md ${
+                      feedbackMsg
+                        ? 'bg-amber-500/20 border-amber-400/55 text-amber-200'
+                        : isHumanTurn
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
+                          : 'bg-slate-950/85 border-white/15 text-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-extrabold leading-snug">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                          feedbackMsg
+                            ? 'bg-amber-400'
+                            : isHumanTurn
+                              ? 'bg-emerald-400 animate-pulse'
+                              : 'bg-slate-400'
+                        }`}
+                      />
+                      {feedbackMsg ? (
+                        <span className="text-amber-200">{feedbackMsg}</span>
+                      ) : isHumanTurn ? (
+                        <span className="text-emerald-200">
+                          {game.turnPhase === 'DRAW' ? t.yourTurnDraw : t.yourTurnPlay}
+                        </span>
+                      ) : (
+                        <span className="truncate">
+                          <span className="text-emerald-400">{currentPlayer?.name}</span>{' '}
+                          <span className="text-slate-300">
+                            {botPaused ? t.pausedTag : t.waitingFor}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                    {humanPlayer?.inFoot && (
+                      <div
+                        className={`text-[11px] font-mono-num font-extrabold leading-tight pl-4 ${
+                          team1ReadyToGoOut ? 'text-emerald-300' : 'text-amber-300'
+                        }`}
+                      >
+                        {team1ReadyToGoOut ? t.readyToGoOut : t.needCanastas}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Discard Pile & Pause/Resume Card */}
+                  <div className="shrink-0 rounded-xl bg-slate-950/82 border border-white/15 p-2.5 flex items-center justify-between gap-2.5 shadow-md">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        {t.discard} ({game.discardPile.length})
+                      </div>
+                      <div
+                        data-testid="discard-last-player"
+                        className={`text-xs font-extrabold truncate ${lastDiscardNameColor}`}
+                      >
+                        {lastDiscardName}
+                      </div>
+                      {!personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed ? (
+                        <div className="text-[10px] font-bold text-amber-300 leading-tight">
+                          {fr ? 'Toucher pour ramasser' : 'Tap card to pick up'}
+                        </div>
+                      ) : !personalDecksRemaining && game.pileBlocked ? (
+                        <div className="text-[10px] font-bold text-rose-300 leading-tight">
+                          {fr ? 'Pile bloquée' : 'Pile blocked'}
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-slate-400 leading-tight truncate">
+                          {t.nowPlaying}: <span className="text-emerald-300 font-bold">{nowPlayingName}</span>
+                        </div>
+                      )}
+                      {!isHumanTurn && (
+                        <button
+                          type="button"
+                          onClick={() => setBotPaused((v) => !v)}
+                          className={`mt-1 min-h-[30px] px-2.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                            botPaused
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10'
+                          }`}
+                        >
+                          {botPaused ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3" />}
+                          <span>{botPaused ? t.resumeBtn : t.pauseBtn}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleTakePile}
+                      data-testid="discard-pile-btn"
+                      aria-label={`${t.discard} (${game.discardPile.length}) · ${lastDiscardName}`}
+                      title={`${t.discard} (${game.discardPile.length}) · ${t.lastDiscardedBy} ${lastDiscardName}`}
+                      className={`flex flex-col items-center justify-center p-1.5 rounded-xl border transition-all shrink-0 ${
+                        !personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed
+                          ? 'bg-amber-900/60 border-amber-400 ring-2 ring-amber-400/50 active:scale-95 cursor-pointer'
+                          : !personalDecksRemaining && game.pileBlocked
+                            ? 'bg-rose-950/50 border-rose-400/50 cursor-pointer'
+                            : 'bg-slate-900/80 border-white/15 cursor-pointer hover:border-white/30'
+                      }`}
+                    >
+                      {topDiscard ? (
+                        <PlayingCard card={topDiscard} size="md" />
+                      ) : (
+                        <div className="w-10 h-14 rounded-lg border border-dashed border-slate-600 flex items-center justify-center text-xs text-slate-500">
+                          —
+                        </div>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Live Scrollable Table Activity Feed */}
+                  <div
+                    className="flex-1 min-h-0 rounded-xl bg-slate-950/82 border border-white/15 overflow-hidden flex flex-col shadow-md"
+                    data-testid="game-activity-panel"
+                  >
+                    <div className="shrink-0 px-2.5 py-1.5 bg-slate-900/85 border-b border-white/10 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-200">
+                      <span className="inline-flex items-center gap-1.5 truncate">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${latestDotClass} ${latestAction ? 'animate-pulse' : ''}`} />
+                        <span>{fr ? 'Activité de la table' : 'Table Activity'}</span>
+                      </span>
+                      {actionLog.length > 0 && (
+                        <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-slate-300">
+                          {actionLog.length}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      data-testid="game-activity-feed"
+                      className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2 space-y-1.5"
+                    >
+                      {feedItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className={`flex items-start gap-1.5 text-[11.5px] leading-[1.35] ${item.textClass}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full mt-[5px] shrink-0 ${item.dotClass}`} />
+                          <span className="min-w-0 flex-1 break-words">{item.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </aside>
+              );
             }
 
             if (statusStripCollapsed) {
@@ -6498,9 +6764,19 @@ export default function App() {
                   : 'bg-amber-300 text-amber-950';
             const teamPillLabel =
               finisherTeamId === 'team1'
-                ? game.teamNames?.team1?.trim() || t.youTeam
+                ? resolveTeamDisplayName(
+                    game.teamNames?.team1,
+                    game.players[0],
+                    game.players[2],
+                    t.youTeam
+                  )
                 : finisherTeamId === 'team2'
-                  ? game.teamNames?.team2?.trim() || t.oppTeam
+                  ? resolveTeamDisplayName(
+                      game.teamNames?.team2,
+                      game.players[1],
+                      game.players[3],
+                      t.oppTeam
+                    )
                   : fr
                     ? 'Paquets épuisés'
                     : 'Decks Exhausted';
@@ -6575,54 +6851,56 @@ export default function App() {
           })()
         ) : (
           <>
-            <div className="max-w-6xl mx-auto space-y-1.5">
-              {/* Human Player Turn Guidance & Foot Canasta Goal — Directly at Top of Human Player Section */}
-              <div
-                data-testid="human-turn-status-bar"
-                className={`rounded-lg border px-2.5 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] sm:text-xs transition-colors ${
-                  feedbackMsg
-                    ? 'bg-amber-500/18 border-amber-400/50 text-amber-200'
-                    : isHumanTurn
-                      ? 'bg-emerald-500/18 border-emerald-400/45 text-emerald-200'
-                      : 'bg-slate-900/75 border-white/10 text-slate-300'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 min-w-0 font-bold leading-tight">
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      feedbackMsg
-                        ? 'bg-amber-400'
-                        : isHumanTurn
-                          ? 'bg-emerald-400 animate-pulse'
-                          : 'bg-slate-400'
-                    }`}
-                  />
-                  {feedbackMsg ? (
-                    <span className="text-amber-200">{feedbackMsg}</span>
-                  ) : isHumanTurn ? (
-                    <span className="text-emerald-200">
-                      {game.turnPhase === 'DRAW' ? t.yourTurnDraw : t.yourTurnPlay}
-                    </span>
-                  ) : (
-                    <span>
-                      <span className="text-emerald-400">{currentPlayer?.name}</span>{' '}
-                      <span className="text-slate-300">
-                        {botPaused ? t.pausedTag : t.waitingFor}
+            <div className={`${isLandscapeTablet ? 'max-w-[1380px]' : 'max-w-6xl'} mx-auto space-y-1.5`}>
+              {/* Human Player Turn Guidance & Foot Canasta Goal — Shown here on Phone/Portrait (lives in Right Side Rail on iPad Landscape) */}
+              {!isLandscapeTablet && (
+                <div
+                  data-testid="human-turn-status-bar"
+                  className={`rounded-lg border px-2.5 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] sm:text-xs transition-colors ${
+                    feedbackMsg
+                      ? 'bg-amber-500/18 border-amber-400/50 text-amber-200'
+                      : isHumanTurn
+                        ? 'bg-emerald-500/18 border-emerald-400/45 text-emerald-200'
+                        : 'bg-slate-900/75 border-white/10 text-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 font-bold leading-tight">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        feedbackMsg
+                          ? 'bg-amber-400'
+                          : isHumanTurn
+                            ? 'bg-emerald-400 animate-pulse'
+                            : 'bg-slate-400'
+                      }`}
+                    />
+                    {feedbackMsg ? (
+                      <span className="text-amber-200">{feedbackMsg}</span>
+                    ) : isHumanTurn ? (
+                      <span className="text-emerald-200">
+                        {game.turnPhase === 'DRAW' ? t.yourTurnDraw : t.yourTurnPlay}
                       </span>
+                    ) : (
+                      <span>
+                        <span className="text-emerald-400">{currentPlayer?.name}</span>{' '}
+                        <span className="text-slate-300">
+                          {botPaused ? t.pausedTag : t.waitingFor}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  {humanPlayer?.inFoot && (
+                    <span
+                      className={`text-[10px] sm:text-[11px] font-mono-num font-extrabold leading-tight shrink-0 ${
+                        team1ReadyToGoOut ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    >
+                      · {team1ReadyToGoOut ? t.readyToGoOut : t.needCanastas}
                     </span>
                   )}
                 </div>
-
-                {humanPlayer?.inFoot && (
-                  <span
-                    className={`text-[10px] sm:text-[11px] font-mono-num font-extrabold leading-tight shrink-0 ${
-                      team1ReadyToGoOut ? 'text-emerald-300' : 'text-amber-300'
-                    }`}
-                  >
-                    · {team1ReadyToGoOut ? t.readyToGoOut : t.needCanastas}
-                  </span>
-                )}
-              </div>
+              )}
           {/* Hand Header Controls — Full Name with 1-5★ Below + Merged Hint/Coach */}
           <div className="flex items-center justify-between gap-1.5 text-xs">
             <div className="flex items-center gap-2 font-mono-num min-w-0">
@@ -6646,23 +6924,6 @@ export default function App() {
                       </>
                     )}
                     {humanPlayer?.inFoot ? t.footLabel : t.handLabel} ({humanActiveCards.length})
-                  </span>
-                  <span
-                    data-testid="opening-points-badge"
-                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border font-mono-num text-[9.5px] sm:text-[10px] font-extrabold leading-none shrink-0 ${
-                      humanHasOpened
-                        ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-                        : 'bg-amber-400/20 border-amber-400/55 text-amber-300'
-                    }`}
-                  >
-                    {!humanHasOpened && <Lock className="w-2.5 h-2.5 shrink-0" />}
-                    <span>
-                      {humanHasOpened
-                        ? `✓ ${team1Threshold}`
-                        : fr
-                          ? `Ouv. ${team1Threshold}`
-                          : `Open ${team1Threshold}`}
-                    </span>
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -7494,9 +7755,10 @@ export default function App() {
         );
       })()}
 
-      {/* Choice Prompt: Start New Meld vs Add to Completed Canasta */}
-      {pendingMeldChoiceRanks && (
+      {/* Choice Prompt: Start New Pure Meld vs Merge into Completed Canasta */}
+      {pendingMeldChoice && (
         <div
+          data-testid="completed-canasta-choice-modal"
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
           role="dialog"
           aria-modal="true"
@@ -7504,35 +7766,65 @@ export default function App() {
           <div className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-700/80 p-5 pb-8 sm:pb-5 text-slate-100 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-2">
               <h2 className="font-display text-xl font-bold text-white">
-                {fr ? 'Canasta déjà complétée' : 'Canasta Already Completed'}
+                {pendingMeldChoice.isPureCompleted
+                  ? fr
+                    ? 'Canasta Pure déjà complétée'
+                    : 'Pure Canasta Already Completed'
+                  : fr
+                    ? 'Canasta déjà complétée'
+                    : 'Canasta Already Completed'}
               </h2>
               <button
                 type="button"
-                onClick={() => setPendingMeldChoiceRanks(null)}
+                aria-label={fr ? 'Fermer' : 'Close'}
+                onClick={() => setPendingMeldChoice(null)}
                 className="min-h-[36px] min-w-[36px] rounded-xl bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-300 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              {fr
-                ? `Votre équipe a déjà une Canasta de ${pendingMeldChoiceRanks.join(', ')}. Voulez-vous commencer un nouveau jeu séparé ou les ajouter à la Canasta existante ?`
-                : `Your team already has a completed Canasta of ${pendingMeldChoiceRanks.join(', ')}. Do you want to start a brand-new meld or add these cards to the existing Canasta?`}
+              {pendingMeldChoice.isPureCompleted
+                ? fr
+                  ? `Votre équipe a déjà une Canasta Pure de ${pendingMeldChoice.ranks.join(', ')}. Voulez-vous commencer un nouveau jeu Pur séparé ou fusionner ces cartes dans la Canasta Pure existante ?`
+                  : `Your team already has a completed Pure Canasta of ${pendingMeldChoice.ranks.join(', ')}. Would you like to start a new Pure meld or merge these cards into the completed Pure Canasta?`
+                : fr
+                  ? `Votre équipe a déjà une Canasta de ${pendingMeldChoice.ranks.join(', ')}. Voulez-vous commencer un nouveau jeu séparé ou les fusionner dans la Canasta existante ?`
+                  : `Your team already has a completed Canasta of ${pendingMeldChoice.ranks.join(', ')}. Would you like to start a brand-new meld or merge these cards into the completed Canasta?`}
             </p>
             <div className="grid grid-cols-1 gap-2.5">
               <button
                 type="button"
-                onClick={() => executeHumanMeld('new')}
+                data-testid="choice-start-new-meld-btn"
+                onClick={() => {
+                  setPendingMeldChoice(null);
+                  executeHumanMeld('new');
+                }}
                 className="w-full min-h-[48px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm cursor-pointer transition-all"
               >
-                {fr ? 'Commencer un nouveau jeu' : 'Start New Meld'}
+                {pendingMeldChoice.isPureCompleted
+                  ? fr
+                    ? `Commencer un nouveau jeu Pur (${pendingMeldChoice.ranks.join(', ')})`
+                    : `Start New Pure Meld (${pendingMeldChoice.ranks.join(', ')})`
+                  : fr
+                    ? 'Commencer un nouveau jeu'
+                    : 'Start New Meld'}
               </button>
               <button
                 type="button"
-                onClick={() => executeHumanMeld('extend')}
+                data-testid="choice-merge-canasta-btn"
+                onClick={() => {
+                  const choice = pendingMeldChoice;
+                  setPendingMeldChoice(null);
+                  if (choice.preferredMeldId) {
+                    handleExtendMeld(choice.preferredMeldId, false, true);
+                  } else {
+                    executeHumanMeld('extend');
+                  }
+                }}
                 className="w-full min-h-[48px] rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-sm cursor-pointer transition-all"
               >
-                {fr ? 'Ajouter à la Canasta existante' : 'Add to Existing Canasta'}
+                {fr ? 'Fusionner dans la Canasta complétée' : 'Merge into Completed Canasta'}
               </button>
             </div>
           </div>
@@ -7883,12 +8175,12 @@ export default function App() {
             tournamentName={mpRoom?.tournamentName || undefined}
             feltThemeId={feltTheme}
             youTeamName={formatTeamLabelWithRoster(
-              game.teamNames?.[myTeamId],
+              resolveTeamDisplayName(game.teamNames?.[myTeamId], humanPlayer, partnerPlayer),
               humanPlayer?.name ?? getDefaultFallbackHumanName(),
               partnerPlayer?.name ?? 'Partner'
             )}
             oppTeamName={formatTeamLabelWithRoster(
-              game.teamNames?.[oppTeamId],
+              resolveTeamDisplayName(game.teamNames?.[oppTeamId], leftOppPlayer, rightOppPlayer),
               leftOppPlayer?.name ?? 'Opponent 1',
               rightOppPlayer?.name ?? 'Opponent 2'
             )}

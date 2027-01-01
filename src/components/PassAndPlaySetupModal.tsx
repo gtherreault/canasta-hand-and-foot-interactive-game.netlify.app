@@ -23,7 +23,11 @@ import {
   getDefaultProfileByName,
   getSavedPhotoForName,
 } from '../data/players';
-import { getEffectiveBuiltinBotTeams, SavedTeamName } from '../data/savedTeams';
+import {
+  getEffectiveBuiltinBotTeams,
+  resolveBotPairTeamName,
+  SavedTeamName,
+} from '../data/savedTeams';
 import {
   PassAndPlayMatchConfig,
   PassAndPlaySeatConfig,
@@ -371,6 +375,12 @@ export const PassAndPlaySetupModal: React.FC<PassAndPlaySetupModalProps> = ({
         savedPhotos: savedPlayerPhotos,
         humanSetup,
       });
+      if (!next[0].isHuman && !next[2].isHuman) {
+        setTeam1Name(resolveBotPairTeamName(next[0].name, next[2].name));
+      }
+      if (!next[1].isHuman && !next[3].isHuman) {
+        setTeam2Name(resolveBotPairTeamName(next[1].name, next[3].name));
+      }
       return next;
     });
   };
@@ -386,6 +396,12 @@ export const PassAndPlaySetupModal: React.FC<PassAndPlaySetupModalProps> = ({
         savedPhotos: savedPlayerPhotos,
         humanSetup,
       });
+      if (!next[0].isHuman && !next[2].isHuman) {
+        setTeam1Name(resolveBotPairTeamName(next[0].name, next[2].name));
+      }
+      if (!next[1].isHuman && !next[3].isHuman) {
+        setTeam2Name(resolveBotPairTeamName(next[1].name, next[3].name));
+      }
       return next;
     });
   };
@@ -396,8 +412,12 @@ export const PassAndPlaySetupModal: React.FC<PassAndPlaySetupModalProps> = ({
       const s1 = { ...prev[2], seatIndex: 1 as const, teamId: 'team2' as const };
       const s2 = { ...prev[3], seatIndex: 2 as const, teamId: 'team1' as const };
       const s3 = { ...prev[1], seatIndex: 3 as const, teamId: 'team2' as const };
-      setTeam1Name(`${s0.name} & ${s2.name}`);
-      setTeam2Name(`${s1.name} & ${s3.name}`);
+      setTeam1Name(
+        !s0.isHuman && !s2.isHuman ? resolveBotPairTeamName(s0.name, s2.name) : `${s0.name} & ${s2.name}`
+      );
+      setTeam2Name(
+        !s1.isHuman && !s3.isHuman ? resolveBotPairTeamName(s1.name, s3.name) : `${s1.name} & ${s3.name}`
+      );
       return [s0, s1, s2, s3];
     });
   };

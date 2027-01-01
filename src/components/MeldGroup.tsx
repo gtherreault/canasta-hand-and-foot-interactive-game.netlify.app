@@ -44,8 +44,8 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
   const isRedSuit = sampleSuit === 'hearts' || sampleSuit === 'diamonds';
 
   const wildParts: string[] = [];
-  if (twosCount > 0) wildParts.push(`2×${twosCount}`);
-  if (jokersCount > 0) wildParts.push(`J×${jokersCount}`);
+  if (twosCount > 0) wildParts.push(`${twosCount}×2`);
+  if (jokersCount > 0) wildParts.push(`${jokersCount}×J`);
 
   const ariaLabel = `${meld.rank}s ${hasWild ? 'Impure' : 'Pure'} ${count} ${lang === 'fr' ? 'cartes' : 'cards'}${
     wildParts.length > 0 ? ` (${wildParts.join(' ')})` : ''
@@ -66,7 +66,7 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
         aria-label={ariaLabel}
         title={ariaLabel}
         className={`relative ${
-          compact ? 'h-[28px] px-1 py-0.5 gap-1 rounded-md' : 'h-[34px] px-1.5 py-0.5 gap-1.5 rounded-lg'
+          compact ? 'h-[28px] px-1 py-0.5 gap-1 rounded-md' : 'h-[34px] px-1.5 py-0.5 gap-1 rounded-lg'
         } border inline-flex items-center transition-all duration-200 text-left ${completeOuterStyle} ${
           hintHighlight
             ? 'ring-2 ring-sky-300 scale-[1.03] cursor-pointer'
@@ -93,14 +93,22 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
           </span>
         </div>
 
-        {/* Count + compact wild/pure indicator */}
+        {/* Count + compact vertically-stacked wild counts (2×2 above 1×J) or pure check */}
         <div className="flex items-center gap-0.5 leading-none">
           <span className={`${compact ? 'text-xs' : 'text-sm'} font-extrabold font-mono-num text-slate-950`}>
             {count}
           </span>
           {wildParts.length > 0 ? (
-            <span className="text-[8px] font-extrabold font-mono-num text-slate-900 bg-black/10 px-1 py-0.5 rounded">
-              {wildParts.join(' ')}
+            <span
+              data-testid={`meld-wild-stack-${meld.rank}`}
+              className={`inline-flex flex-col items-center justify-center font-extrabold font-mono-num text-slate-900 bg-black/10 rounded shrink-0 ${
+                compact
+                  ? 'text-[7.5px] leading-[1.0] px-1 py-[1px]'
+                  : 'text-[8px] leading-[1.02] px-1 py-[1.5px]'
+              }`}
+            >
+              {twosCount > 0 && <span>{twosCount}×2</span>}
+              {jokersCount > 0 && <span>{jokersCount}×J</span>}
             </span>
           ) : (
             <span className="text-[9px] font-black text-yellow-950/80" aria-hidden="true">

@@ -17,6 +17,7 @@ import {
   isValidRoomCodeClient,
   normalizeRoomCode,
   releaseSeatInRoom,
+  resolveLobbyTeamNames,
   rotateLobbyPartnerSeats,
   slugifyTournamentName,
   sortInProgressRooms,
@@ -133,13 +134,51 @@ test('buildMultiplayerRoundState preserves multi-human seats and strips undefine
   assert.equal(state.players[1].isHuman, false);
   assert.equal(state.players[3].isHuman, false);
   assert.equal(state.teamNames?.team1, 'Rimouski Aces');
-  assert.equal(state.teamNames?.team2, 'Snowbirds');
+  // All-bot Team 2 always uses the two seated bots' names rather than a stale/unrelated team name
+  assert.equal(
+    state.teamNames?.team2,
+    `${state.players[1].name} & ${state.players[3].name}` === 'Janis & Jim'
+      ? 'Jim & Janis'
+      : `${state.players[1].name} & ${state.players[3].name}`
+  );
 
   // Verify stripUndefinedDeep removed every undefined key
   const cleaned = stripUndefinedDeep({ a: 1, b: undefined, nested: { c: undefined, d: 'ok' } });
   assert.equal('b' in cleaned, false);
   assert.equal('c' in cleaned.nested, false);
   assert.equal(cleaned.nested.d, 'ok');
+});
+
+test('multiplayer all-bot teams always resolve to their actual bot players (Prince & Whitney, never stale Jim & Janis)', () => {
+  const seats = createInitialRoomSeats('host_1', 'Gilles', 'male', 'expert_male', 'en', {
+    2: { name: 'Johanne', gender: 'female', avatarId: 'inter_female', botSkill: 'intermediate', expectedHuman: true },
+    1: { name: 'Prince', gender: 'male', avatarId: 'expert_male', botSkill: 'expert' },
+    3: { name: 'Whitney', gender: 'female', avatarId: 'expert_female', botSkill: 'expert' },
+  });
+
+  // In the lobby: Team 1 has human host + invited friend -> keeps "Rimouski Oceanic";
+  // Team 2 has two pure bots (Prince & Whitney) -> resolves to "Prince & Whitney" even if raw name was "Jim & Janis"
+  const lobbyNames = resolveLobbyTeamNames(seats, 'Rimouski Oceanic', 'Jim & Janis');
+  assert.equal(lobbyNames.team1Name, 'Rimouski Oceanic');
+  assert.equal(lobbyNames.team2Name, 'Prince & Whitney');
+
+  // When round state starts with Prince & Whitney on Team 2, state.teamNames.team2 is "Prince & Whitney"
+  const joined = claimSeatInRoom(seats, 'host_1', 'u_2', 'Johanne', 'female', 'inter_female', 2)!;
+  const roundState = buildMultiplayerRoundState(
+    { seats: joined.seats, team1Name: 'Rimouski Oceanic', team2Name: 'Jim & Janis' },
+    'en',
+    1
+  );
+  assert.equal(roundState.teamNames?.team1, 'Rimouski Oceanic');
+  assert.equal(roundState.teamNames?.team2, 'Prince & Whitney');
+
+  // If Team 2 has reserved human friends ("Sherbrooke"), lobby preserves "Sherbrooke" while waiting for them
+  const friendSeats = createInitialRoomSeats('host_1', 'Gilles', 'male', 'expert_male', 'en', {
+    1: { name: 'Alain', gender: 'male', avatarId: 'inter_male', botSkill: 'intermediate', expectedHuman: true },
+    3: { name: 'Jolene', gender: 'female', avatarId: 'inter_female', botSkill: 'intermediate', expectedHuman: true },
+  });
+  const friendLobbyNames = resolveLobbyTeamNames(friendSeats, 'Rimouski Oceanic', 'Sherbrooke');
+  assert.equal(friendLobbyNames.team2Name, 'Sherbrooke');
 });
 
 test('multiplayer matches accumulate stats across sessions in multiplayer league and shared tournament stats', () => {

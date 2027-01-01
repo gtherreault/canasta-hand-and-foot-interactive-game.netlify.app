@@ -472,7 +472,8 @@ export function groupSelectionIntoMelds(
   existingTeamMelds: Meld[],
   isOpened: boolean,
   completedRankMode: 'ask' | 'new' | 'extend' = 'extend',
-  wildAssignments?: Record<string, Rank>
+  wildAssignments?: Record<string, Rank>,
+  preferredExtendMeldId?: string
 ): {
   valid: boolean;
   newMelds: { rank: Rank; cards: Card[] }[];
@@ -537,9 +538,20 @@ export function groupSelectionIntoMelds(
   for (const [rank, rankNaturals] of rankEntries) {
     const explicitWilds = assignedWildsByRank.get(rank) ?? [];
 
-    const hasWildForThisRank = explicitWilds.length > 0 || remainingWilds.length > 0;
+    // Only treat unassigned wilds as targeting this rank if this rank needs a wild (e.g. a pair)
+    // or if this is the only natural rank selected alongside wilds.
+    const otherRankNeedsWild = rankEntries.some(
+      ([otherRank, otherNaturals]) =>
+        otherRank !== rank &&
+        otherNaturals.length === 2 &&
+        (assignedWildsByRank.get(otherRank)?.length ?? 0) === 0
+    );
+    const usesUnassignedWild =
+      remainingWilds.length > 0 &&
+      (rankNaturals.length === 2 || (rankEntries.length === 1 && !otherRankNeedsWild));
+    const hasWildForThisRank = explicitWilds.length > 0 || usesUnassignedWild;
 
-    // Prefer an incomplete Impure meld if wilds are present; otherwise any incomplete meld (< 7 cards)
+    // Prefer an incomplete Impure meld if wilds are present; otherwise check incomplete Pure / Impure separately
     const incompleteImpure = isOpened
       ? existingTeamMelds.find(
           (m) => m.rank === rank && m.cards.length < 7 && m.cards.some(isWildCard)
@@ -550,14 +562,41 @@ export function groupSelectionIntoMelds(
           (m) => m.rank === rank && m.cards.length < 7 && m.cards.every((c) => !isWildCard(c))
         )
       : undefined;
-    const incompleteExisting =
-      hasWildForThisRank && rankNaturals.length >= 2
+    const completedPure = isOpened
+      ? existingTeamMelds.find(
+          (m) => m.rank === rank && m.cards.length >= 7 && m.cards.every((c) => !isWildCard(c))
+        )
+      : undefined;
+    const preferredCompleted =
+      isOpened && preferredExtendMeldId
+        ? existingTeamMelds.find(
+            (m) => m.id === preferredExtendMeldId && m.rank === rank && m.cards.length >= 7
+          )
+        : undefined;
+    const completedAny = isOpened
+      ? preferredCompleted ??
+        completedPure ??
+        existingTeamMelds.find((m) => m.rank === rank && m.cards.length >= 7)
+      : undefined;
+
+    // If a team already has a completed Pure Canasta of this rank (and no open incomplete Pure meld),
+    // and the player selected 3+ natural cards with no wilds for this rank, NEVER silently dump them
+    // into either the completed Pure Canasta or a coexisting incomplete Impure meld — always honor completedRankMode!
+    const isPureSecondTrackCandidate = Boolean(
+      isOpened &&
+        !hasWildForThisRank &&
+        rankNaturals.length >= 3 &&
+        !incompletePure &&
+        completedPure
+    );
+
+    const incompleteExisting = isPureSecondTrackCandidate
+      ? undefined
+      : hasWildForThisRank && rankNaturals.length >= 2
         ? incompleteImpure
         : incompletePure ?? incompleteImpure;
     const completedExisting =
-      isOpened && !incompleteExisting
-        ? existingTeamMelds.find((m) => m.rank === rank && m.cards.length >= 7)
-        : undefined;
+      isOpened && !incompleteExisting ? completedAny : undefined;
 
     let targetToExtend: Meld | undefined = incompleteExisting;
 

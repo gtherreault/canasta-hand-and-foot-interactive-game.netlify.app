@@ -36,7 +36,11 @@ import {
   getDefaultProfilesForLanguage,
   normalizeSkillAvatarId,
 } from './players';
-import { validateTableLineupNoDuplicates } from './savedTeams';
+import {
+  resolveBotPairTeamName,
+  resolveTeamDisplayName,
+  validateTableLineupNoDuplicates,
+} from './savedTeams';
 import { OperationType, auth, db, handleFirestoreError } from '../firebase';
 import { TableReactionKey } from '../components/TableReactionsBar';
 import {
@@ -624,6 +628,19 @@ export function buildMultiplayerRoundState(
   const roundHistory = carryover?.roundHistory ?? [];
   const starterIndex = carryover?.starterIndex ?? 0;
 
+  const resolvedTeam1Name = resolveTeamDisplayName(
+    room.team1Name,
+    { name: seat0.name, isHuman: !seat0.isBot },
+    { name: seat2.name, isHuman: !seat2.isBot },
+    'Team 1'
+  );
+  const resolvedTeam2Name = resolveTeamDisplayName(
+    room.team2Name,
+    { name: seat1.name, isHuman: !seat1.isBot },
+    { name: seat3.name, isHuman: !seat3.isBot },
+    'Team 2'
+  );
+
   const base = createInitialRoundState(
     roundNumber,
     teamScores,
@@ -638,8 +655,8 @@ export function buildMultiplayerRoundState(
     {},
     [],
     {
-      team1: room.team1Name,
-      team2: room.team2Name,
+      team1: resolvedTeam1Name,
+      team2: resolvedTeam2Name,
     }
   );
 
@@ -665,6 +682,36 @@ export function buildMultiplayerRoundState(
   });
 
   return stripUndefinedDeep(base);
+}
+
+/**
+ * Resolves authoritative lobby team names for a 4-seat multiplayer room:
+ * - If BOTH seats on a team are pure AI bots (`isBot && !expectedHuman`), the team name
+ *   ALWAYS matches the two bot players seated on that team (e.g. "Prince & Whitney").
+ * - If either seat is a joined human OR reserved for an invited friend (`expectedHuman`),
+ *   preserves the custom team name.
+ */
+export function resolveLobbyTeamNames(
+  seats: readonly MultiplayerSeat[],
+  rawTeam1Name: string,
+  rawTeam2Name: string
+): { team1Name: string; team2Name: string } {
+  const s0 = seats[0];
+  const s1 = seats[1];
+  const s2 = seats[2];
+  const s3 = seats[3];
+
+  const t1AllBots = Boolean(s0?.isBot && !s0.expectedHuman && s2?.isBot && !s2.expectedHuman);
+  const t2AllBots = Boolean(s1?.isBot && !s1.expectedHuman && s3?.isBot && !s3.expectedHuman);
+
+  const team1Name = t1AllBots
+    ? resolveBotPairTeamName(s0.name, s2.name)
+    : rawTeam1Name.trim().slice(0, 24) || 'Team 1';
+  const team2Name = t2AllBots
+    ? resolveBotPairTeamName(s1.name, s3.name)
+    : rawTeam2Name.trim().slice(0, 24) || 'Team 2';
+
+  return { team1Name, team2Name };
 }
 
 /* ============================================================================
@@ -802,6 +849,7 @@ export async function createMultiplayerRoom(params: {
     params.lang,
     params.initialBotPreferences
   );
+  const syncedTeamNames = resolveLobbyTeamNames(seats, cleanTeam1, cleanTeam2);
   const memberUids = [hostUid];
 
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -817,8 +865,8 @@ export async function createMultiplayerRoom(params: {
         hostUid,
         status: 'LOBBY',
         hostActive: true,
-        team1Name: cleanTeam1,
-        team2Name: cleanTeam2,
+        team1Name: syncedTeamNames.team1Name,
+        team2Name: syncedTeamNames.team2Name,
         tournamentId,
         tournamentName: tournamentId ? cleanTournamentName : '',
         seats,
@@ -1218,10 +1266,14 @@ export async function startMultiplayerMatch(
   }
   const path = `rooms/${room.roomCode}`;
   const initialState = buildMultiplayerRoundState(room, lang, 1);
+  const syncedTeam1Name = (initialState.teamNames?.team1 || room.team1Name).trim().slice(0, 24) || 'Team 1';
+  const syncedTeam2Name = (initialState.teamNames?.team2 || room.team2Name).trim().slice(0, 24) || 'Team 2';
   try {
     await updateDoc(doc(db, 'rooms', room.roomCode), {
       status: 'PLAYING',
       hostActive: true,
+      team1Name: syncedTeam1Name,
+      team2Name: syncedTeam2Name,
       gameVersion: 1,
       state: stripUndefinedDeep(initialState),
       pendingGoOutRequest: null,

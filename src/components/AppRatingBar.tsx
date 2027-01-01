@@ -24,7 +24,7 @@ import {
 interface AppRatingBarProps {
   lang: Language;
   onOpenFeedback?: () => void;
-  variant?: 'pill' | 'square';
+  variant?: 'pill' | 'square' | 'tile';
   popoverAlign?: 'left' | 'center' | 'right';
 }
 
@@ -246,12 +246,14 @@ export const AppRatingBar: React.FC<AppRatingBarProps> = ({
       : 'Rate';
 
   const isSquare = variant === 'square';
+  const isTile = variant === 'tile';
+  const isCard = isSquare || isTile;
 
   return (
     <div
       ref={containerRef}
       data-testid="app-rating-bar"
-      className={isSquare ? 'relative w-full' : 'relative shrink-0'}
+      className={isCard ? 'relative w-full h-full' : 'relative shrink-0'}
     >
       <button
         type="button"
@@ -277,14 +279,16 @@ export const AppRatingBar: React.FC<AppRatingBarProps> = ({
           }
         }}
         className={
-          isSquare
-            ? 'aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-rose-400/60 text-rose-50 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400'
-            : 'min-h-[38px] px-3 rounded-xl bg-slate-950/60 hover:bg-slate-900/85 border border-rose-400/35 text-rose-100 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400'
+          isTile
+            ? 'w-full h-full min-h-[86px] lg:min-h-[96px] p-2.5 rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-rose-400/60 text-rose-50 flex flex-col items-center justify-center gap-1 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400'
+            : isSquare
+              ? 'aspect-square w-full p-1.5 sm:p-3 rounded-2xl bg-slate-950/75 hover:bg-slate-900/90 active:scale-[0.97] border-2 border-rose-400/60 text-rose-50 flex flex-col items-center justify-center gap-1 sm:gap-1.5 shadow-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400'
+              : 'min-h-[38px] px-3 rounded-xl bg-slate-950/60 hover:bg-slate-900/85 border border-rose-400/35 text-rose-100 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400'
         }
       >
         <Heart
           aria-hidden="true"
-          className={`${isSquare ? 'w-5 h-5 sm:w-6 sm:h-6' : 'w-3.5 h-3.5'} shrink-0 transition-colors ${
+          className={`${isCard ? 'w-5 h-5 sm:w-6 sm:h-6' : 'w-3.5 h-3.5'} shrink-0 transition-colors ${
             userHearts || formattedAverage
               ? 'fill-red-500 text-red-500'
               : 'text-rose-300'
@@ -293,7 +297,7 @@ export const AppRatingBar: React.FC<AppRatingBarProps> = ({
         <span
           data-testid="app-rating-status"
           className={
-            isSquare
+            isCard
               ? `font-extrabold text-[11px] sm:text-sm md:text-base leading-tight text-center ${justRated ? 'text-rose-300' : ''}`
               : justRated
                 ? 'text-rose-300'
@@ -306,7 +310,7 @@ export const AppRatingBar: React.FC<AppRatingBarProps> = ({
           <span
             data-testid="app-rating-summary"
             className={
-              isSquare
+              isCard
                 ? 'text-[9px] sm:text-[10px] font-bold text-rose-200/90 leading-none tabular-nums'
                 : 'text-[11px] font-bold text-rose-200/90 tabular-nums'
             }

@@ -15,6 +15,7 @@ import {
   getDefaultProfileByName,
   getSavedPhotoForName,
 } from './players';
+import { resolveTeamDisplayName } from './savedTeams';
 
 export interface PassAndPlaySeatConfig {
   seatIndex: 0 | 1 | 2 | 3;
@@ -158,8 +159,8 @@ export function buildPassAndPlayRoundState(params: {
     teamMelds: { team1: [], team2: [] },
     teamScores: { ...teamScores },
     teamNames: {
-      team1: config.teamNames.team1.trim() || `${players[0].name} & ${players[2].name}`,
-      team2: config.teamNames.team2.trim() || `${players[1].name} & ${players[3].name}`,
+      team1: resolveTeamDisplayName(config.teamNames.team1, players[0], players[2]),
+      team2: resolveTeamDisplayName(config.teamNames.team2, players[1], players[3]),
     },
     roundHistory: [...roundHistory],
     lastActionText: `Round ${roundNumber} — Each human player cuts 22 cards from their personal deck.`,

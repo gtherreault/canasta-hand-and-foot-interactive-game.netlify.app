@@ -20,6 +20,7 @@ import {
   resolvePlayerGender,
 } from '../data/players';
 import { getSeatPerspective } from '../data/multiplayer';
+import { resolveTeamDisplayName } from '../data/savedTeams';
 
 interface TableOverviewModalProps {
   game: GameState;
@@ -339,8 +340,8 @@ export const TableOverviewModal: React.FC<TableOverviewModalProps> = ({
   const team1OpenedCount = (youOpened ? 1 : 0) + (northOpened ? 1 : 0);
   const team2OpenedCount = (westOpened ? 1 : 0) + (eastOpened ? 1 : 0);
 
-  const team1Title = game.teamNames?.[myTeamId]?.trim() || `${you.name} & ${north.name}`;
-  const team2Title = game.teamNames?.[oppTeamId]?.trim() || `${west.name} & ${east.name}`;
+  const team1Title = resolveTeamDisplayName(game.teamNames?.[myTeamId], you, north);
+  const team2Title = resolveTeamDisplayName(game.teamNames?.[oppTeamId], west, east);
 
   const team1Active = currentId === you.id || currentId === north.id;
   const team2Active = currentId === west.id || currentId === east.id;

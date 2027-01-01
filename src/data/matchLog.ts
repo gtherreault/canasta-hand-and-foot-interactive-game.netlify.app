@@ -15,7 +15,7 @@ import {
   recordHumanMatchOnStore,
 } from './botLeague';
 import { resolvePlayerGender, resolvePlayerSkill } from './players';
-import { sanitizeFirestoreSafeId } from './savedTeams';
+import { resolveTeamDisplayName, sanitizeFirestoreSafeId } from './savedTeams';
 import { TableFeltThemeId } from './tableThemes';
 import { ScorecardImageInput } from '../utils/scorecardImage';
 import { escapeHtml } from './reportHtml';
@@ -195,8 +195,18 @@ export function buildMatchLogEntryFromGame(params: {
   const t2p1 = t2Players[0]?.name ?? 'Opponent 1';
   const t2p2 = t2Players[1]?.name ?? 'Opponent 2';
 
-  const team1Name = formatTeamLabelWithRoster(game.teamNames?.team1, t1p1, t1p2).slice(0, 80);
-  const team2Name = formatTeamLabelWithRoster(game.teamNames?.team2, t2p1, t2p2).slice(0, 80);
+  const resolvedTeam1Label = resolveTeamDisplayName(
+    game.teamNames?.team1,
+    t1Players[0],
+    t1Players[1]
+  );
+  const resolvedTeam2Label = resolveTeamDisplayName(
+    game.teamNames?.team2,
+    t2Players[0],
+    t2Players[1]
+  );
+  const team1Name = formatTeamLabelWithRoster(resolvedTeam1Label, t1p1, t1p2).slice(0, 80);
+  const team2Name = formatTeamLabelWithRoster(resolvedTeam2Label, t2p1, t2p2).slice(0, 80);
 
   let team1Pure = 0;
   let team1Impure = 0;

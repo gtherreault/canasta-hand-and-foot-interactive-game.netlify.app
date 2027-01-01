@@ -17,7 +17,9 @@ import {
   removePlayerFromSavedTeams,
   removeSavedTeamName,
   renamePlayerInSavedTeams,
+  resolveBotPairTeamName,
   resolveSavedTeamLineupSelection,
+  resolveTeamDisplayName,
   sanitizeFirestoreSafeId,
   sanitizeTeamMemberNames,
   suggestDefaultTeamName,
@@ -304,5 +306,57 @@ test('suggestDefaultTeamName follows Bot+Bot, Human+Bot, and Human+Human rules',
   assert.equal(isLegacyNoveltyBotTeamName('Freddie & Dolly'), true);
   assert.equal(isLegacyNoveltyBotTeamName('Jim & Janis'), false);
   assert.equal(isLegacyNoveltyBotTeamName('Rimouski Oceanic'), false);
+});
+
+test('resolveBotPairTeamName and resolveTeamDisplayName always match all-bot teams to their actual bots while preserving custom human team names', () => {
+  // Mixed bot pair (Prince + Whitney) -> "Prince & Whitney" even if stale team name says "Jim & Janis"
+  assert.equal(resolveBotPairTeamName('Prince', 'Whitney'), 'Prince & Whitney');
+  assert.equal(
+    resolveTeamDisplayName(
+      'Jim & Janis',
+      { name: 'Prince', isHuman: false },
+      { name: 'Whitney', isHuman: false }
+    ),
+    'Prince & Whitney'
+  );
+
+  // Built-in bot pair in reverse order normalizes to canonical "<Male> & <Female>"
+  assert.equal(
+    resolveTeamDisplayName(
+      'Stale Name',
+      { name: 'Janis', isHuman: false },
+      { name: 'Jim', isHuman: false }
+    ),
+    'Jim & Janis'
+  );
+
+  // Human + Human team preserves its custom team name ("Rimouski Oceanic")
+  assert.equal(
+    resolveTeamDisplayName(
+      'Rimouski Oceanic',
+      { name: 'Gilles', isHuman: true },
+      { name: 'Johanne', isHuman: true }
+    ),
+    'Rimouski Oceanic'
+  );
+
+  // Human + Bot team also preserves its custom team name
+  assert.equal(
+    resolveTeamDisplayName(
+      'Rimouski Oceanic',
+      { name: 'Gilles', isHuman: true },
+      { name: 'Dolly', isHuman: false }
+    ),
+    'Rimouski Oceanic'
+  );
+});
+
+test('upsertSavedTeamWithMembers refuses to corrupt built-in bot team rosters with mismatched bots', () => {
+  const res = upsertSavedTeamWithMembers([], 'Jim & Janis', 'bot', ['Prince', 'Whitney']);
+  assert.equal(res.ok, true);
+  assert.equal(res.created, false);
+  assert.equal(res.entry?.name, 'Jim & Janis');
+  assert.deepEqual(res.entry?.memberNames, ['Jim', 'Janis']);
+  assert.equal(res.nextList.length, 0);
 });
 
