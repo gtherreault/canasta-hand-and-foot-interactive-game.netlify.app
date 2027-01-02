@@ -149,6 +149,147 @@ export function findBuiltinBotTeamByMembers(
 }
 
 /**
+ * 8 Balanced Mixed-Skill Bot Teams (1 Male + 1 Female each, all 16 bots used once):
+ * Snake-drafted strongest + weakest so every team has nearly equal combined strength (~61%–66%):
+ * - 4 Guru + Beginner pairs: Jimmy & Nina, John & Janis, Jim & Edith, Ray & Dolly
+ * - 4 Expert + Intermediate pairs: Michael & Aretha, Louis & Amy, Prince & Tina, Hank & Whitney
+ */
+export const BALANCED_BOT_TEAM_SLOTS: readonly {
+  readonly id: string;
+  readonly slot1: number;
+  readonly slot2: number;
+}[] = [
+  { id: 'bal_team_1', slot1: 0, slot2: 15 },
+  { id: 'bal_team_2', slot1: 13, slot2: 2 },
+  { id: 'bal_team_3', slot1: 1, slot2: 14 },
+  { id: 'bal_team_4', slot1: 12, slot2: 3 },
+  { id: 'bal_team_5', slot1: 4, slot2: 11 },
+  { id: 'bal_team_6', slot1: 9, slot2: 6 },
+  { id: 'bal_team_7', slot1: 5, slot2: 10 },
+  { id: 'bal_team_8', slot1: 8, slot2: 7 },
+];
+
+const SLOT_SKILL_RATING_PCT: readonly number[] = [
+  94, 91, 93, 89,
+  79, 76, 77, 74,
+  57, 53, 55, 51,
+  34, 30, 32, 28,
+];
+
+const SKILL_TIER_ORDER: Record<BotSkillLevel, number> = {
+  guru: 0,
+  expert: 1,
+  intermediate: 2,
+  beginner: 3,
+};
+
+const SKILL_TIER_LABEL: Record<BotSkillLevel, string> = {
+  guru: 'Guru',
+  expert: 'Expert',
+  intermediate: 'Intermediate',
+  beginner: 'Beginner',
+};
+
+const BALANCED_SKILL_COMBO_SET = new Set<string>([
+  'Guru + Beginner',
+  'Expert + Intermediate',
+]);
+
+export interface AllBotComboTeamDefinition {
+  id: string;
+  name: string;
+  slot1: number;
+  slot2: number;
+  memberNames: [string, string];
+  skill1: BotSkillLevel;
+  skill2: BotSkillLevel;
+  skillComboLabel: string;
+  /** True for cross-tier balanced pairings (Guru + Beginner or Expert + Intermediate) */
+  isBalanced: boolean;
+  isMixedGender: boolean;
+  avgSkillPct: number;
+}
+
+function formatComboLabel(a: BotSkillLevel, b: BotSkillLevel): string {
+  return SKILL_TIER_ORDER[a] <= SKILL_TIER_ORDER[b]
+    ? `${SKILL_TIER_LABEL[a]} + ${SKILL_TIER_LABEL[b]}`
+    : `${SKILL_TIER_LABEL[b]} + ${SKILL_TIER_LABEL[a]}`;
+}
+
+function buildComboDefinition(
+  id: string,
+  slot1: number,
+  slot2: number,
+  profiles: ReturnType<typeof getEffectiveDefaultProfiles>
+): AllBotComboTeamDefinition {
+  const p1 = profiles[slot1] ?? FIXED_DEFAULT_PROFILES[slot1];
+  const p2 = profiles[slot2] ?? FIXED_DEFAULT_PROFILES[slot2];
+  const skillComboLabel = formatComboLabel(p1.skillLevel, p2.skillLevel);
+  const r1 = SLOT_SKILL_RATING_PCT[slot1] ?? 55;
+  const r2 = SLOT_SKILL_RATING_PCT[slot2] ?? 55;
+  return {
+    id,
+    name: buildCombinedPairTeamName(p1.name, p2.name),
+    slot1,
+    slot2,
+    memberNames: [p1.name, p2.name],
+    skill1: p1.skillLevel,
+    skill2: p2.skillLevel,
+    skillComboLabel,
+    isBalanced: BALANCED_SKILL_COMBO_SET.has(skillComboLabel),
+    isMixedGender: p1.gender !== p2.gender,
+    avgSkillPct: Math.round((r1 + r2) / 2),
+  };
+}
+
+/**
+ * Returns the 8 Balanced Mixed-Skill Bot Teams (4 Guru+Beginner & 4 Expert+Intermediate,
+ * 1 Male + 1 Female each) reflecting any active bot avatar renames.
+ */
+export function getEffectiveBalancedBotTeams(): AllBotComboTeamDefinition[] {
+  const profiles = getEffectiveDefaultProfiles();
+  return BALANCED_BOT_TEAM_SLOTS.map((cfg) =>
+    buildComboDefinition(cfg.id, cfg.slot1, cfg.slot2, profiles)
+  );
+}
+
+/**
+ * Dynamically generates all C(16, 2) = 120 unique 2-bot team combinations from the 16 AI bots,
+ * reflecting any custom bot renames.
+ */
+export function getAll120BotTeamCombinations(): AllBotComboTeamDefinition[] {
+  const profiles = getEffectiveDefaultProfiles();
+  const combos: AllBotComboTeamDefinition[] = [];
+  for (let i = 0; i < profiles.length; i++) {
+    for (let j = i + 1; j < profiles.length; j++) {
+      combos.push(buildComboDefinition(`combo_${i}_${j}`, i, j, profiles));
+    }
+  }
+  return combos;
+}
+
+/**
+ * Finds a bot pair from the 8 built-in teams or any of the 120 unique 2-bot combinations
+ * by team name (e.g., "Jimmy & Nina" or "Nina & Jimmy").
+ */
+export function findAnyBotComboTeamByName(rawName: string): AllBotComboTeamDefinition | undefined {
+  const norm = rawName.trim().toLowerCase();
+  if (!norm) return undefined;
+  const allCombos = getAll120BotTeamCombinations();
+  const direct = allCombos.find((c) => c.name.trim().toLowerCase() === norm);
+  if (direct) return direct;
+  const parts = rawName.split('&').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (parts.length === 2 && parts[0] !== parts[1]) {
+    return allCombos.find((c) => {
+      const m1 = c.memberNames[0].trim().toLowerCase();
+      const m2 = c.memberNames[1].trim().toLowerCase();
+      return (m1 === parts[0] && m2 === parts[1]) || (m1 === parts[1] && m2 === parts[0]);
+    });
+  }
+  return undefined;
+}
+
+/**
  * Canonical team name for an all-bot pair: uses the built-in "<Male> & <Female>"
  * order if the two bots form one of the 8 built-in bot teams, otherwise "<Bot1> & <Bot2>".
  */

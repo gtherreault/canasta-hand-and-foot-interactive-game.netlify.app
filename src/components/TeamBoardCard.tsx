@@ -25,6 +25,7 @@ import { MeldGroup } from './MeldGroup';
 import { HumanStandingsStore, loadHumanStandingsStore } from '../data/botLeague';
 import { computeHumanStarRank } from '../data/humanRanking';
 import { HumanStarRankBadge } from './HumanStarRankBadge';
+import { computeSeatDealDelayMs } from '../utils/handDisplay';
 
 interface TeamBoardCardProps {
   teamId: TeamId;
@@ -47,6 +48,8 @@ interface TeamBoardCardProps {
   localPlayerId?: string;
   humanStandingsStore?: HumanStandingsStore;
   compactMode: boolean;
+  dealingRoundKey?: number | null;
+  recentMeldDeltas?: Record<string, number>;
   lang: Language;
   labels: {
     opened: string;
@@ -77,6 +80,8 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
   localPlayerId,
   humanStandingsStore,
   compactMode,
+  dealingRoundKey = null,
+  recentMeldDeltas,
   lang,
   labels,
 }) => {
@@ -278,7 +283,41 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
                         <span>{openingBadgeLabel}</span>
                       </span>
 
-                      <span className={`font-mono-num text-[9.5px] sm:text-[10.5px] leading-none inline-block whitespace-nowrap tracking-tight ${counterClass}`}>
+                      {dealingRoundKey ? (() => {
+                        const seatIdx = Math.max(0, game.players.findIndex((p) => p.id === pl.id));
+                        const baseDelay = computeSeatDealDelayMs(seatIdx);
+                        return (
+                          <span
+                            key={`${dealingRoundKey}-${pl.id}`}
+                            data-testid={`seat-deal-cards-${pl.id}`}
+                            aria-hidden="true"
+                            className="inline-flex items-center -space-x-1 mr-0.5"
+                          >
+                            {[0, 1, 2].map((cardStep) => (
+                              <span
+                                key={cardStep}
+                                style={{ animationDelay: `${baseDelay + cardStep * 65}ms` }}
+                                className="animate-seat-deal-card inline-block w-[7px] h-[10px] rounded-[2px] bg-[#FCFBF7] border border-slate-400 shadow-xs"
+                              />
+                            ))}
+                          </span>
+                        );
+                      })() : null}
+
+                      <span
+                        style={
+                          dealingRoundKey
+                            ? {
+                                animationDelay: `${computeSeatDealDelayMs(
+                                  Math.max(0, game.players.findIndex((p) => p.id === pl.id))
+                                )}ms`,
+                              }
+                            : undefined
+                        }
+                        className={`font-mono-num text-[9.5px] sm:text-[10.5px] leading-none inline-block whitespace-nowrap tracking-tight ${counterClass} ${
+                          dealingRoundKey ? 'animate-seat-deal-pop' : ''
+                        }`}
+                      >
                         {count}
                         <span className={plOpened ? 'text-white/80 font-bold' : 'text-slate-500 font-semibold'}>
                           ·{pl.personalDeck?.length ?? 0}
@@ -393,6 +432,7 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
                         meld={meld}
                         canExtend={extendAllowed}
                         hintHighlight={isHintTarget}
+                        recentDelta={recentMeldDeltas?.[meld.id] ?? 0}
                         onExtend={canTapMeld ? onExtendMeld : undefined}
                         lang={lang}
                         compact={compactMode}
@@ -438,6 +478,7 @@ export const TeamBoardCard: React.FC<TeamBoardCardProps> = ({
                         meld={meld}
                         canExtend={extendAllowed}
                         hintHighlight={isHintTarget}
+                        recentDelta={recentMeldDeltas?.[meld.id] ?? 0}
                         onExtend={canTapMeld ? onExtendMeld : undefined}
                         lang={lang}
                         compact={compactMode}

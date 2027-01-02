@@ -1,5 +1,8 @@
+import { DEAL_CARD_STAGGER_MS, computeDealSoundOffsetsMs } from './handDisplay';
+
 class SoundEffects {
   private ctx: AudioContext | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
   public muted = false;
 
   private getContext(): AudioContext | null {
@@ -14,6 +17,98 @@ class SoundEffects {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.noiseBuffer && this.noiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.noiseBuffer;
+    }
+    const length = Math.floor(ctx.sampleRate * 0.09);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      // Smoothly tapered white noise for authentic card-stock paper glide
+      const env = Math.sin((i / length) * Math.PI);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    this.noiseBuffer = buffer;
+    return buffer;
+  }
+
+  private scheduleCardSlide(
+    ctx: AudioContext,
+    startTime: number,
+    pitchFactor: number = 1,
+    volume: number = 0.085
+  ) {
+    // Layer 1: Crisp bandpass-filtered card paper swish across felt
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(1.6, startTime);
+    filter.frequency.setValueAtTime(2450 * pitchFactor, startTime);
+    filter.frequency.exponentialRampToValueAtTime(1180 * pitchFactor, startTime + 0.052);
+
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.0001, startTime);
+    noiseGain.gain.linearRampToValueAtTime(volume, startTime + 0.01);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0008, startTime + 0.058);
+
+    noise.connect(filter);
+    filter.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(startTime);
+    noise.stop(startTime + 0.065);
+
+    // Layer 2: Soft tactile card-landing tap on felt table
+    const thump = ctx.createOscillator();
+    const thumpGain = ctx.createGain();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(175 * pitchFactor, startTime + 0.012);
+    thump.frequency.exponentialRampToValueAtTime(76, startTime + 0.048);
+
+    thumpGain.gain.setValueAtTime(0.0001, startTime + 0.012);
+    thumpGain.gain.linearRampToValueAtTime(volume * 0.42, startTime + 0.018);
+    thumpGain.gain.exponentialRampToValueAtTime(0.0008, startTime + 0.052);
+
+    thump.connect(thumpGain);
+    thumpGain.connect(ctx.destination);
+    thump.start(startTime + 0.012);
+    thump.stop(startTime + 0.056);
+  }
+
+  public playCardSlide(pitchFactor = 1) {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    this.scheduleCardSlide(ctx, ctx.currentTime, pitchFactor, 0.085);
+  }
+
+  /**
+   * Plays a crisp, musical staggered card-deal flurry synchronized with the round-start spring deal wave,
+   * followed by a distinct starter-discard snap onto the center felt.
+   */
+  public playRoundDealSequence(
+    cardCount: number = 11,
+    staggerMs: number = DEAL_CARD_STAGGER_MS
+  ) {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const offsetsMs = computeDealSoundOffsetsMs(cardCount, staggerMs);
+    if (offsetsMs.length === 0) return;
+
+    const baseTime = ctx.currentTime + 0.02;
+    offsetsMs.forEach((offsetMs, idx) => {
+      const progress = offsetsMs.length > 1 ? idx / (offsetsMs.length - 1) : 0;
+      const pitchFactor = 0.94 + progress * 0.14;
+      const vol = 0.068 + progress * 0.022;
+      this.scheduleCardSlide(ctx, baseTime + offsetMs / 1000, pitchFactor, vol);
+    });
+
+    // Final crisp starter discard card snap right as the last cards settle
+    const lastOffsetSec = (offsetsMs[offsetsMs.length - 1] ?? 0) / 1000;
+    this.scheduleCardSlide(ctx, baseTime + lastOffsetSec + 0.095, 1.16, 0.105);
   }
 
   public playTap() {

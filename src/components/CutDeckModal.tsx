@@ -293,9 +293,143 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
         .filter((r): r is PlayerCutInfo => Boolean(r))
     : [];
 
+  const renderFooter = () => {
+    if (!hasCut && myCut22Submitted) {
+      return null;
+    }
+
+    if (!hasCut && !isReady) {
+      return (
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={handleShuffleClick}
+            className="w-full min-h-[46px] sm:min-h-[50px] rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-[0.98] border border-slate-600 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+          >
+            <Shuffle className="w-4 h-4 text-sky-300 shrink-0" />
+            <span className="truncate">{fr ? 'Brasser' : 'Shuffle Deck'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsReady(true)}
+            className="w-full min-h-[46px] sm:min-h-[50px] rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg cursor-pointer transition-all"
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span className="truncate">{fr ? 'Prêt à jouer' : 'Confirm Ready'}</span>
+          </button>
+        </div>
+      );
+    }
+
+    if (!hasCut) {
+      return (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={handleShuffleClick}
+            className="min-h-[46px] sm:min-h-[50px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-[0.98] border border-slate-600 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all shrink-0"
+          >
+            <Shuffle className="w-4 h-4 text-sky-300" />
+            {fr ? 'Brasser' : 'Shuffle'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onPerformCut(cutGuess)}
+            className="flex-1 min-h-[46px] sm:min-h-[50px] rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-slate-950 font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
+          >
+            <Scissors className="w-5 h-5 shrink-0" />
+            {fr ? 'Couper le paquet' : 'Cut Deck'}
+          </button>
+        </div>
+      );
+    }
+
+    if (!inFirstPlayerCut) {
+      if (isRound1) {
+        return (
+          <div className="space-y-1.5">
+            {otherFriendsStartedFirstCut && (
+              <p className="text-center text-[11px] font-semibold text-amber-300">
+                {fr
+                  ? 'Vos amis coupent déjà pour le premier joueur — rejoignez-les !'
+                  : 'Friends are already cutting for first player — jump in!'}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={handleEnterFirstPlayerCut}
+              className="w-full min-h-[46px] sm:min-h-[50px] rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-slate-950 font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
+            >
+              <Crown className="w-5 h-5 shrink-0" />
+              {fr ? 'Couper pour le premier joueur' : 'Cut for First Player'}
+              <ArrowRight className="w-5 h-5 shrink-0" />
+            </button>
+          </div>
+        );
+      }
+
+      return (
+        <button
+          type="button"
+          onClick={() => onStartRound()}
+          className="w-full min-h-[46px] sm:min-h-[50px] rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
+        >
+          {fr ? 'Commencer la manche' : 'Start Round'}
+          <ArrowRight className="w-5 h-5 shrink-0" />
+        </button>
+      );
+    }
+
+    if (hasWinner && winnerPlayer && winnerDraw && players) {
+      return (
+        <button
+          type="button"
+          onClick={() => onStartRound(winnerIndex ?? 0)}
+          className="w-full min-h-[46px] sm:min-h-[50px] rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
+        >
+          {fr ? 'Commencer la manche 1' : 'Start Round 1'}
+          <ArrowRight className="w-5 h-5 shrink-0" />
+        </button>
+      );
+    }
+
+    if (isMultiplayer && myFirstCutSubmitted) {
+      return null;
+    }
+
+    if (isMultiplayer && !humanInContention && !noHumanInContention) {
+      return null;
+    }
+
+    return (
+      <button
+        type="button"
+        data-testid="first-player-cut-action-btn"
+        onClick={handlePerformFirstPlayerCut}
+        className="w-full min-h-[46px] sm:min-h-[50px] rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-slate-950 font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
+      >
+        <Scissors className="w-5 h-5 shrink-0" />
+        {isTie
+          ? humanInContention
+            ? fr
+              ? 'Recouper ma pile (Bris d’égalité)'
+              : 'Cut Again (Tie-Breaker)'
+            : fr
+              ? 'Lancer le bris d’égalité'
+              : 'Run Tie-Breaker Cut'
+          : fr
+            ? 'Couper ma pile'
+            : 'Cut My Pile'}
+      </button>
+    );
+  };
+
+  const footerContent = renderFooter();
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm pt-[calc(env(safe-area-inset-top)+0.75rem)] px-0 pb-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm pt-[calc(env(safe-area-inset-top)+0.5rem)] px-0 pb-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={
@@ -308,10 +442,11 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
             : 'Round Deck Setup'
       }
     >
-      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-700/80 p-5 pb-[calc(env(safe-area-inset-bottom)+2rem)] sm:pb-5 text-slate-100 shadow-2xl space-y-4 max-h-full sm:max-h-[92dvh] overflow-y-auto">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-xs font-bold text-amber-400">
+      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-700/80 text-slate-100 shadow-2xl flex flex-col max-h-full sm:max-h-[92dvh] overflow-hidden">
+        {/* Pinned Compact Header */}
+        <div className="shrink-0 px-4 pt-3.5 pb-2 sm:px-5 sm:pt-4 sm:pb-2.5 flex items-start justify-between gap-3 border-b border-white/10 bg-slate-900">
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs font-bold text-amber-400">
               {inFirstPlayerCut
                 ? isTie
                   ? fr
@@ -328,7 +463,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                     ? `Manche ${roundNumber} / ${maxRounds}`
                     : `Round ${roundNumber} / ${maxRounds}`}
             </p>
-            <h2 className="font-display text-2xl font-bold text-white mt-0.5">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-white leading-tight mt-0.5">
               {inFirstPlayerCut
                 ? fr
                   ? 'Couper pour commencer'
@@ -342,51 +477,55 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                     : 'Cut 22 Cards'}
             </h2>
           </div>
-          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
             {inFirstPlayerCut ? (
-              <Crown className="w-5 h-5" />
+              <Crown className="w-4 h-4 sm:w-5 sm:h-5" />
             ) : !hasCut && !isReady && !myCut22Submitted ? (
-              <Shuffle className="w-5 h-5" />
+              <Shuffle className="w-4 h-4 sm:w-5 sm:h-5" />
             ) : (
-              <Scissors className="w-5 h-5" />
+              <Scissors className="w-4 h-4 sm:w-5 sm:h-5" />
             )}
           </div>
         </div>
 
-        {isPassAndPlay && players?.[mySeat] && ((!hasCut && !myCut22Submitted) || (inFirstPlayerCut && !hasWinner && humanInContention)) && (
-          <div className="rounded-xl bg-amber-400/15 border border-amber-400/50 px-3.5 py-2.5 flex items-center gap-3">
-            <PlayerAvatar player={players[mySeat]} size="xs" active />
-            <div className="min-w-0 flex-1 text-left">
-              <div className="text-[11px] font-bold text-amber-200/90">
-                {fr ? 'Passer & Jouer · À couper maintenant' : 'Pass & Play · Cutting Now'}
+        {/* Scrollable Middle Content */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-2.5 sm:px-5 sm:py-3.5 space-y-2.5 sm:space-y-3.5">
+          {isPassAndPlay &&
+            players?.[mySeat] &&
+            ((!hasCut && !myCut22Submitted) ||
+              (inFirstPlayerCut && !hasWinner && humanInContention)) && (
+              <div className="rounded-xl bg-amber-400/15 border border-amber-400/50 px-3 py-2 flex items-center gap-2.5">
+                <PlayerAvatar player={players[mySeat]} size="xs" active />
+                <div className="min-w-0 flex-1 text-left">
+                  <div className="text-[10.5px] font-bold text-amber-200/90">
+                    {fr ? 'Passer & Jouer · À couper maintenant' : 'Pass & Play · Cutting Now'}
+                  </div>
+                  <div className="text-xs sm:text-sm font-extrabold text-white truncate">
+                    {fr
+                      ? `C’est au tour de ${players[mySeat].name}`
+                      : `${players[mySeat].name}'s turn to cut`}
+                  </div>
+                </div>
               </div>
-              <div className="text-sm font-extrabold text-white truncate">
-                {fr
-                  ? `C’est au tour de ${players[mySeat].name}`
-                  : `${players[mySeat].name}'s turn to cut`}
-              </div>
-            </div>
-          </div>
-        )}
+            )}
 
-        <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-          {inFirstPlayerCut
-            ? fr
-              ? 'Chaque joueur coupe une carte dans son paquet : la plus haute commence la partie. Les manches suivantes tournent vers le joueur à gauche. En cas d’égalité exacte, seuls les joueurs à égalité recoupent.'
-              : 'Each player cuts a card from their own pile — highest card starts the game. Next rounds rotate to the player on the left. If players tie on the exact same card, only those tied players cut again.'
-            : !hasCut && !isReady && !myCut22Submitted
+          <p className="text-[11.5px] sm:text-xs text-slate-300 leading-snug">
+            {inFirstPlayerCut
               ? fr
-                ? 'Les 5 paquets sont séparés en 4 paquets personnels équilibrés (sans cartes identiques collées). Brassez votre propre paquet autant de fois que vous le voulez avant de confirmer.'
-                : 'All 5 decks are split into 4 balanced personal decks (spaced so draws avoid identical cards back-to-back). Shuffle your personal deck as many times as you like, then confirm when ready.'
-              : fr
-                ? 'Coupez exactement 22 cartes (+100 pts) : la pile gauche va à votre gauche (Main), la droite devient votre Pied, et vous gardez le reste comme votre propre pioche.'
-                : 'Cut exactly 22 cards for +100 bonus: left 11 goes left (Hand), right 11 becomes your Foot, and you keep the rest as your draw pile.'}
-        </p>
+                ? 'Chaque joueur coupe une carte : la plus haute commence. En cas d’égalité exacte, seuls les joueurs à égalité recoupent.'
+                : 'Each player cuts a card — highest card starts Round 1. If players tie on the exact same card, only tied players cut again.'
+              : !hasCut && !isReady && !myCut22Submitted
+                ? fr
+                  ? 'Les 5 paquets sont séparés en 4 paquets personnels équilibrés. Brassez votre paquet autant de fois que vous le voulez avant de confirmer.'
+                  : 'All 5 decks are split into 4 balanced personal decks. Shuffle your personal deck as many times as you like, then confirm when ready.'
+                : fr
+                  ? 'Coupez exactement 22 cartes (+100 pts) : 11 vont à votre gauche (Main), 11 deviennent votre Pied, et le reste est votre pioche.'
+                  : 'Cut exactly 22 cards for +100 bonus: left 11 goes left (Hand), right 11 becomes your Foot, and you keep the rest as your draw pile.'}
+          </p>
 
-        {!hasCut && myCut22Submitted ? (
-          /* Multiplayer waiting view after this player submitted their Cut-22 */
-          <div className="space-y-4">
-            <div className="rounded-2xl bg-emerald-950/60 border border-emerald-400/45 p-4 space-y-3">
+          {!hasCut && myCut22Submitted ? (
+            /* Multiplayer waiting view after this player submitted their Cut-22 */
+            <div className="rounded-2xl bg-emerald-950/60 border border-emerald-400/45 p-3.5 space-y-2.5">
               <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-200">
                 <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
                 <span>
@@ -409,7 +548,8 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                 {orderedSeatIndices.map((seatIdx) => {
                   const pl = players?.[seatIdx];
                   if (!pl) return null;
-                  const done = !pl.isHuman || typeof mpCut22Submissions?.[String(seatIdx)] === 'number';
+                  const done =
+                    !pl.isHuman || typeof mpCut22Submissions?.[String(seatIdx)] === 'number';
                   return (
                     <div
                       key={pl.id}
@@ -440,10 +580,8 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                 })}
               </div>
             </div>
-          </div>
-        ) : !hasCut && !isReady ? (
-          <div className="space-y-4">
-            <div className="rounded-2xl bg-slate-950/75 border border-white/10 p-4 space-y-3">
+          ) : !hasCut && !isReady ? (
+            <div className="rounded-2xl bg-slate-950/75 border border-white/10 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between text-xs font-bold text-slate-300">
                 <span>{fr ? 'Votre paquet personnel' : 'Your Personal Deck'}</span>
                 <span className="font-mono-num text-emerald-300">
@@ -490,31 +628,9 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                 })}
               </div>
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={handleShuffleClick}
-                className="w-full min-h-[50px] rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-[0.98] border border-slate-600 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer transition-all"
-              >
-                <Shuffle className="w-4 h-4 text-sky-300" />
-                {fr ? 'Brasser mon paquet' : 'Shuffle My Deck'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsReady(true)}
-                className="w-full min-h-[50px] rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                {fr ? 'Prêt à jouer' : 'Confirm Ready'}
-              </button>
-            </div>
-          </div>
-        ) : !hasCut ? (
-          <div className="space-y-4">
-            {/* Visual personal deck proportional cut indicator */}
-            <div className="rounded-2xl bg-slate-950/75 border border-white/10 p-4 space-y-3">
+          ) : !hasCut ? (
+            /* Visual personal deck proportional cut indicator */
+            <div className="rounded-2xl bg-slate-950/75 border border-white/10 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between text-xs font-bold text-slate-300">
                 <span>{fr ? 'Votre paquet personnel' : 'Your Personal Deck'}</span>
                 <span className="font-mono-num text-emerald-300">
@@ -522,7 +638,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                 </span>
               </div>
 
-              <div className="relative h-12 rounded-xl bg-slate-800 border border-slate-700 overflow-hidden flex">
+              <div className="relative h-10 rounded-xl bg-slate-800 border border-slate-700 overflow-hidden flex">
                 <div
                   className="h-full bg-gradient-to-r from-amber-500 to-amber-400 transition-all duration-75 flex items-center justify-center"
                   style={{ width: `${deckRatioPercent}%` }}
@@ -536,7 +652,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <input
                   type="range"
                   min={10}
@@ -555,322 +671,273 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                 </div>
               </div>
             </div>
+          ) : !inFirstPlayerCut ? (
+            <div className="space-y-2.5">
+              <div className="space-y-1.5">
+                {orderedCutResults.map((res) => {
+                  const diff = res.cutCount - 22;
+                  const matchedIdx = players?.findIndex((p) => p.id === res.playerId) ?? -1;
+                  const matchedPlayer = matchedIdx >= 0 ? players?.[matchedIdx] : undefined;
+                  const isSelf = matchedIdx === mySeat;
+                  const nameColor = getPlayerNameColorClass(
+                    resolvePlayerGender(matchedPlayer ?? res.playerName),
+                    isSelf
+                  );
+                  return (
+                    <div
+                      key={res.playerId}
+                      className={`rounded-xl px-3 py-2 border flex items-center justify-between gap-2 ${
+                        res.bonusEarned
+                          ? 'bg-amber-500/15 border-amber-400/60'
+                          : 'bg-slate-800/70 border-white/10'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <PlayerAvatar
+                          player={matchedPlayer}
+                          name={res.playerName}
+                          teamId={res.teamId}
+                          size="xs"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`text-xs sm:text-sm font-bold truncate ${nameColor}`}>
+                              {res.playerName}
+                            </span>
+                            {res.bonusEarned && (
+                              <span className="inline-flex items-center gap-0.5 text-[10.5px] font-extrabold text-amber-300 shrink-0">
+                                <Sparkles className="w-3 h-3" />
+                                +100!
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10.5px] text-slate-400 leading-tight">
+                            {diff === 0
+                              ? fr
+                                ? 'Exactement 22 ! Deux piles de 11 parfaites.'
+                                : 'Exact 22! Two perfect piles of 11.'
+                              : diff < 0
+                                ? fr
+                                  ? `Manquait ${Math.abs(diff)} — complété du paquet.`
+                                  : `${Math.abs(diff)} short — pulled from personal deck.`
+                                : fr
+                                  ? `${diff} en trop — remis sur le paquet.`
+                                  : `${diff} extra — returned to personal deck.`}
+                          </div>
+                        </div>
+                      </div>
 
-            <div className="flex gap-2.5">
-              <button
-                type="button"
-                onClick={handleShuffleClick}
-                className="min-h-[50px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-[0.98] border border-slate-600 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all shrink-0"
-              >
-                <Shuffle className="w-4 h-4 text-sky-300" />
-                {fr ? 'Brasser' : 'Shuffle'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onPerformCut(cutGuess)}
-                className="flex-1 min-h-[50px] rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
-              >
-                <Scissors className="w-5 h-5" />
-                {fr ? 'Couper le paquet' : 'Cut Deck'}
-              </button>
+                      <div className="text-right font-mono-num shrink-0">
+                        <span
+                          className={`text-sm sm:text-base font-extrabold ${
+                            res.bonusEarned ? 'text-amber-300' : 'text-white'
+                          }`}
+                        >
+                          {res.cutCount}
+                        </span>
+                        <div className="text-[9.5px] text-slate-400">11 + 11</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-xl bg-emerald-950/60 border border-emerald-500/40 px-3 py-2 flex items-center gap-2 text-[11px] text-emerald-200">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  {fr
+                    ? 'Pile gauche (11) → joueur à gauche (Main) · Pile droite (11) → votre Pied.'
+                    : 'Left pile (11) → player on left (Hand) · Right pile (11) → your Foot.'}
+                </span>
+              </div>
+
+              {!isRound1 && roundStarterPlayer && (
+                <div className="rounded-xl bg-slate-800/80 border border-amber-400/35 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <RotateCw className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="text-slate-300 truncate">
+                      {fr ? 'Commence (à gauche' : 'Starts (left of'}{' '}
+                      {prevRoundStarterPlayer ? prevRoundStarterPlayer.name : ''}):
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <PlayerAvatar
+                      player={roundStarterPlayer}
+                      name={roundStarterPlayer.name}
+                      teamId={roundStarterPlayer.teamId}
+                      size="xs"
+                    />
+                    <span
+                      className={`font-extrabold ${getPlayerNameColorClass(
+                        resolvePlayerGender(roundStarterPlayer),
+                        roundStarterIndex === mySeat
+                      )}`}
+                    >
+                      {roundStarterPlayer.name}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-        ) : !inFirstPlayerCut ? (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              {orderedCutResults.map((res) => {
-                const diff = res.cutCount - 22;
-                const matchedIdx = players?.findIndex((p) => p.id === res.playerId) ?? -1;
-                const matchedPlayer = matchedIdx >= 0 ? players?.[matchedIdx] : undefined;
-                const isSelf = matchedIdx === mySeat;
-                const nameColor = getPlayerNameColorClass(
-                  resolvePlayerGender(matchedPlayer ?? res.playerName),
-                  isSelf
-                );
-                return (
-                  <div
-                    key={res.playerId}
-                    className={`rounded-xl px-3.5 py-2.5 border flex items-center justify-between gap-2.5 ${
-                      res.bonusEarned
-                        ? 'bg-amber-500/15 border-amber-400/60'
-                        : 'bg-slate-800/70 border-white/10'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <PlayerAvatar
-                        player={matchedPlayer}
-                        name={res.playerName}
-                        teamId={res.teamId}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className={`text-sm font-bold truncate ${nameColor}`}>
-                            {res.playerName}
-                          </span>
-                          {res.bonusEarned && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-amber-300 shrink-0">
-                              <Sparkles className="w-3.5 h-3.5" />
-                              +100!
+          ) : (
+            /* STEP 3 (Round 1 only): Cut for First Player */
+            <div className="space-y-2.5">
+              {/* Quiet rank order guide */}
+              <div className="text-[10.5px] sm:text-[11px] text-slate-400 flex items-center justify-between gap-2 border-b border-white/10 pb-1.5">
+                <span>{fr ? 'Ordre :' : 'Strength:'}</span>
+                <span className="font-mono-num text-slate-300 font-semibold">
+                  Joker &gt; 2 &gt; A &gt; K–J &gt; 10–8 &gt; 7–3
+                </span>
+              </div>
+
+              {/* 2x2 Player Table Cut Cards */}
+              <div className="grid grid-cols-2 gap-2" data-testid="first-player-cut-grid">
+                {orderedSeatIndices.map((idx) => {
+                  const pl = players?.[idx];
+                  if (!pl) return null;
+                  const currentDraw = effectiveLatestAttempt?.draws.find(
+                    (d) => d.playerIndex === idx
+                  );
+                  const fallbackCard = effectiveLastRevealed[idx];
+                  const shownCard = currentDraw?.card ?? fallbackCard ?? null;
+                  const isWinnerTile = winnerIndex === idx;
+                  const isTiedTile = isTie && effectiveActiveContenders.includes(idx);
+                  const isEliminated =
+                    Boolean(effectiveLatestAttempt) &&
+                    !isWinnerTile &&
+                    !effectiveActiveContenders.includes(idx);
+                  const seatSubmittedNow =
+                    isMultiplayer &&
+                    !hasWinner &&
+                    effectiveActiveContenders.includes(idx) &&
+                    (!pl.isHuman || typeof effectiveSubmissions[String(idx)] === 'number');
+                  const seatWaitingNow =
+                    isMultiplayer &&
+                    !hasWinner &&
+                    effectiveActiveContenders.includes(idx) &&
+                    pl.isHuman &&
+                    typeof effectiveSubmissions[String(idx)] !== 'number';
+
+                  const nameColor = getPlayerNameColorClass(
+                    resolvePlayerGender(pl),
+                    idx === mySeat
+                  );
+
+                  return (
+                    <div
+                      key={pl.id}
+                      data-player-cut-seat={idx}
+                      className={`rounded-xl p-2 sm:p-2.5 border flex items-center justify-between gap-1.5 transition-all ${
+                        isWinnerTile
+                          ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.22)]'
+                          : isTiedTile
+                            ? 'bg-amber-950/50 border-amber-400/80'
+                            : isEliminated
+                              ? 'bg-slate-950/60 border-white/5 opacity-55'
+                              : seatSubmittedNow
+                                ? 'bg-emerald-950/35 border-emerald-500/45'
+                                : 'bg-slate-800/75 border-white/10'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <PlayerAvatar
+                            player={pl}
+                            name={pl.name}
+                            teamId={pl.teamId}
+                            size="xs"
+                          />
+                          <div className="min-w-0">
+                            <div className={`text-xs font-bold truncate ${nameColor}`}>
+                              {pl.name}
+                            </div>
+                            <div className="text-[9.5px] text-slate-400 leading-tight">
+                              {seatLabel(idx)} · {pl.personalDeck.length}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-[10.5px] font-bold leading-tight">
+                          {isWinnerTile ? (
+                            <span className="text-emerald-300">
+                              {fr ? 'Commence !' : 'Starts First!'}
+                            </span>
+                          ) : seatSubmittedNow ? (
+                            <span className="text-emerald-300">
+                              {fr ? 'Coupe prête ✓' : 'Cut ready ✓'}
+                            </span>
+                          ) : seatWaitingNow ? (
+                            <span className="text-amber-300">
+                              {isTiedTile
+                                ? fr
+                                  ? 'Égalité · Recoupe...'
+                                  : 'Tied · Cutting...'
+                                : fr
+                                  ? 'À couper...'
+                                  : 'Waiting to cut...'}
+                            </span>
+                          ) : isTiedTile ? (
+                            <span className="text-amber-300">
+                              {fr ? 'Égalité · Recouper' : 'Tied · Cut again'}
+                            </span>
+                          ) : isEliminated ? (
+                            <span className="text-slate-400">{fr ? 'Éliminé' : 'Out'}</span>
+                          ) : (
+                            <span className="text-slate-400">
+                              {fr ? 'Prêt à couper' : 'Ready to cut'}
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-400">
-                          {diff === 0
-                            ? fr
-                              ? 'Exactement 22 ! Deux piles de 11 parfaites.'
-                              : 'Exact 22! Two perfect piles of 11.'
-                            : diff < 0
-                              ? fr
-                                ? `Manquait ${Math.abs(diff)} — complété depuis le paquet.`
-                                : `${Math.abs(diff)} short — pulled from personal deck.`
-                              : fr
-                                ? `${diff} en trop — remis sur le paquet.`
-                                : `${diff} extra — returned to personal deck.`}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="text-right font-mono-num shrink-0">
-                      <span
-                        className={`text-base font-extrabold ${
-                          res.bonusEarned ? 'text-amber-300' : 'text-white'
-                        }`}
-                      >
-                        {res.cutCount}
-                      </span>
-                      <div className="text-[10px] text-slate-400">11 + 11</div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="rounded-xl bg-emerald-950/60 border border-emerald-500/40 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-emerald-200">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>
-                {fr
-                  ? 'Pile gauche (11) → joueur à gauche (Main) · Pile droite (11) → votre Pied.'
-                  : 'Left pile (11) → player on left (Hand) · Right pile (11) → your Foot.'}
-              </span>
-            </div>
-
-            {!isRound1 && roundStarterPlayer && (
-              <div className="rounded-xl bg-slate-800/80 border border-amber-400/35 px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <RotateCw className="w-4 h-4 text-amber-300 shrink-0" />
-                  <span className="text-slate-300 truncate">
-                    {fr ? 'Commence cette manche (à gauche' : 'Starts this round (left of'}{' '}
-                    {prevRoundStarterPlayer ? prevRoundStarterPlayer.name : ''}):
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <PlayerAvatar
-                    player={roundStarterPlayer}
-                    name={roundStarterPlayer.name}
-                    teamId={roundStarterPlayer.teamId}
-                    size="xs"
-                  />
-                  <span
-                    className={`font-extrabold ${getPlayerNameColorClass(
-                      resolvePlayerGender(roundStarterPlayer),
-                      roundStarterIndex === mySeat
-                    )}`}
-                  >
-                    {roundStarterPlayer.name}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {isRound1 ? (
-              <div className="space-y-2">
-                {otherFriendsStartedFirstCut && (
-                  <p className="text-center text-xs font-semibold text-amber-300">
-                    {fr
-                      ? 'Vos amis coupent déjà pour le premier joueur — rejoignez-les !'
-                      : 'Friends are already cutting for first player — jump in!'}
-                  </p>
-                )}
-                <button
-                  type="button"
-                  onClick={handleEnterFirstPlayerCut}
-                  className="w-full min-h-[50px] rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
-                >
-                  <Crown className="w-5 h-5" />
-                  {fr ? 'Couper pour le premier joueur' : 'Cut for First Player'}
-                  <ArrowRight className="w-5 h-5" />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onStartRound()}
-                className="w-full min-h-[50px] rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
-              >
-                {fr ? 'Commencer la manche' : 'Start Round'}
-                <ArrowRight className="w-5 h-5" />
-              </button>
-            )}
-          </div>
-        ) : (
-          /* STEP 3 (Round 1 only): Cut for First Player */
-          <div className="space-y-4">
-            {/* Quiet rank order guide */}
-            <div className="text-[11px] text-slate-400 flex items-center justify-between gap-2 border-b border-white/10 pb-2">
-              <span>{fr ? 'Ordre des cartes :' : 'Card strength:'}</span>
-              <span className="font-mono-num text-slate-300 font-semibold">
-                Joker &gt; 2 &gt; A &gt; K–J &gt; 10–8 &gt; 7–3
-              </span>
-            </div>
-
-            {/* 2x2 Player Table Cut Cards */}
-            <div className="grid grid-cols-2 gap-2.5" data-testid="first-player-cut-grid">
-              {orderedSeatIndices.map((idx) => {
-                const pl = players?.[idx];
-                if (!pl) return null;
-                const currentDraw = effectiveLatestAttempt?.draws.find((d) => d.playerIndex === idx);
-                const fallbackCard = effectiveLastRevealed[idx];
-                const shownCard = currentDraw?.card ?? fallbackCard ?? null;
-                const isWinnerTile = winnerIndex === idx;
-                const isTiedTile = isTie && effectiveActiveContenders.includes(idx);
-                const isEliminated =
-                  Boolean(effectiveLatestAttempt) &&
-                  !isWinnerTile &&
-                  !effectiveActiveContenders.includes(idx);
-                const seatSubmittedNow =
-                  isMultiplayer &&
-                  !hasWinner &&
-                  effectiveActiveContenders.includes(idx) &&
-                  (!pl.isHuman || typeof effectiveSubmissions[String(idx)] === 'number');
-                const seatWaitingNow =
-                  isMultiplayer &&
-                  !hasWinner &&
-                  effectiveActiveContenders.includes(idx) &&
-                  pl.isHuman &&
-                  typeof effectiveSubmissions[String(idx)] !== 'number';
-
-                const nameColor = getPlayerNameColorClass(
-                  resolvePlayerGender(pl),
-                  idx === mySeat
-                );
-
-                return (
-                  <div
-                    key={pl.id}
-                    data-player-cut-seat={idx}
-                    className={`rounded-xl p-3 border flex items-center justify-between gap-2 transition-all ${
-                      isWinnerTile
-                        ? 'bg-emerald-950/75 border-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.22)]'
-                        : isTiedTile
-                          ? 'bg-amber-950/50 border-amber-400/80'
-                          : isEliminated
-                            ? 'bg-slate-950/60 border-white/5 opacity-55'
-                            : seatSubmittedNow
-                              ? 'bg-emerald-950/35 border-emerald-500/45'
-                              : 'bg-slate-800/75 border-white/10'
-                    }`}
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <PlayerAvatar
-                          player={pl}
-                          name={pl.name}
-                          teamId={pl.teamId}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <div className={`text-xs sm:text-sm font-bold truncate ${nameColor}`}>
-                            {pl.name}
-                          </div>
-                          <div className="text-[10px] text-slate-400">
-                            {seatLabel(idx)} · {pl.personalDeck.length}
-                          </div>
-                        </div>
                       </div>
 
-                      <div className="text-[11px] font-bold">
-                        {isWinnerTile ? (
-                          <span className="text-emerald-300">
-                            {fr ? 'Commence !' : 'Starts First!'}
-                          </span>
-                        ) : seatSubmittedNow ? (
-                          <span className="text-emerald-300">
-                            {fr ? 'Coupe prête ✓' : 'Cut ready ✓'}
-                          </span>
-                        ) : seatWaitingNow ? (
-                          <span className="text-amber-300">
-                            {isTiedTile
-                              ? fr
-                                ? 'Égalité · Recoupe...'
-                                : 'Tied · Cutting...'
-                              : fr
-                                ? 'À couper...'
-                                : 'Waiting to cut...'}
-                          </span>
-                        ) : isTiedTile ? (
-                          <span className="text-amber-300">
-                            {fr ? 'Égalité · Recouper' : 'Tied · Cut again'}
-                          </span>
-                        ) : isEliminated ? (
-                          <span className="text-slate-400">{fr ? 'Éliminé' : 'Out'}</span>
+                      <div className="shrink-0">
+                        {shownCard ? (
+                          <div
+                            className={
+                              isWinnerTile
+                                ? 'rounded-xl ring-2 ring-amber-400 shadow-[0_0_18px_rgba(251,191,36,0.4)]'
+                                : isTiedTile
+                                  ? 'rounded-xl ring-2 ring-amber-400/75'
+                                  : ''
+                            }
+                          >
+                            <PlayingCard card={shownCard} size="sm" dimmed={isEliminated} />
+                          </div>
                         ) : (
-                          <span className="text-slate-400">
-                            {fr ? 'Prêt à couper' : 'Ready to cut'}
-                          </span>
+                          <div
+                            aria-label={fr ? 'Pile face cachée' : 'Face-down deck pile'}
+                            className="w-10 h-14 rounded-lg bg-gradient-to-br from-emerald-900 via-emerald-950 to-slate-950 border-2 border-amber-400/45 shadow-md flex flex-col items-center justify-center"
+                          >
+                            <div className="w-6 h-9 rounded border border-amber-300/30 flex items-center justify-center text-amber-300/80 text-xs font-serif">
+                              ♠
+                            </div>
+                          </div>
                         )}
                       </div>
                     </div>
-
-                    <div className="shrink-0">
-                      {shownCard ? (
-                        <div
-                          className={
-                            isWinnerTile
-                              ? 'rounded-xl ring-2 ring-amber-400 shadow-[0_0_18px_rgba(251,191,36,0.4)]'
-                              : isTiedTile
-                                ? 'rounded-xl ring-2 ring-amber-400/75'
-                                : ''
-                          }
-                        >
-                          <PlayingCard card={shownCard} size="md" dimmed={isEliminated} />
-                        </div>
-                      ) : (
-                        <div
-                          aria-label={fr ? 'Pile face cachée' : 'Face-down deck pile'}
-                          className="w-12 h-[68px] rounded-xl bg-gradient-to-br from-emerald-900 via-emerald-950 to-slate-950 border-2 border-amber-400/45 shadow-md flex flex-col items-center justify-center gap-1"
-                        >
-                          <div className="w-7 h-10 rounded-md border border-amber-300/30 flex items-center justify-center text-amber-300/80 text-sm font-serif">
-                            ♠
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Tie-Breaker Explanation Banner */}
-            {isTie && effectiveLatestAttempt && players && (
-              <div className="rounded-xl bg-amber-500/15 border border-amber-400/50 px-3.5 py-2.5 text-xs text-amber-100 leading-relaxed">
-                <span className="font-extrabold text-amber-300">
-                  {fr
-                    ? `Égalité sur ${effectiveLatestAttempt.highestRank} ! `
-                    : `Tie on ${effectiveLatestAttempt.highestRank}! `}
-                </span>
-                {effectiveActiveContenders.map((i) => players[i]?.name).join(' & ')}{' '}
-                {fr
-                  ? 'ont coupé la même carte — ils recoupent pour départager.'
-                  : 'cut the exact same card — only they cut again.'}
+                  );
+                })}
               </div>
-            )}
 
-            {/* Winner Summary + 4-Round Rotation Preview */}
-            {hasWinner && winnerPlayer && winnerDraw && players ? (
-              <div className="space-y-3">
-                <div className="rounded-xl bg-emerald-950/70 border border-emerald-400/60 px-4 py-3 space-y-1.5">
-                  <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-200">
+              {/* Tie-Breaker Explanation Banner */}
+              {isTie && effectiveLatestAttempt && players && (
+                <div className="rounded-xl bg-amber-500/15 border border-amber-400/50 px-3 py-2 text-[11.5px] text-amber-100 leading-snug">
+                  <span className="font-extrabold text-amber-300">
+                    {fr
+                      ? `Égalité sur ${effectiveLatestAttempt.highestRank} ! `
+                      : `Tie on ${effectiveLatestAttempt.highestRank}! `}
+                  </span>
+                  {effectiveActiveContenders.map((i) => players[i]?.name).join(' & ')}{' '}
+                  {fr
+                    ? 'ont coupé la même carte — ils recoupent pour départager.'
+                    : 'cut the exact same card — only they cut again.'}
+                </div>
+              )}
+
+              {/* Winner Summary + 4-Round Rotation Preview */}
+              {hasWinner && winnerPlayer && winnerDraw && players ? (
+                <div className="rounded-xl bg-emerald-950/70 border border-emerald-400/60 px-3.5 py-2.5 space-y-1">
+                  <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold text-emerald-200">
                     <Crown className="w-4 h-4 text-amber-300 shrink-0" />
                     <span>
                       {fr
@@ -878,7 +945,7 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                         : `${winnerPlayer.name} wins with ${formatCutCardName(winnerDraw.card)} and starts Round 1!`}
                     </span>
                   </div>
-                  <div className="text-[11px] text-emerald-100/80 leading-relaxed">
+                  <div className="text-[10.5px] text-emerald-100/80 leading-snug">
                     <span className="font-semibold text-emerald-300">
                       {fr ? 'Ordre des manches (vers la gauche) : ' : 'Round order (to the left): '}
                     </span>
@@ -887,109 +954,83 @@ export const CutDeckModal: React.FC<CutDeckModalProps> = ({
                       .join(' → ')}
                   </div>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => onStartRound(winnerIndex ?? 0)}
-                  className="w-full min-h-[50px] rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
-                >
-                  {fr ? 'Commencer la manche 1' : 'Start Round 1'}
-                  <ArrowRight className="w-5 h-5" />
-                </button>
-              </div>
-            ) : isMultiplayer && myFirstCutSubmitted ? (
-              /* Waiting for other human contender(s) to cut their high card */
-              <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/45 px-4 py-3.5 text-center space-y-1.5">
-                <div className="inline-flex items-center gap-2 text-sm font-extrabold text-emerald-200">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span>
-                    {fr ? 'Votre carte est choisie !' : 'Your cut is locked in!'}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-300">
-                  {waitingFirstCutPlayers.length > 0
-                    ? fr
-                      ? `En attente de ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')}...`
-                      : `Waiting for ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')} to cut...`
-                    : fr
-                      ? 'Révélation des cartes...'
-                      : 'Revealing cards...'}
-                </p>
-              </div>
-            ) : isMultiplayer && !humanInContention && !noHumanInContention ? (
-              /* Eliminated human watching remaining tied humans finish their tie-breaker */
-              <div className="rounded-xl bg-slate-800/80 border border-amber-400/40 px-4 py-3.5 text-center space-y-1.5">
-                <div className="inline-flex items-center gap-2 text-sm font-extrabold text-amber-200">
-                  <Clock className="w-4 h-4 text-amber-300 animate-pulse" />
-                  <span>{fr ? 'Bris d’égalité en cours' : 'Tie-Breaker in Progress'}</span>
-                </div>
-                <p className="text-xs text-slate-300">
-                  {fr
-                    ? `En attente de ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')} pour recouper...`
-                    : `Waiting for ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')} to cut again...`}
-                </p>
-              </div>
-            ) : (
-              /* Interactive Cut Control */
-              <div className="space-y-3">
-                {humanInContention && (
-                  <div className="rounded-xl bg-slate-950/80 border border-white/10 p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between text-xs font-bold text-slate-300">
-                      <span>{fr ? 'Choisir où couper votre pile' : 'Choose where to cut your pile'}</span>
-                      <span className="font-mono-num text-amber-300">
-                        {fr ? 'Carte' : 'Card'} #{humanPileCutPos} / {humanDeckLen}
-                      </span>
-                    </div>
-
-                    <div className="relative h-9 rounded-lg bg-slate-800 border border-slate-700 overflow-hidden flex">
-                      <div
-                        className="h-full bg-gradient-to-r from-emerald-600/80 to-amber-400/90 transition-all duration-75"
-                        style={{
-                          width: `${Math.max(6, Math.round((humanPileCutPos / humanDeckLen) * 100))}%`,
-                        }}
-                      />
-                      <div className="flex-1 h-full bg-slate-800/90" />
-                    </div>
-
-                    <input
-                      type="range"
-                      min={1}
-                      max={humanDeckLen}
-                      value={humanPileCutPos}
-                      onChange={(e) => setHumanPileCutPos(Number(e.target.value))}
-                      aria-label={
-                        fr
-                          ? 'Position de coupe dans votre pile'
-                          : 'Cut position in your personal pile'
-                      }
-                      className="w-full h-3 accent-amber-400 cursor-pointer"
-                    />
+              ) : isMultiplayer && myFirstCutSubmitted ? (
+                <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/45 px-3.5 py-3 text-center space-y-1">
+                  <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-extrabold text-emerald-200">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <span>{fr ? 'Votre carte est choisie !' : 'Your cut is locked in!'}</span>
                   </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handlePerformFirstPlayerCut}
-                  className="w-full min-h-[50px] rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-slate-950 font-extrabold text-base flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-all"
-                >
-                  <Scissors className="w-5 h-5" />
-                  {isTie
-                    ? humanInContention
+                  <p className="text-[11px] text-slate-300">
+                    {waitingFirstCutPlayers.length > 0
                       ? fr
-                        ? 'Recouper ma pile (Bris d’égalité)'
-                        : 'Cut Again (Tie-Breaker)'
+                        ? `En attente de ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')}...`
+                        : `Waiting for ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')} to cut...`
                       : fr
-                        ? 'Lancer le bris d’égalité'
-                        : 'Run Tie-Breaker Cut'
-                    : fr
-                      ? 'Couper ma pile'
-                      : 'Cut My Pile'}
-                </button>
-              </div>
-            )}
+                        ? 'Révélation des cartes...'
+                        : 'Revealing cards...'}
+                  </p>
+                </div>
+              ) : isMultiplayer && !humanInContention && !noHumanInContention ? (
+                <div className="rounded-xl bg-slate-800/80 border border-amber-400/40 px-3.5 py-3 text-center space-y-1">
+                  <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-extrabold text-amber-200">
+                    <Clock className="w-4 h-4 text-amber-300 animate-pulse" />
+                    <span>{fr ? 'Bris d’égalité en cours' : 'Tie-Breaker in Progress'}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    {fr
+                      ? `En attente de ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')} pour recouper...`
+                      : `Waiting for ${waitingFirstCutPlayers.map((e) => e.player.name).join(' & ')} to cut again...`}
+                  </p>
+                </div>
+              ) : humanInContention ? (
+                <div className="rounded-xl bg-slate-950/80 border border-white/10 p-2.5 sm:p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+                    <span>
+                      {fr ? 'Choisir où couper votre pile' : 'Choose where to cut your pile'}
+                    </span>
+                    <span className="font-mono-num text-amber-300">
+                      {fr ? 'Carte' : 'Card'} #{humanPileCutPos} / {humanDeckLen}
+                    </span>
+                  </div>
+
+                  <div className="relative h-6 sm:h-7 rounded-lg bg-slate-800 border border-slate-700 overflow-hidden flex">
+                    <div
+                      className="h-full bg-gradient-to-r from-emerald-600/80 to-amber-400/90 transition-all duration-75"
+                      style={{
+                        width: `${Math.max(6, Math.round((humanPileCutPos / humanDeckLen) * 100))}%`,
+                      }}
+                    />
+                    <div className="flex-1 h-full bg-slate-800/90" />
+                  </div>
+
+                  <input
+                    type="range"
+                    min={1}
+                    max={humanDeckLen}
+                    value={humanPileCutPos}
+                    onChange={(e) => setHumanPileCutPos(Number(e.target.value))}
+                    aria-label={
+                      fr ? 'Position de coupe dans votre pile' : 'Cut position in your personal pile'
+                    }
+                    className="w-full h-3 accent-amber-400 cursor-pointer"
+                  />
+                </div>
+              ) : null}
+            </div>
+          )}
+        </div>
+
+        {/* Always-Visible Pinned Action Footer (never requires scrolling on iPhone!) */}
+        {footerContent && (
+          <div
+            data-testid="cut-deck-pinned-footer"
+            className="shrink-0 border-t border-white/10 bg-slate-900/95 px-4 pt-2.5 pb-[calc(env(safe-area-inset-bottom)+0.85rem)] sm:px-5 sm:py-3.5"
+          >
+            {footerContent}
           </div>
         )}
       </div>
     </div>
   );
 };
+

@@ -10,6 +10,7 @@ import {
   compareHockeyStandingsDesc,
   getHockeyStandingStats,
   parseTeamDisplayName,
+  resolveTeamSkillComboLabel,
 } from './botLeague';
 
 export function escapeHtml(value: string | number | null | undefined): string {
@@ -334,7 +335,7 @@ function renderTeamComboSummaryTableHtml(
   fr: boolean
 ): string {
   const comboGroups = SKILL_COMBO_ORDER.map((comboLabel) => {
-    const group = teamList.filter((tm) => tm.teamName === comboLabel);
+    const group = teamList.filter((tm) => resolveTeamSkillComboLabel(tm) === comboLabel);
     return {
       comboLabel,
       pairingsCount: group.length,
@@ -349,8 +350,8 @@ function renderTeamComboSummaryTableHtml(
   comboGroups.sort((a, b) => {
     const ha = getHockeyStandingStats(a.totals);
     const hb = getHockeyStandingStats(b.totals);
-    if (hb.ptsPct !== ha.ptsPct) return hb.ptsPct - ha.ptsPct;
     if (hb.pts !== ha.pts) return hb.pts - ha.pts;
+    if (hb.ptsPct !== ha.ptsPct) return hb.ptsPct - ha.ptsPct;
     const avgA = a.totals.matchesPlayed > 0 ? a.totals.totalPoints / a.totals.matchesPlayed : 0;
     const avgB = b.totals.matchesPlayed > 0 ? b.totals.totalPoints / b.totals.matchesPlayed : 0;
     return avgB - avgA;

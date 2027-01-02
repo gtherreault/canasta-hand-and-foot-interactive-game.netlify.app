@@ -128,13 +128,16 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
   const [draftPlayoffBestOf, setDraftPlayoffBestOf] = useState<CupPlayoffSeriesBestOf>(
     QUICK_LEAGUE_DEFAULTS.playoffBestOf
   );
+  const [draftBotBalanceMode, setDraftBotBalanceMode] = useState<'default' | 'balanced'>('default');
   const [draftTeams, setDraftTeams] = useState<CupLeagueTeam[]>(() =>
     buildDefaultCupTeams(
       QUICK_LEAGUE_DEFAULTS.teamCount,
       savedTeamNames,
       availableRoster,
       currentHumanName,
-      'solo'
+      'solo',
+      undefined,
+      'default'
     )
   );
   const [draftError, setDraftError] = useState<string | null>(null);
@@ -355,8 +358,17 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     setDraftMatchesPerTeam(isSolo ? QUICK_LEAGUE_DEFAULTS.matchesPerTeam : 6);
     setDraftPlayoffTeams(4);
     setDraftPlayoffBestOf(isSolo ? QUICK_LEAGUE_DEFAULTS.playoffBestOf : 3);
+    setDraftBotBalanceMode('default');
     setDraftTeams(
-      buildDefaultCupTeams(count, savedTeamNames, availableRoster, currentHumanName, div)
+      buildDefaultCupTeams(
+        count,
+        savedTeamNames,
+        availableRoster,
+        currentHumanName,
+        div,
+        undefined,
+        'default'
+      )
     );
     setDraftError(null);
     setCreating(true);
@@ -370,7 +382,15 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
       setDraftName(defaultLeagueNameFor(nextDiv));
     }
     setDraftTeams(
-      buildDefaultCupTeams(draftTeamCount, savedTeamNames, availableRoster, currentHumanName, nextDiv)
+      buildDefaultCupTeams(
+        draftTeamCount,
+        savedTeamNames,
+        availableRoster,
+        currentHumanName,
+        nextDiv,
+        undefined,
+        draftBotBalanceMode
+      )
     );
     setDraftError(null);
   };
@@ -379,7 +399,31 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
     setDraftTeamCount(nextCount);
     if (nextCount < 4) setDraftPlayoffTeams(2);
     setDraftTeams(
-      buildDefaultCupTeams(nextCount, savedTeamNames, availableRoster, currentHumanName, draftDivision)
+      buildDefaultCupTeams(
+        nextCount,
+        savedTeamNames,
+        availableRoster,
+        currentHumanName,
+        draftDivision,
+        undefined,
+        draftBotBalanceMode
+      )
+    );
+    setDraftError(null);
+  };
+
+  const handleChangeDraftBotBalanceMode = (mode: 'default' | 'balanced') => {
+    setDraftBotBalanceMode(mode);
+    setDraftTeams(
+      buildDefaultCupTeams(
+        draftTeamCount,
+        savedTeamNames,
+        availableRoster,
+        currentHumanName,
+        draftDivision,
+        undefined,
+        mode
+      )
     );
     setDraftError(null);
   };
@@ -984,6 +1028,33 @@ export const CanastaCupLeaguePanel: React.FC<CanastaCupLeaguePanelProps> = ({
                 ? `Équipes & Joueurs Assignés (${draftTeams.length} équipes · aucun doublon entre équipes)`
                 : `Teams & Assigned Players (${draftTeams.length} teams · no player on two teams)`}
             </h4>
+            {draftDivision === 'solo' && (
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-950 border border-white/15">
+                <button
+                  type="button"
+                  onClick={() => handleChangeDraftBotBalanceMode('default')}
+                  className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-extrabold cursor-pointer transition-colors ${
+                    draftBotBalanceMode === 'default'
+                      ? 'bg-sky-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {fr ? 'Bots Même Niveau' : 'Same-Tier Bots'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="cup-balanced-bots-preset-btn"
+                  onClick={() => handleChangeDraftBotBalanceMode('balanced')}
+                  className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-extrabold cursor-pointer transition-colors ${
+                    draftBotBalanceMode === 'balanced'
+                      ? 'bg-emerald-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {fr ? 'Bots Équilibrés' : 'Balanced Bots'}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

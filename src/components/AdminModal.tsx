@@ -18,6 +18,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Scale,
   Shield,
   Tag,
   Trash2,
@@ -29,6 +30,7 @@ import { COPY } from '../i18n/translations';
 import { updateAdaptiveAIWeights } from '../engine/canastaRules';
 import {
   AiTrainingStore,
+  ComboMatchmakingMode,
   PlayerStatRecord,
   TRAINING_LEAGUE_IDS,
   TeamStatRecord,
@@ -37,6 +39,7 @@ import {
   loadAiTrainingStore,
   parseBotSimCountDraft,
   runAllCombosSimulationOnStore,
+  runBalancedTeamsSimulationOnStore,
   runBotTrainingSimulationOnStore,
   sanitizeAiTrainingStore,
   sanitizeBotSimCountDraft,
@@ -118,9 +121,10 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [ratingsLoading, setRatingsLoading] = useState<boolean>(false);
   const [ratingsError, setRatingsError] = useState<string | null>(null);
   const [trainingStore, setTrainingStore] = useState<AiTrainingStore>(() => loadAiTrainingStore());
-  const [simMode, setSimMode] = useState<'fixed' | 'all_combos'>('fixed');
+  const [simMode, setSimMode] = useState<'fixed' | 'balanced' | 'all_combos'>('fixed');
   const [simCountInput, setSimCountInput] = useState<string>('1000');
   const [comboCyclesInput, setComboCyclesInput] = useState<string>('25');
+  const [comboMatchmaking, setComboMatchmaking] = useState<ComboMatchmakingMode>('balanced');
   const [simulateTierSparring, setSimulateTierSparring] = useState<boolean>(false);
   const [simulating, setSimulating] = useState<boolean>(false);
   const [simProgress, setSimProgress] = useState<{ done: number; total: number } | null>(null);
@@ -335,16 +339,22 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
   const trainingLabels: Record<TrainingLeagueId, { en: string; fr: string; descEn: string; descFr: string }> = {
     ai_bot_training: {
-      en: 'AI Bot Training Statistics',
-      fr: 'Statistiques d’Entraînement des Bots IA',
-      descEn: 'All 16 AI bots (8 fixed teams) across balanced round-robin simulations',
-      descFr: 'Les 16 bots IA (8 équipes fixes) en simulations équilibrées toutes catégories',
+      en: 'AI Bot Training Statistics (Fixed 8 Same-Tier)',
+      fr: 'Statistiques Bots IA (8 Équipes Même Niveau)',
+      descEn: 'All 16 AI bots in 8 fixed same-tier teams (2 Guru+Guru, 2 Expert+Expert, 2 Inter+Inter, 2 Beg+Beg)',
+      descFr: 'Les 16 bots IA en 8 équipes fixes de même niveau (Guru+Guru, Expert+Expert, Inter+Inter, Déb+Déb)',
+    },
+    balanced_teams: {
+      en: 'Balanced Mixed Teams (8 Equal-Strength Pairs)',
+      fr: 'Équipes Mixtes Équilibrées (8 Paires Égales)',
+      descEn: 'All 16 bots snake-drafted into 8 balanced M+F teams (4 Guru+Beginner & 4 Expert+Intermediate)',
+      descFr: 'Les 16 bots répartis en 8 équipes H+F équilibrées (4 Guru+Débutant & 4 Expert+Intermédiaire)',
     },
     all_combos: {
-      en: 'All-Combos Mixed Teams (120 Pairings)',
-      fr: 'Toutes Combinaisons Mixtes (120 Paires)',
-      descEn: 'All 120 unique 2-bot pairings across every skill mix (Guru + Beginner, Expert + Intermediate, etc.)',
-      descFr: 'Les 120 paires uniques de 2 bots à travers tous les niveaux (Guru + Débutant, Expert + Intermédiaire, etc.)',
+      en: 'All 120 Bot Team Combinations (16 Bots)',
+      fr: 'Toutes les 120 Combinaisons de Bots (16 Bots)',
+      descEn: 'Every possible 2-bot pairing from the 16 bots across all 10 skill mixes (open or balanced matchups)',
+      descFr: 'Toutes les 120 paires possibles des 16 bots à travers les 10 niveaux (matchs ouverts ou équilibrés)',
     },
     guru: {
       en: 'Guru Bot Sparring',
@@ -381,6 +391,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
     const mode = simMode;
     const includeSparring = simulateTierSparring;
+    const activeMatchmaking = comboMatchmaking;
     const chunkSize = mode === 'all_combos' ? 10 : 80;
     let workingStore = loadAiTrainingStore();
     let done = 0;
@@ -409,8 +420,12 @@ export const AdminModal: React.FC<AdminModalProps> = ({
       const batch = Math.min(chunkSize, activeCount - done);
       workingStore =
         mode === 'all_combos'
-          ? runAllCombosSimulationOnStore(workingStore, batch, recordWin)
-          : runBotTrainingSimulationOnStore(workingStore, batch, includeSparring, recordWin);
+          ? runAllCombosSimulationOnStore(workingStore, batch, recordWin, Math.random, {
+              matchmaking: activeMatchmaking,
+            })
+          : mode === 'balanced'
+            ? runBalancedTeamsSimulationOnStore(workingStore, batch, recordWin)
+            : runBotTrainingSimulationOnStore(workingStore, batch, includeSparring, recordWin);
       done += batch;
       setSimProgress({ done, total: activeCount });
 
@@ -1219,7 +1234,42 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 );
               })()}
 
-              {/* Primary Card 2: All-Combos Mixed Teams (120 Pairings) */}
+              {/* Primary Card 2: Balanced Mixed Teams (8 Equal-Strength Pairs) */}
+              {(() => {
+                const balData = trainingStore.balanced_teams;
+                const teams = Object.values(balData.teams);
+                const players = Object.values(balData.players);
+                const gamesPerTeam = teams[0]?.matchesPlayed ?? 0;
+                return (
+                  <button
+                    type="button"
+                    data-testid="admin-open-balanced-btn"
+                    onClick={() => setSelectedTrainingId('balanced_teams')}
+                    className="w-full rounded-xl p-4 bg-slate-950/85 hover:bg-slate-950 border border-emerald-400/45 hover:border-emerald-300 flex items-center justify-between gap-3 text-left transition-all group shadow-md cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-emerald-400/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 group-hover:scale-105 transition-transform shrink-0">
+                        <Scale className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm sm:text-base font-extrabold text-white group-hover:text-emerald-200 transition-colors">
+                          {trainingLabels.balanced_teams[fr ? 'fr' : 'en']}
+                        </div>
+                        <div className="text-xs text-slate-400 mt-0.5 font-mono-num">
+                          {teams.length} {fr ? 'équipes équilibrées' : 'balanced teams'} ·{' '}
+                          {players.length} {fr ? 'bots IA' : 'AI bots'} ·{' '}
+                          {gamesPerTeam.toLocaleString()} {fr ? 'matchs / équipe' : 'matches / team'}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-xs font-extrabold text-emerald-300 group-hover:translate-x-1 transition-transform shrink-0">
+                      {fr ? 'Ouvrir →' : 'View →'}
+                    </span>
+                  </button>
+                );
+              })()}
+
+              {/* Primary Card 3: All 120 Bot Team Combinations */}
               {(() => {
                 const comboData = trainingStore.all_combos;
                 const teams = Object.values(comboData.teams);
@@ -1228,6 +1278,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 return (
                   <button
                     type="button"
+                    data-testid="admin-open-all-combos-btn"
                     onClick={() => setSelectedTrainingId('all_combos')}
                     className="w-full rounded-xl p-4 bg-slate-950/85 hover:bg-slate-950 border border-violet-400/45 hover:border-violet-300 flex items-center justify-between gap-3 text-left transition-all group shadow-md cursor-pointer"
                   >
@@ -1256,7 +1307,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
               {/* Secondary Tier Sparring Cards (only AI-vs-AI inside Admin) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {TRAINING_LEAGUE_IDS.filter(
-                  (id) => id !== 'ai_bot_training' && id !== 'all_combos'
+                  (id) =>
+                    id !== 'ai_bot_training' && id !== 'balanced_teams' && id !== 'all_combos'
                 ).map((id) => {
                   const data = trainingStore[id];
                   const tCount = Object.keys(data.teams).length;
@@ -1301,38 +1353,57 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                   </p>
                 </div>
 
-                {/* Mode selector: Fixed 8 Teams vs All 120 Player Combos */}
-                <div className="flex items-center gap-1 p-0.5 rounded-xl bg-slate-950 border border-white/15 shrink-0">
+                {/* Mode selector: Fixed 8 Teams vs Balanced 8 Teams vs All 120 Player Combos */}
+                <div className="flex items-center gap-1 p-0.5 rounded-xl bg-slate-950 border border-white/15 shrink-0 flex-wrap">
                   <button
                     type="button"
                     onClick={() => setSimMode('fixed')}
-                    className={`min-h-[32px] px-3 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                    className={`min-h-[32px] px-2.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
                       simMode === 'fixed'
                         ? 'bg-sky-400 text-slate-950'
                         : 'text-slate-300 hover:text-white'
                     }`}
                   >
-                    {fr ? '8 Équipes Fixes' : 'Fixed 8 Teams'}
+                    {fr ? '8 Fixes' : 'Fixed 8 Teams'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSimMode('balanced')}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                      simMode === 'balanced'
+                        ? 'bg-emerald-400 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {fr ? '8 Équilibrées' : 'Balanced 8 Teams'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setSimMode('all_combos')}
-                    className={`min-h-[32px] px-3 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                    className={`min-h-[32px] px-2.5 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
                       simMode === 'all_combos'
                         ? 'bg-violet-400 text-slate-950'
                         : 'text-slate-300 hover:text-white'
                     }`}
                   >
-                    {fr ? 'Toutes les 120 Paires' : 'All 120 Player Combos'}
+                    {fr ? 'Toutes 120 Paires' : 'All 120 Combos'}
                   </button>
                 </div>
               </div>
 
               <div className="rounded-xl p-3.5 bg-slate-950/80 border border-white/10 flex flex-wrap items-center justify-between gap-3">
-                {simMode === 'fixed' ? (
+                {simMode === 'fixed' || simMode === 'balanced' ? (
                   <div className="flex items-center gap-3 flex-wrap">
-                    <label className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                      <Cpu className="w-3.5 h-3.5" />
+                    <label
+                      className={`text-xs font-bold flex items-center gap-1.5 ${
+                        simMode === 'balanced' ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {simMode === 'balanced' ? (
+                        <Scale className="w-3.5 h-3.5" />
+                      ) : (
+                        <Cpu className="w-3.5 h-3.5" />
+                      )}
                       <span>{fr ? 'Matchs par équipe :' : 'Matches per team:'}</span>
                       <input
                         data-testid="bot-sim-fixed-input"
@@ -1353,15 +1424,23 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                       />
                     </label>
 
-                    <label className="flex items-center gap-1.5 text-xs text-slate-300 font-bold cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={simulateTierSparring}
-                        onChange={(e) => setSimulateTierSparring(e.target.checked)}
-                        className="rounded border-slate-700 text-sky-400 focus:ring-sky-400"
-                      />
-                      {fr ? 'Inclure sparring par niveau' : 'Also run per-tier bot sparring'}
-                    </label>
+                    {simMode === 'fixed' ? (
+                      <label className="flex items-center gap-1.5 text-xs text-slate-300 font-bold cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={simulateTierSparring}
+                          onChange={(e) => setSimulateTierSparring(e.target.checked)}
+                          className="rounded border-slate-700 text-sky-400 focus:ring-sky-400"
+                        />
+                        {fr ? 'Inclure sparring par niveau' : 'Also run per-tier bot sparring'}
+                      </label>
+                    ) : (
+                      <span className="text-[11px] text-emerald-200/85 font-semibold">
+                        {fr
+                          ? '4 Guru+Débutant & 4 Expert+Intermédiaire (H+F)'
+                          : '4 Guru+Beginner & 4 Expert+Intermediate (M+F)'}
+                      </span>
+                    )}
                   </div>
                 ) : (
                   <div className="flex items-center gap-3 flex-wrap">
@@ -1388,6 +1467,17 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                         className="w-24 min-h-[34px] px-2 rounded-lg bg-slate-900 border border-violet-400/40 text-xs font-mono-num font-bold text-white text-center placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                       />
                     </label>
+                    <label className="flex items-center gap-1.5 text-xs text-slate-200 font-bold cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={comboMatchmaking === 'balanced'}
+                        onChange={(e) =>
+                          setComboMatchmaking(e.target.checked ? 'balanced' : 'random')
+                        }
+                        className="rounded border-slate-700 text-violet-400 focus:ring-violet-400"
+                      />
+                      {fr ? 'Adversaires de force égale' : 'Balanced-strength matchups'}
+                    </label>
                     <span className="text-[11px] text-slate-400 font-mono-num">
                       {comboCycles !== null
                         ? `${comboCycles.toLocaleString()} × 60 = ${(comboCycles * 60).toLocaleString()} ${
@@ -1411,7 +1501,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                     className={`min-h-[38px] px-4 rounded-xl text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                       simMode === 'all_combos'
                         ? 'bg-gradient-to-r from-violet-400 to-fuchsia-400 hover:from-violet-300 hover:to-fuchsia-300 shadow-violet-500/25'
-                        : 'bg-gradient-to-r from-amber-400 to-yellow-400 hover:from-amber-300 hover:to-yellow-300 shadow-amber-500/25'
+                        : simMode === 'balanced'
+                          ? 'bg-gradient-to-r from-emerald-400 to-teal-300 hover:from-emerald-300 hover:to-teal-200 shadow-emerald-500/25'
+                          : 'bg-gradient-to-r from-amber-400 to-yellow-400 hover:from-amber-300 hover:to-yellow-300 shadow-amber-500/25'
                     }`}
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
@@ -1426,11 +1518,15 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                             : 'Simulating...'
                         : simMode === 'all_combos'
                           ? fr
-                            ? `Simuler Toutes les 120 Paires (${comboCycles ?? 0}×)`
+                            ? `Simuler 120 Paires (${comboCycles ?? 0}×)`
                             : `Simulate All 120 Combos (${comboCycles ?? 0}×)`
-                          : fr
-                            ? `Simuler ${simCount ?? 0} Match(s) / Équipe`
-                            : `Simulate ${simCount ?? 0} Match(es) / Team`}
+                          : simMode === 'balanced'
+                            ? fr
+                              ? `Simuler 8 Équilibrées (${simCount ?? 0}×)`
+                              : `Simulate Balanced 8 (${simCount ?? 0}×)`
+                            : fr
+                              ? `Simuler ${simCount ?? 0} Match(s) / Équipe`
+                              : `Simulate ${simCount ?? 0} Match(es) / Team`}
                     </span>
                   </button>
                   {simulating && (

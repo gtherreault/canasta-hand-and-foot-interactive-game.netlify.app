@@ -15,8 +15,17 @@ import {
   compareHockeyStandingsDesc,
   getHockeyStandingStats,
   parseTeamDisplayName,
+  resolveTeamSkillComboLabel,
 } from '../data/botLeague';
 import { buildLeagueReportHtml, openAndPrintReportHtml } from '../data/reportHtml';
+import {
+  ComboSummarySortDir,
+  ComboSummarySortKey,
+  DEFAULT_COMBO_SORT_DIR,
+  DEFAULT_COMBO_SORT_KEY,
+  getNextComboSortState,
+  sortComboSummaryRows,
+} from '../utils/comboSummarySort';
 
 export type PlayerSortKey =
   | 'hockeyPts'
@@ -78,20 +87,32 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
 }) => {
   const fr = lang === 'fr';
   const [activeTab, setActiveTab] = useState<'teams' | 'players'>(
-    leagueData.leagueId === 'all_combos' ? 'teams' : 'players'
+    leagueData.leagueId === 'all_combos' || leagueData.leagueId === 'balanced_teams'
+      ? 'teams'
+      : 'players'
   );
   const [playerSortKey, setPlayerSortKey] = useState<PlayerSortKey>('hockeyPts');
   const [playerSortDir, setPlayerSortDir] = useState<'asc' | 'desc'>('desc');
   const [teamSortKey, setTeamSortKey] = useState<TeamSortKey>('hockeyPts');
   const [teamSortDir, setTeamSortDir] = useState<'asc' | 'desc'>('desc');
   const [selectedCombo, setSelectedCombo] = useState<string>('all');
+  const [comboSortKey, setComboSortKey] = useState<ComboSummarySortKey>(DEFAULT_COMBO_SORT_KEY);
+  const [comboSortDir, setComboSortDir] = useState<ComboSummarySortDir>(DEFAULT_COMBO_SORT_DIR);
 
   React.useEffect(() => {
     setSelectedCombo('all');
-    if (leagueData.leagueId === 'all_combos') {
+    setComboSortKey(DEFAULT_COMBO_SORT_KEY);
+    setComboSortDir(DEFAULT_COMBO_SORT_DIR);
+    if (leagueData.leagueId === 'all_combos' || leagueData.leagueId === 'balanced_teams') {
       setActiveTab('teams');
     }
   }, [leagueData.leagueId]);
+
+  const handleComboSort = (clickedKey: ComboSummarySortKey) => {
+    const next = getNextComboSortState(comboSortKey, comboSortDir, clickedKey);
+    setComboSortKey(next.key);
+    setComboSortDir(next.dir);
+  };
 
   const teamList = useMemo(() => {
     const raw = Object.values(leagueData.teams || {});
@@ -207,7 +228,7 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
 
   const comboSummaryRows = useMemo(() => {
     const rows = SKILL_COMBO_ORDER.map((comboLabel) => {
-      const group = teamList.filter((t) => t.teamName === comboLabel);
+      const group = teamList.filter((t) => resolveTeamSkillComboLabel(t) === comboLabel);
       const matchesPlayed = group.reduce((s, t) => s + t.matchesPlayed, 0);
       const matchesWon = group.reduce((s, t) => s + t.matchesWon, 0);
       const matchesOTWon = group.reduce((s, t) => s + (t.matchesOTWon ?? 0), 0);
@@ -239,18 +260,14 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
       };
     }).filter((r) => r.pairingsCount > 0);
 
-    return rows.sort((a, b) => {
-      if (b.hockey.ptsPct !== a.hockey.ptsPct) return b.hockey.ptsPct - a.hockey.ptsPct;
-      if (b.hockey.pts !== a.hockey.pts) return b.hockey.pts - a.hockey.pts;
-      return b.avgPoints - a.avgPoints;
-    });
-  }, [teamList]);
+    return sortComboSummaryRows(rows, comboSortKey, comboSortDir);
+  }, [teamList, comboSortKey, comboSortDir]);
 
   const hasSkillCombos = comboSummaryRows.length >= 2;
 
   const displayedTeams = useMemo(() => {
     if (!hasSkillCombos || selectedCombo === 'all') return teamList;
-    return teamList.filter((t) => t.teamName === selectedCombo);
+    return teamList.filter((t) => resolveTeamSkillComboLabel(t) === selectedCombo);
   }, [teamList, hasSkillCombos, selectedCombo]);
 
   const activeDir = activeTab === 'players' ? playerSortDir : teamSortDir;
@@ -297,7 +314,7 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
                 {fr ? `Toutes combinaisons (${teamList.length})` : `All Combos (${teamList.length})`}
               </option>
               {SKILL_COMBO_ORDER.map((comboLabel) => {
-                const count = teamList.filter((t) => t.teamName === comboLabel).length;
+                const count = teamList.filter((t) => resolveTeamSkillComboLabel(t) === comboLabel).length;
                 if (count === 0) return null;
                 return (
                   <option key={comboLabel} value={comboLabel}>
@@ -402,27 +419,95 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
                     )}
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-[11px] border-collapse">
+                    <table
+                      className="w-full text-[11px] border-collapse"
+                      data-testid="combo-summary-table"
+                    >
                       <thead>
                         <tr className="text-slate-400 border-b border-white/10">
-                          <th className="text-left py-1.5 pr-2 font-bold">
-                            {fr ? 'Combinaison' : 'Team Combo'}
-                          </th>
-                          <th className="text-center px-1.5 py-1.5 font-bold">
-                            {fr ? 'Paires' : 'Pairs'}
-                          </th>
-                          <th className="text-right px-1.5 py-1.5 font-bold">GP</th>
-                          <th className="text-right px-1.5 py-1.5 font-bold">{fr ? 'V' : 'W'}</th>
-                          <th className="text-right px-1.5 py-1.5 font-bold">{fr ? 'VP' : 'OTW'}</th>
-                          <th className="text-right px-1.5 py-1.5 font-bold">{fr ? 'D' : 'L'}</th>
-                          <th className="text-right px-1.5 py-1.5 font-bold">{fr ? 'DP' : 'OTL'}</th>
-                          <th className="text-right px-1.5 py-1.5 font-bold text-amber-300">PTS</th>
-                          <th className="text-right px-1.5 py-1.5 font-bold">
-                            {fr ? '% Vic.' : 'Win %'}
-                          </th>
-                          <th className="text-right pl-1.5 py-1.5 font-bold">
-                            {fr ? 'Score Moy.' : 'Avg Score'}
-                          </th>
+                          {(
+                            [
+                              {
+                                key: 'comboLabel',
+                                label: fr ? 'Combinaison' : 'Team Combo',
+                                align: 'left',
+                                pad: 'pr-2',
+                              },
+                              {
+                                key: 'pairingsCount',
+                                label: fr ? 'Paires' : 'Pairs',
+                                align: 'center',
+                                pad: 'px-1.5',
+                              },
+                              { key: 'gp', label: 'GP', align: 'right', pad: 'px-1.5' },
+                              { key: 'w', label: fr ? 'V' : 'W', align: 'right', pad: 'px-1.5' },
+                              { key: 'otw', label: fr ? 'VP' : 'OTW', align: 'right', pad: 'px-1.5' },
+                              { key: 'l', label: fr ? 'D' : 'L', align: 'right', pad: 'px-1.5' },
+                              { key: 'otl', label: fr ? 'DP' : 'OTL', align: 'right', pad: 'px-1.5' },
+                              { key: 'pts', label: 'PTS', align: 'right', pad: 'px-1.5' },
+                              {
+                                key: 'winRate',
+                                label: fr ? '% Vic.' : 'Win %',
+                                align: 'right',
+                                pad: 'px-1.5',
+                              },
+                              {
+                                key: 'avgPoints',
+                                label: fr ? 'Score Moy.' : 'Avg Score',
+                                align: 'right',
+                                pad: 'pl-1.5',
+                              },
+                            ] as const
+                          ).map((col) => {
+                            const isActive = comboSortKey === col.key;
+                            const ariaSort = isActive
+                              ? comboSortDir === 'asc'
+                                ? 'ascending'
+                                : 'descending'
+                              : 'none';
+                            const justifyClass =
+                              col.align === 'left'
+                                ? 'justify-start text-left'
+                                : col.align === 'center'
+                                  ? 'justify-center text-center'
+                                  : 'justify-end text-right';
+                            return (
+                              <th
+                                key={col.key}
+                                scope="col"
+                                aria-sort={ariaSort}
+                                className={`${col.pad} py-1 font-bold whitespace-nowrap`}
+                              >
+                                <button
+                                  type="button"
+                                  data-testid={`combo-sort-${col.key}`}
+                                  onClick={() => handleComboSort(col.key)}
+                                  title={
+                                    fr
+                                      ? `Trier par ${col.label}`
+                                      : `Sort by ${col.label}`
+                                  }
+                                  className={`w-full min-h-[32px] inline-flex items-center gap-0.5 cursor-pointer select-none transition-colors rounded px-1 -mx-1 ${justifyClass} ${
+                                    isActive
+                                      ? 'text-amber-300 font-black bg-amber-400/10'
+                                      : col.key === 'pts'
+                                        ? 'text-amber-300/80 hover:text-amber-200 hover:bg-white/5'
+                                        : 'text-slate-400 hover:text-white hover:bg-white/5'
+                                  }`}
+                                >
+                                  <span>{col.label}</span>
+                                  <span
+                                    aria-hidden="true"
+                                    className={`text-[10px] leading-none ${
+                                      isActive ? 'text-amber-300 opacity-100' : 'opacity-40'
+                                    }`}
+                                  >
+                                    {isActive ? (comboSortDir === 'desc' ? '↓' : '↑') : '↕'}
+                                  </span>
+                                </button>
+                              </th>
+                            );
+                          })}
                         </tr>
                       </thead>
                       <tbody>
@@ -516,6 +601,14 @@ export const LeagueStatsViewer: React.FC<LeagueStatsViewerProps> = ({
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-sm font-extrabold text-white">{team.teamName}</span>
+                            {(() => {
+                              const comboTag = resolveTeamSkillComboLabel(team);
+                              return comboTag && comboTag !== team.teamName ? (
+                                <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/35 text-violet-200 text-[10px] font-bold">
+                                  {comboTag}
+                                </span>
+                              ) : null;
+                            })()}
                             <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/40 text-amber-300 font-mono-num text-[11px] font-black">
                               {hockey.pts.toLocaleString()} PTS
                             </span>

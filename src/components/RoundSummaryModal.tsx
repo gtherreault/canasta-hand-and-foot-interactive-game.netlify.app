@@ -6,6 +6,7 @@ import { COPY } from '../i18n/translations';
 import { getPlayerNameColorClass, resolvePlayerGender } from '../data/players';
 import { TableFeltThemeId } from '../data/tableThemes';
 import { shareOrDownloadScorecard } from '../utils/scorecardImage';
+import { computeBannerItemDelayMs } from '../utils/roundBanner';
 
 interface RoundSummaryModalProps {
   isGameOver: boolean;
@@ -204,12 +205,19 @@ export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm pt-[calc(env(safe-area-inset-top)+0.75rem)] px-0 pb-0 sm:p-4"
+      className="animate-round-backdrop-in fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm pt-[calc(env(safe-area-inset-top)+0.75rem)] px-0 pb-0 sm:p-4"
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-700/80 p-5 pb-[calc(env(safe-area-inset-bottom)+2rem)] sm:pb-5 text-slate-100 shadow-2xl space-y-4 max-h-full sm:max-h-[92dvh] overflow-y-auto">
-        <div className="flex items-start justify-between gap-3">
+      <div
+        data-testid="round-summary-sheet"
+        className="animate-round-sheet-slide-in w-full max-w-lg rounded-t-3xl sm:rounded-2xl bg-slate-900 border border-slate-700/80 p-5 pb-[calc(env(safe-area-inset-bottom)+2rem)] sm:pb-5 text-slate-100 shadow-2xl space-y-4 max-h-full sm:max-h-[92dvh] overflow-y-auto"
+      >
+        <div
+          data-testid="round-summary-banner"
+          className="animate-round-banner-item flex items-start justify-between gap-3"
+          style={{ animationDelay: `${computeBannerItemDelayMs(0, 60, 45)}ms` }}
+        >
           <div>
             <p className="text-xs font-bold text-amber-400">
               {`${t.roundLabel} ${roundRecord.roundNumber} / ${effectiveMaxRounds}`}
@@ -235,13 +243,14 @@ export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
 
         {isGameOver && (
           <div
-            className={`p-3.5 rounded-xl border text-sm font-bold ${
+            className={`animate-round-banner-item p-3.5 rounded-xl border text-sm font-bold ${
               team1WonMatch
                 ? 'bg-emerald-950/70 border-emerald-500/50 text-emerald-200'
                 : isTie
                   ? 'bg-slate-800 border-slate-600 text-slate-200'
                   : 'bg-rose-950/60 border-rose-500/40 text-rose-200'
             }`}
+            style={{ animationDelay: `${computeBannerItemDelayMs(1, 60, 45)}ms` }}
           >
             {isTie
               ? t.drawMatchLabel
@@ -250,7 +259,10 @@ export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
         )}
 
         {enteringFifthRound && (
-          <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/55 text-xs sm:text-sm font-semibold text-amber-100 leading-relaxed">
+          <div
+            className="animate-round-banner-item p-3 rounded-xl bg-amber-500/15 border border-amber-400/55 text-xs sm:text-sm font-semibold text-amber-100 leading-relaxed"
+            style={{ animationDelay: `${computeBannerItemDelayMs(1, 60, 45)}ms` }}
+          >
             <span className="font-extrabold text-amber-300">
               {fr ? '5e manche décisive débloquée ! ' : 'Deciding 5th Round Unlocked! '}
             </span>
@@ -261,23 +273,30 @@ export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
         )}
 
         {(r1.isClassique || r2.isClassique) && (
-          <div className="p-2.5 rounded-xl bg-emerald-950/80 border border-emerald-500/50 text-xs font-bold text-emerald-300">
+          <div
+            className="animate-round-banner-item p-2.5 rounded-xl bg-emerald-950/80 border border-emerald-500/50 text-xs font-bold text-emerald-300"
+            style={{ animationDelay: `${computeBannerItemDelayMs(1, 60, 45)}ms` }}
+          >
             ★ Classique! (3 Pure + 3 Impure + Sortie = 2 500+ pts)
           </div>
         )}
 
         {/* Exact Scoring Sheet Table with Melded (+) and Negative Points (-) on Separate Lines */}
-        <div className="rounded-xl border border-slate-700/80 overflow-hidden bg-slate-950/60">
+        <div
+          className="animate-round-banner-item rounded-xl border border-slate-700/80 overflow-hidden bg-slate-950/60"
+          style={{ animationDelay: `${computeBannerItemDelayMs(2, 60, 45)}ms` }}
+        >
           <div className="grid grid-cols-3 bg-slate-800/80 px-3 py-2 text-xs font-bold">
             <span className="text-slate-400">{t.itemCol}</span>
             <span className="text-right text-sky-400 truncate">{youTeamLabel}</span>
             <span className="text-right text-pink-400 truncate">{oppTeamLabel}</span>
           </div>
           <div className="divide-y divide-slate-800/80">
-            {rows.map((row) => (
+            {rows.map((row, rowIndex) => (
               <div
                 key={row.label}
-                className={`grid grid-cols-3 px-3 py-2 text-xs sm:text-sm font-mono-num ${
+                style={{ animationDelay: `${computeBannerItemDelayMs(rowIndex, 110, 32)}ms` }}
+                className={`animate-round-banner-item grid grid-cols-3 px-3 py-2 text-xs sm:text-sm font-mono-num ${
                   row.highlight
                     ? 'bg-slate-800/40 font-bold text-white'
                     : row.tone === 'negative'

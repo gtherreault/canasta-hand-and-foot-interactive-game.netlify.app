@@ -6,10 +6,13 @@ import {
   MAX_TEAM_NAME_LENGTH,
   SavedTeamName,
   addSavedTeamName,
+  findAnyBotComboTeamByName,
   findBuiltinBotTeamByMembers,
   findBuiltinBotTeamByName,
   findSavedTeamByName,
+  getAll120BotTeamCombinations,
   getAllBotTeamNameOptions,
+  getEffectiveBalancedBotTeams,
   getEffectiveBuiltinBotTeams,
   getSavedBotTeamNames,
   getSavedHumanTeamNames,
@@ -359,4 +362,34 @@ test('upsertSavedTeamWithMembers refuses to corrupt built-in bot team rosters wi
   assert.deepEqual(res.entry?.memberNames, ['Jim', 'Janis']);
   assert.equal(res.nextList.length, 0);
 });
+
+test('getAll120BotTeamCombinations generates all C(16,2)=120 unique bot teams, 32 balanced mixes, and 8 balanced M+F pairs', () => {
+  const all120 = getAll120BotTeamCombinations();
+  assert.equal(all120.length, 120);
+  const uniqueIds = new Set(all120.map((c) => c.id));
+  assert.equal(uniqueIds.size, 120);
+
+  const balanced32 = all120.filter((c) => c.isBalanced);
+  assert.equal(balanced32.length, 32);
+
+  const bal8 = getEffectiveBalancedBotTeams();
+  assert.equal(bal8.length, 8);
+  const seenSlots = new Set<number>();
+  for (const t of bal8) {
+    assert.equal(t.isBalanced, true);
+    assert.equal(t.isMixedGender, true);
+    seenSlots.add(t.slot1);
+    seenSlots.add(t.slot2);
+  }
+  assert.equal(seenSlots.size, 16);
+
+  // Lookup works in either member order
+  const foundForward = findAnyBotComboTeamByName('Jimmy & Nina');
+  const foundReverse = findAnyBotComboTeamByName('Nina & Jimmy');
+  assert.ok(foundForward);
+  assert.ok(foundReverse);
+  assert.equal(foundForward.id, foundReverse.id);
+  assert.equal(foundForward.skillComboLabel, 'Guru + Beginner');
+});
+
 

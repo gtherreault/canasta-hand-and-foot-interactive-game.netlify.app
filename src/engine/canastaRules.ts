@@ -2419,7 +2419,14 @@ function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
         byRank.set(c.rank, arr);
       }
 
-      for (const [rank, cards] of byRank.entries()) {
+      // Prioritize larger natural sets (closer to +500 Pure Canasta) and higher-point ranks (A, K-10 before 4-7)
+      // so Foot reserve limits or imminent round ends always bank/shed the highest-value Pure melds first.
+      const sortedNewPureEntries = Array.from(byRank.entries()).sort((a, b) => {
+        if (b[1].length !== a[1].length) return b[1].length - a[1].length;
+        return getCardPoints(b[1][0]) - getCardPoints(a[1][0]);
+      });
+
+      for (const [rank, cards] of sortedNewPureEntries) {
         if (cards.length >= 3) {
           const minLeft = footReserve();
           const maxCanPlay = activeCards().length - minLeft;
@@ -2514,11 +2521,17 @@ function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
       const emptiesHandToFootDirectly = !p.inFoot && activeCards().length <= 5 && activeCards().length >= 3;
       const tryingToCloseFoot = p.inFoot && allowGoOut && canTeamGoOut(next.teamMelds[teamId]);
 
+      const endgameWildRescue =
+        botSkill !== 'beginner' &&
+        (passSit.oppLikelyEndingSoon || passSit.decksRemaining <= 6) &&
+        activeCards().some((c) => c.rank === 'JOKER' || c.rank === '2');
+
       const shouldCreateImpure =
         wildsInHandCount > 0 &&
         (impureTracks < 3 ||
           emptiesHandToFootDirectly ||
           tryingToCloseFoot ||
+          endgameWildRescue ||
           (countsAfterNaturals.pure >= 3 &&
             countsAfterNaturals.pure >= countsAfterNaturals.impure &&
             !passSit.oppLikelyEndingSoon &&
@@ -2567,6 +2580,7 @@ function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
             curImpureTracks >= 3 &&
             !emptiesHandToFootDirectly &&
             !tryingToCloseFoot &&
+            !endgameWildRescue &&
             !(countsAfterNaturals.pure >= 3 && countsAfterNaturals.pure >= countsAfterNaturals.impure)
           ) {
             break;
@@ -2686,6 +2700,11 @@ function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
       oppIncompleteMelds.filter((m) => m.cards.length >= 4).map((m) => m.rank)
     );
     const oppIncompleteRanks = new Set(oppIncompleteMelds.map((m) => m.rank));
+    const oppVisibleRankCounts = new Map<Rank, number>();
+    for (const m of next.teamMelds[oppTeamId]) {
+      const natCount = m.cards.filter((c) => !isWildCard(c)).length;
+      oppVisibleRankCounts.set(m.rank, (oppVisibleRankCounts.get(m.rank) ?? 0) + natCount);
+    }
     const readyToEnd = p.inFoot && canTeamGoOut(next.teamMelds[teamId]);
     const botOpened = hasPlayerOpened(next, p);
 
@@ -2773,15 +2792,15 @@ function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
               : 0;
 
         if (readyToEnd) {
-          // When trying to go out in Foot, KEEP cards that match our existing melds and discard dead singletons first!
+          // When trying to go out in Foot, KEEP cards that match our existing melds and discard highest-point dead singletons first!
           if (onOurTable) return 140 + getCardPoints(c);
-          if (countSame === 1) return -180 + getCardPoints(c) + helpsOpponent;
-          return -40 + countSame * 25 + getCardPoints(c) + helpsOpponent;
+          if (countSame === 1) return -180 - getCardPoints(c) + helpsOpponent;
+          return -40 + countSame * 25 - getCardPoints(c) * 0.5 + helpsOpponent;
         }
 
-        // If opponents are likely to end the round very soon, also prefer shedding high-point dead singletons (A/K/Q/J/10)
-        // that don't match our table or form a pair, reducing negative hand penalties!
-        if (discardSit.oppLikelyEndingSoon && botOpened && !onOurTable && countSame === 1) {
+        // If opponents are likely to end the round very soon, shed dead high-point singletons (A/K/Q/J/10)
+        // FIRST (even if unopened!) so we slash negative hand penalties!
+        if (discardSit.oppLikelyEndingSoon && !onOurTable && countSame === 1) {
           return -120 - getCardPoints(c) + helpsOpponent;
         }
 
@@ -2823,7 +2842,19 @@ function runBotTurnInternal(state: GameState, allowGoOut: boolean): GameState {
               ? 38
               : 28;
 
-        return tableKeepBonus + countSame * pairWeight + getCardPoints(c) + helpsOpponent;
+        // Dead-rank & late-round high-point singleton shedding:
+        // If a card is a singleton NOT on our table, and opponents already hold 5+ naturals of that rank
+        // (making it nearly impossible for us to build a new Pure Canasta) OR decks are winding down (<= 20)
+        // / opponents already hold 4+ Canastas, discard higher-penalty dead cards (A -20, K-10 -10) before 4-7 (-5)!
+        const oppExhaustedRank = (oppVisibleRankCounts.get(c.rank) ?? 0) >= 5;
+        const lateOrPressured =
+          discardSit.decksRemaining <= 20 || discardSit.oppTotalCanastas >= 4 || p.inFoot;
+        const deadSingletonPenalty =
+          !onOurTable && countSame === 1 && (oppExhaustedRank || lateOrPressured)
+            ? (oppExhaustedRank ? -26 : -10) - getCardPoints(c) * (isTopTier ? 1.4 : 0.9)
+            : getCardPoints(c) * (countSame >= 2 ? 0.6 : -0.3);
+
+        return tableKeepBonus + countSame * pairWeight + deadSingletonPenalty + helpsOpponent;
       };
       return scoreDiscard(a) - scoreDiscard(b);
     });

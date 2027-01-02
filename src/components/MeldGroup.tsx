@@ -11,6 +11,7 @@ interface MeldGroupProps {
   meld: Meld;
   canExtend: boolean;
   hintHighlight?: boolean;
+  recentDelta?: number;
   onExtend?: (meldId: string) => void;
   lang: Language;
   compact?: boolean;
@@ -69,10 +70,12 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
   meld,
   canExtend,
   hintHighlight = false,
+  recentDelta = 0,
   onExtend,
   lang,
   compact = false,
 }) => {
+  const isRecentlyMelded = recentDelta > 0;
   const pureComplete = isPureCanasta(meld);
   const impureComplete = isImpureCanasta(meld);
   const hasWild = meld.cards.some(isWildCard);
@@ -108,6 +111,7 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
     return (
       <button
         type="button"
+        data-recent-meld={isRecentlyMelded ? 'true' : 'false'}
         onClick={() => onExtend?.(meld.id)}
         disabled={!onExtend}
         aria-label={ariaLabel}
@@ -115,13 +119,15 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
         className={`relative overflow-hidden ${
           compact ? 'h-[26px] pl-1 pr-1 gap-1 rounded-md' : 'h-[30px] pl-1 pr-1.5 gap-1 rounded-lg'
         } border inline-flex items-center transition-all duration-200 text-left ${completeOuterStyle} ${
-          hintHighlight
-            ? 'ring-2 ring-sky-300 scale-[1.03] cursor-pointer'
-            : canExtend
-              ? 'ring-2 ring-white/95 active:scale-95 cursor-pointer'
-              : onExtend
-                ? 'cursor-pointer hover:brightness-105'
-                : 'cursor-default'
+          isRecentlyMelded
+            ? 'animate-bot-meld-flash ring-2 ring-amber-400 z-10'
+            : hintHighlight
+              ? 'ring-2 ring-sky-300 scale-[1.03] cursor-pointer'
+              : canExtend
+                ? 'ring-2 ring-white/95 active:scale-95 cursor-pointer'
+                : onExtend
+                  ? 'cursor-pointer hover:brightness-105'
+                  : 'cursor-default'
         }`}
       >
         {/* Compact mini card */}
@@ -171,6 +177,14 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
               ✓
             </span>
           )}
+          {isRecentlyMelded && (
+            <span
+              data-testid={`meld-recent-delta-${meld.rank}`}
+              className="px-1 py-[1px] rounded bg-amber-400 text-slate-950 text-[8.5px] font-black font-mono-num leading-none shadow-xs"
+            >
+              +{recentDelta}
+            </span>
+          )}
           {canExtend && (
             <span className="w-3.5 h-3.5 rounded-full bg-slate-950 text-white text-[10px] font-black flex items-center justify-center leading-none shadow">
               +
@@ -197,6 +211,7 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
       data-testid={`meld-tile-${meld.rank}`}
       data-six-cards={isSixCardMeld ? 'true' : 'false'}
       data-bonified={isBonified ? 'true' : 'false'}
+      data-recent-meld={isRecentlyMelded ? 'true' : 'false'}
       onClick={() => onExtend?.(meld.id)}
       disabled={!onExtend}
       aria-label={ariaLabel}
@@ -204,13 +219,15 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
       className={`relative overflow-hidden ${
         compact ? 'h-[34px] rounded-lg pl-1 pr-1 py-0.5' : 'h-[40px] rounded-xl pl-1 pr-1.5 py-1'
       } border flex items-center transition-all duration-200 text-left ${outerStyle} ${
-        hintHighlight
-          ? 'ring-2 ring-sky-300 scale-[1.02] cursor-pointer'
-          : canExtend
-            ? 'ring-2 ring-white/95 active:scale-95 cursor-pointer'
-            : onExtend
-              ? 'cursor-pointer hover:brightness-110'
-              : 'cursor-default'
+        isRecentlyMelded
+          ? 'animate-bot-meld-flash ring-2 ring-amber-400 z-10'
+          : hintHighlight
+            ? 'ring-2 ring-sky-300 scale-[1.02] cursor-pointer'
+            : canExtend
+              ? 'ring-2 ring-white/95 active:scale-95 cursor-pointer'
+              : onExtend
+                ? 'cursor-pointer hover:brightness-110'
+                : 'cursor-default'
       }`}
     >
       {/* 7-level full-height vertical progress bars sweeping across the box, with 2/J rendered in green inside impure wild bars */}
@@ -348,6 +365,14 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
           >
             {count}
           </span>
+          {isRecentlyMelded && (
+            <span
+              data-testid={`meld-recent-delta-${meld.rank}`}
+              className="px-1 py-[1px] rounded bg-amber-400 text-slate-950 text-[8.5px] font-black font-mono-num leading-none shadow-xs"
+            >
+              +{recentDelta}
+            </span>
+          )}
           {canExtend && (
             <span className="w-3.5 h-3.5 rounded-full bg-white text-slate-950 text-[10px] font-black flex items-center justify-center leading-none shadow">
               +

@@ -38,7 +38,9 @@ import {
   SavedTeamName,
   buildCombinedPairTeamName,
   findSavedTeamByName,
+  getAll120BotTeamCombinations,
   getAllBotTeamNameOptions,
+  getEffectiveBalancedBotTeams,
   getEffectiveBuiltinBotTeams,
   getSavedBotTeamNames,
   getSavedHumanTeamNames,
@@ -46,6 +48,7 @@ import {
   suggestDefaultTeamName,
   validateTableLineupNoDuplicates,
 } from '../data/savedTeams';
+import { SKILL_COMBO_ORDER } from '../data/botLeague';
 import { PlayerAvatar } from './PlayerAvatar';
 import { COPY } from '../i18n/translations';
 
@@ -192,6 +195,9 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
   const [newBotTeamDraft, setNewBotTeamDraft] = useState('');
   const [confirmDeleteTeamId, setConfirmDeleteTeamId] = useState<string | null>(null);
   const [confirmDeletePlayerId, setConfirmDeletePlayerId] = useState<string | null>(null);
+  const [showAll120Combos, setShowAll120Combos] = useState<boolean>(false);
+  const [botComboFilter, setBotComboFilter] = useState<'balanced8' | 'balanced32' | 'all' | string>('balanced8');
+  const [botComboSearch, setBotComboSearch] = useState<string>('');
 
   const savedHumanTeams = useMemo(() => getSavedHumanTeamNames(savedTeamNames), [savedTeamNames]);
   const savedBotTeams = useMemo(() => getSavedBotTeamNames(savedTeamNames), [savedTeamNames]);
@@ -213,6 +219,36 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
     () => getEffectiveBuiltinBotTeams(),
     [availableRoster]
   );
+
+  const effectiveBalancedBotTeams = useMemo(
+    () => getEffectiveBalancedBotTeams(),
+    [availableRoster]
+  );
+
+  const all120BotCombos = useMemo(
+    () => getAll120BotTeamCombinations(),
+    [availableRoster]
+  );
+
+  const filteredBotCombos = useMemo(() => {
+    let list =
+      botComboFilter === 'balanced8'
+        ? effectiveBalancedBotTeams
+        : botComboFilter === 'balanced32'
+          ? all120BotCombos.filter((c) => c.isBalanced)
+          : botComboFilter === 'all'
+            ? all120BotCombos
+            : all120BotCombos.filter((c) => c.skillComboLabel === botComboFilter);
+    const q = botComboSearch.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          c.skillComboLabel.toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [all120BotCombos, effectiveBalancedBotTeams, botComboFilter, botComboSearch]);
 
   const humanNameList = useMemo(() => {
     const names = humanPlayers.map((p) => p.name);
@@ -1425,6 +1461,195 @@ export const TeamsManagerModal: React.FC<TeamsManagerModalProps> = ({
                       );
                     })}
                   </div>
+                </div>
+
+                {/* Expandable All 120 Bot Team Combinations (16 Bots) + Balanced Presets */}
+                <div className="space-y-2 pt-2 border-t border-white/10">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <div className="text-xs font-extrabold text-emerald-300">
+                        {fr
+                          ? `Toutes les ${all120BotCombos.length} Combinaisons de Bots (16 Bots)`
+                          : `All ${all120BotCombos.length} Bot Team Combinations (16 Bots)`}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {fr
+                          ? 'Parcourez les 8 équipes équilibrées ou les 120 paires possibles pour affronter n’importe quel duo IA.'
+                          : 'Browse the 8 balanced teams or every possible 2-bot pair to play against any balanced or mixed duo.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="toggle-all-120-bot-combos-btn"
+                      onClick={() => setShowAll120Combos((v) => !v)}
+                      className="min-h-[34px] px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-extrabold cursor-pointer shrink-0"
+                    >
+                      {showAll120Combos
+                        ? fr
+                          ? 'Masquer'
+                          : 'Hide'
+                        : fr
+                          ? `Parcourir (${all120BotCombos.length})`
+                          : `Browse All (${all120BotCombos.length})`}
+                    </button>
+                  </div>
+
+                  {showAll120Combos && (
+                    <div className="rounded-xl bg-slate-950/75 border border-emerald-400/25 p-3 space-y-2.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {(
+                          [
+                            {
+                              id: 'balanced8',
+                              label: fr ? '8 Équilibrées (H+F)' : 'Balanced 8 (M+F)',
+                            },
+                            {
+                              id: 'balanced32',
+                              label: fr ? 'Toutes Équilibrées (32)' : 'All Balanced (32)',
+                            },
+                            {
+                              id: 'all',
+                              label: fr ? `Toutes (${all120BotCombos.length})` : `All (${all120BotCombos.length})`,
+                            },
+                          ] as const
+                        ).map((chip) => (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            onClick={() => setBotComboFilter(chip.id)}
+                            className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-extrabold cursor-pointer border transition-colors ${
+                              botComboFilter === chip.id
+                                ? 'bg-emerald-400 border-emerald-300 text-slate-950'
+                                : 'bg-slate-900 border-white/15 text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {chip.label}
+                          </button>
+                        ))}
+                        <select
+                          aria-label={fr ? 'Filtrer par combinaison de niveaux' : 'Filter by skill combo'}
+                          value={
+                            botComboFilter === 'balanced8' ||
+                            botComboFilter === 'balanced32' ||
+                            botComboFilter === 'all'
+                              ? ''
+                              : botComboFilter
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) setBotComboFilter(e.target.value);
+                          }}
+                          className="min-h-[30px] px-2 rounded-lg bg-slate-900 border border-white/15 text-[11px] font-bold text-violet-200 cursor-pointer"
+                        >
+                          <option value="">
+                            {fr ? '— Par niveau (10) —' : '— By skill mix (10) —'}
+                          </option>
+                          {SKILL_COMBO_ORDER.map((label) => (
+                            <option key={label} value={label}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={botComboSearch}
+                          onChange={(e) => setBotComboSearch(e.target.value)}
+                          placeholder={fr ? 'Chercher un bot...' : 'Search bot name...'}
+                          aria-label={fr ? 'Chercher un bot' : 'Search bot name'}
+                          className="min-h-[30px] px-2.5 rounded-lg bg-slate-900 border border-white/15 text-[11px] text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 flex-1 min-w-[130px]"
+                        />
+                      </div>
+
+                      <div className="text-[11px] text-slate-400 font-mono-num">
+                        {fr
+                          ? `${filteredBotCombos.length} combinaison(s) affichée(s)`
+                          : `Showing ${filteredBotCombos.length} team combination(s)`}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+                        {filteredBotCombos.map((combo) => {
+                          const p1Prof = getDefaultProfileByName(combo.memberNames[0], customPlayers);
+                          const p2Prof = getDefaultProfileByName(combo.memberNames[1], customPlayers);
+                          const p1Photo = getSavedPhotoForName(savedPlayerPhotos, combo.memberNames[0]);
+                          const p2Photo = getSavedPhotoForName(savedPlayerPhotos, combo.memberNames[1]);
+                          const isActiveOpponent =
+                            teamNamesSetup.team2.trim().toLowerCase() ===
+                            combo.name.trim().toLowerCase();
+                          return (
+                            <div
+                              key={combo.id}
+                              className={`rounded-xl px-2.5 py-2 border flex items-center justify-between gap-2 ${
+                                isActiveOpponent
+                                  ? 'bg-emerald-950/60 border-emerald-400/70'
+                                  : 'bg-slate-900/75 border-white/10'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div className="flex items-center -space-x-1.5 shrink-0">
+                                  <PlayerAvatar
+                                    name={combo.memberNames[0]}
+                                    gender={p1Prof?.gender ?? 'male'}
+                                    skillLevel={combo.skill1}
+                                    avatarId={p1Photo ? 'custom' : p1Prof?.defaultAvatarId}
+                                    customAvatarDataUrl={p1Photo}
+                                    teamId="team2"
+                                    size="xs"
+                                  />
+                                  <PlayerAvatar
+                                    name={combo.memberNames[1]}
+                                    gender={p2Prof?.gender ?? 'female'}
+                                    skillLevel={combo.skill2}
+                                    avatarId={p2Photo ? 'custom' : p2Prof?.defaultAvatarId}
+                                    customAvatarDataUrl={p2Photo}
+                                    teamId="team2"
+                                    size="xs"
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-extrabold text-white truncate">
+                                    {combo.name}
+                                  </div>
+                                  <div className="text-[10px] font-bold text-slate-300 flex items-center gap-1.5 flex-wrap">
+                                    <span className={combo.isBalanced ? 'text-emerald-300' : 'text-violet-300'}>
+                                      {combo.skillComboLabel}
+                                    </span>
+                                    <span className="text-slate-500">·</span>
+                                    <span className="font-mono-num text-amber-200/90">
+                                      {combo.avgSkillPct}%
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectSavedTeamForTable(combo.name, 'bot');
+                                  flash(
+                                    'ok',
+                                    fr
+                                      ? `Adversaires définis sur « ${combo.name} » (${combo.skillComboLabel}).`
+                                      : `Opponents set to "${combo.name}" (${combo.skillComboLabel}).`
+                                  );
+                                }}
+                                className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-extrabold shrink-0 cursor-pointer transition-colors ${
+                                  isActiveOpponent
+                                    ? 'bg-emerald-500 text-slate-950'
+                                    : 'bg-white/10 hover:bg-emerald-500/80 hover:text-slate-950 text-emerald-100'
+                                }`}
+                              >
+                                {isActiveOpponent
+                                  ? fr
+                                    ? 'Actif'
+                                    : 'Active'
+                                  : fr
+                                    ? 'Affronter'
+                                    : 'Play vs'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </section>
 

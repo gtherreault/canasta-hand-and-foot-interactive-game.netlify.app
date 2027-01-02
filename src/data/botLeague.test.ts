@@ -11,11 +11,14 @@ import {
   createEmptyHumanStandingsStore,
   getActiveBotLeagueTeamPairs,
   getAllComboTeamPairs,
+  getBalancedBotLeagueTeamPairs,
   getHockeyStandingStats,
   listHumanPlayersInStore,
   parseBotSimCountDraft,
   recordHumanMatchOnStore,
+  resolveTeamSkillComboLabel,
   runAllCombosSimulationOnStore,
+  runBalancedTeamsSimulationOnStore,
   runBotTrainingSimulationOnStore,
   sanitizeAiTrainingStore,
   sanitizeBotSimCountDraft,
@@ -608,5 +611,130 @@ test('NHL-style standings math computes GP = W + OTW + L + OTL and PTS = (W + OT
   assert.ok(totalOTW > 0, 'Expected overtime wins in 100-match Rimouski simulation');
   assert.equal(totalOTW, totalOTL, 'Every overtime win must have a matching overtime loss');
 });
+
+test('runBalancedTeamsSimulationOnStore creates 8 balanced M+F teams with far tighter NHL PTS spread than fixed same-tier teams', () => {
+  const balPairs = getBalancedBotLeagueTeamPairs();
+  assert.equal(balPairs.length, 8);
+  const usedSlots = new Set<number>();
+  for (const bp of balPairs) {
+    assert.notEqual(bp.p1.gender, bp.p2.gender, `Balanced pair ${bp.teamName} must be 1 Male + 1 Female`);
+    assert.equal(usedSlots.has(bp.p1.slotIndex), false);
+    assert.equal(usedSlots.has(bp.p2.slotIndex), false);
+    usedSlots.add(bp.p1.slotIndex);
+    usedSlots.add(bp.p2.slotIndex);
+    const comboLabel = resolveTeamSkillComboLabel({
+      teamName: bp.teamName,
+      player1Name: bp.p1.name,
+      player2Name: bp.p2.name,
+    });
+    assert.ok(
+      comboLabel === 'Guru + Beginner' || comboLabel === 'Expert + Intermediate',
+      `Unexpected balanced combo: ${comboLabel}`
+    );
+  }
+  assert.equal(usedSlots.size, 16);
+
+  const makeRng = (initial: number) => {
+    let seed = initial;
+    return () => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+
+  const fixedSim = runBotTrainingSimulationOnStore(
+    createEmptyAiTrainingStore(),
+    80,
+    false,
+    undefined,
+    makeRng(90909)
+  );
+  const balSim = runBalancedTeamsSimulationOnStore(
+    createEmptyAiTrainingStore(),
+    80,
+    undefined,
+    makeRng(90909)
+  );
+
+  const balTeams = Object.values(balSim.balanced_teams.teams);
+  const balPlayers = Object.values(balSim.balanced_teams.players);
+  assert.equal(balTeams.length, 8);
+  assert.equal(balPlayers.length, 16);
+
+  for (const tm of balTeams) {
+    assert.equal(tm.matchesPlayed, 80);
+    const p1 = balSim.balanced_teams.players[tm.player1Name!];
+    const p2 = balSim.balanced_teams.players[tm.player2Name!];
+    assert.equal(p1.matchesPlayed, 80);
+    assert.equal(p2.matchesPlayed, 80);
+    assert.equal(getHockeyStandingStats(tm).pts, getHockeyStandingStats(p1).pts);
+    assert.equal(getHockeyStandingStats(tm).pts, getHockeyStandingStats(p2).pts);
+  }
+
+  const fixedPts = Object.values(fixedSim.ai_bot_training.teams).map(
+    (t) => getHockeyStandingStats(t).pts
+  );
+  const balPts = balTeams.map((t) => getHockeyStandingStats(t).pts);
+  const fixedSpread = Math.max(...fixedPts) - Math.min(...fixedPts);
+  const balSpread = Math.max(...balPts) - Math.min(...balPts);
+  assert.ok(
+    balSpread < fixedSpread * 0.5,
+    `Expected balanced spread (${balSpread}) to be far tighter than fixed same-tier spread (${fixedSpread})`
+  );
+});
+
+test('runAllCombosSimulationOnStore balanced matchmaking keeps all 120 pairings equal GP with tighter tier parity', () => {
+  const makeRng = (initial: number) => {
+    let seed = initial;
+    return () => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+
+  const openSim = runAllCombosSimulationOnStore(
+    createEmptyAiTrainingStore(),
+    15,
+    undefined,
+    makeRng(77777),
+    { matchmaking: 'random' }
+  );
+  const balMatchSim = runAllCombosSimulationOnStore(
+    createEmptyAiTrainingStore(),
+    15,
+    undefined,
+    makeRng(77777),
+    { matchmaking: 'balanced' }
+  );
+
+  const balTeams = Object.values(balMatchSim.all_combos.teams);
+  assert.equal(balTeams.length, 120);
+  for (const tm of balTeams) {
+    assert.equal(tm.matchesPlayed, 15);
+  }
+
+  const comboWinPct = (teams: typeof balTeams, label: string) => {
+    const group = teams.filter((t) => t.teamName === label);
+    const won = group.reduce((s, t) => s + t.matchesWon, 0);
+    const gp = group.reduce((s, t) => s + t.matchesPlayed, 0);
+    return won / gp;
+  };
+
+  const openGap =
+    comboWinPct(Object.values(openSim.all_combos.teams), 'Guru + Guru') -
+    comboWinPct(Object.values(openSim.all_combos.teams), 'Beginner + Beginner');
+  const balGap =
+    comboWinPct(balTeams, 'Guru + Guru') - comboWinPct(balTeams, 'Beginner + Beginner');
+
+  assert.ok(
+    balGap < openGap,
+    `Expected balanced matchmaking gap (${balGap.toFixed(3)}) to be smaller than open random gap (${openGap.toFixed(3)})`
+  );
+});
+
 
 

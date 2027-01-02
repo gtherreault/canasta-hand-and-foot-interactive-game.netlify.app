@@ -13,6 +13,7 @@ import {
   resolvePlayerSkill,
 } from './players';
 import {
+  BALANCED_BOT_TEAM_SLOTS,
   BUILTIN_BOT_TEAM_SLOTS,
   buildCombinedPairTeamName,
   isLegacyNoveltyBotTeamName,
@@ -23,6 +24,7 @@ import { hasLegacyNoveltyTeamReference } from './freshStart';
 export type HumanLeagueId = 'guru' | 'expert' | 'intermediate' | 'beginner' | 'mixed' | 'multiplayer';
 export type TrainingLeagueId =
   | 'ai_bot_training'
+  | 'balanced_teams'
   | 'all_combos'
   | 'guru'
   | 'expert'
@@ -153,6 +155,7 @@ export const HUMAN_LEAGUE_IDS: readonly HumanLeagueId[] = [
 
 export const TRAINING_LEAGUE_IDS: readonly TrainingLeagueId[] = [
   'ai_bot_training',
+  'balanced_teams',
   'all_combos',
   'guru',
   'expert',
@@ -173,6 +176,8 @@ export const SKILL_COMBO_ORDER: readonly string[] = [
   'Beginner + Beginner',
 ];
 
+const SKILL_COMBO_SET = new Set<string>(SKILL_COMBO_ORDER);
+
 const SKILL_TIER_RANK: Record<BotSkillLevel, number> = {
   guru: 0,
   expert: 1,
@@ -192,6 +197,31 @@ export function getSkillComboLabel(a: BotSkillLevel, b: BotSkillLevel): string {
     return `${SKILL_DISPLAY_NAME[a]} + ${SKILL_DISPLAY_NAME[b]}`;
   }
   return `${SKILL_DISPLAY_NAME[b]} + ${SKILL_DISPLAY_NAME[a]}`;
+}
+
+/**
+ * Resolves the canonical skill-tier combo label (e.g. "Guru + Beginner") for a team stat record,
+ * supporting both combo-labeled records (all_combos) and player-named records (balanced_teams / ai_bot_training).
+ */
+export function resolveTeamSkillComboLabel(
+  team: Pick<TeamStatRecord, 'teamName' | 'player1Name' | 'player2Name'>
+): string | null {
+  if (SKILL_COMBO_SET.has(team.teamName)) {
+    return team.teamName;
+  }
+  if (!team.player1Name || !team.player2Name) return null;
+  const profiles = getEffectiveDefaultProfiles();
+  const findSkill = (name: string): BotSkillLevel | null => {
+    const norm = name.trim().toLowerCase();
+    const match =
+      profiles.find((p) => p.name.trim().toLowerCase() === norm) ??
+      FIXED_DEFAULT_PROFILES.find((p) => p.name.trim().toLowerCase() === norm);
+    return match ? match.skillLevel : null;
+  };
+  const s1 = findSkill(team.player1Name);
+  const s2 = findSkill(team.player2Name);
+  if (!s1 || !s2) return null;
+  return getSkillComboLabel(s1, s2);
 }
 
 const LEGACY_REMOVED_BOT_NAMES = new Set([
@@ -297,6 +327,25 @@ export function getActiveBotLeagueTeamPairs(): BotLeagueTeamPair[] {
       p1,
       p2,
       targetLeague: cfg.targetLeague,
+    };
+  });
+}
+
+/**
+ * Returns the 8 Balanced Mixed-Skill Bot Teams (4 Guru + Beginner & 4 Expert + Intermediate,
+ * 1 Male + 1 Female each) so all 16 bots compete on nearly equal-strength teams.
+ */
+export function getBalancedBotLeagueTeamPairs(): BotLeagueTeamPair[] {
+  const effectiveProfiles = getEffectiveDefaultProfiles();
+  return BALANCED_BOT_TEAM_SLOTS.map((cfg) => {
+    const p1 = effectiveProfiles[cfg.slot1];
+    const p2 = effectiveProfiles[cfg.slot2];
+    return {
+      teamId: cfg.id,
+      teamName: buildCombinedPairTeamName(p1.name, p2.name),
+      p1,
+      p2,
+      targetLeague: 'balanced_teams',
     };
   });
 }
@@ -746,6 +795,7 @@ function hasFlatBuggedSimulationData<TId extends string>(league?: LeagueStats<TI
 export function createEmptyAiTrainingStore(): AiTrainingStore {
   return {
     ai_bot_training: { leagueId: 'ai_bot_training', teams: {}, players: {} },
+    balanced_teams: { leagueId: 'balanced_teams', teams: {}, players: {} },
     all_combos: { leagueId: 'all_combos', teams: {}, players: {} },
     guru: { leagueId: 'guru', teams: {}, players: {} },
     expert: { leagueId: 'expert', teams: {}, players: {} },
@@ -911,6 +961,21 @@ export function sanitizeAiTrainingStore(
     migrated = true;
   }
 
+  const incomingBalanced = rawStore.balanced_teams;
+  const incomingBalancedHadEntries = Boolean(
+    incomingBalanced &&
+      (Object.keys(incomingBalanced.players || {}).length > 0 ||
+        Object.keys(incomingBalanced.teams || {}).length > 0)
+  );
+  if (
+    incomingBalanced === undefined ||
+    incomingMainHadLegacy ||
+    (incomingBalancedHadEntries && Object.keys(nextStore.balanced_teams.players).length === 0)
+  ) {
+    nextStore.balanced_teams = { leagueId: 'balanced_teams', teams: {}, players: {} };
+    migrated = true;
+  }
+
   const incomingAllCombos = rawStore.all_combos;
   const incomingAllCombosHadEntries = Boolean(
     incomingAllCombos &&
@@ -1039,17 +1104,56 @@ export function runBotTrainingSimulationOnStore(
 }
 
 /**
+ * Simulates full Rimouski matches across the 8 Balanced Mixed-Skill Bot Teams
+ * (4 Guru + Beginner & 4 Expert + Intermediate, 1 Male + 1 Female each) using the
+ * exact 7-round Berger circle-method schedule so every team & teammate plays equal GP.
+ */
+export function runBalancedTeamsSimulationOnStore(
+  inputStore: AiTrainingStore,
+  numGames = 1,
+  onBotWin?: (skill: BotSkillLevel) => void,
+  rng: () => number = Math.random
+): AiTrainingStore {
+  const { store } = sanitizeAiTrainingStore(inputStore);
+  const teamPairs = getBalancedBotLeagueTeamPairs();
+  const totalRuns = Math.max(1, Math.min(MAX_BOT_SIM_COUNT, Math.floor(numGames) || 1));
+
+  for (let roundIdx = 0; roundIdx < totalRuns; roundIdx++) {
+    const scheduleOffset = (roundIdx % 7) * 4;
+    for (let m = 0; m < 4; m++) {
+      const [idxA, idxB] = EIGHT_TEAM_SCHEDULE[scheduleOffset + m];
+      simulateHeadToHeadMatch(
+        store.balanced_teams,
+        teamPairs[idxA],
+        teamPairs[idxB],
+        rng,
+        onBotWin
+      );
+    }
+  }
+
+  return store;
+}
+
+export type ComboMatchmakingMode = 'random' | 'balanced';
+
+/**
  * Runs an All-Combos Mixed Teams simulation across all 120 unique 2-player pairings
  * of the 16 AI bots (spanning all 10 skill-level combinations from Guru + Guru down to
  * Beginner + Beginner). Each cycle executes 15 perfect-matching rounds × 4 matches = 60
  * matches so every combo team plays exactly 1 match per cycle and every bot plays 15 matches
  * per cycle (zero self-matches).
+ *
+ * When `options.matchmaking === 'balanced'`, the 8 disjoint teams in each round are sorted by
+ * combined team rating (with light tie jitter) and paired against closest-strength opponents
+ * (#1 vs #2, #3 vs #4, #5 vs #6, #7 vs #8) instead of random cross-tier blowouts.
  */
 export function runAllCombosSimulationOnStore(
   inputStore: AiTrainingStore,
   matchesPerComboTeam = 25,
   onBotWin?: (skill: BotSkillLevel) => void,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  options?: { matchmaking?: ComboMatchmakingMode }
 ): AiTrainingStore {
   const { store } = sanitizeAiTrainingStore(inputStore);
   const effectiveProfiles = getEffectiveDefaultProfiles();
@@ -1057,6 +1161,7 @@ export function runAllCombosSimulationOnStore(
     1,
     Math.min(MAX_BOT_SIM_COUNT, Math.floor(matchesPerComboTeam) || 1)
   );
+  const matchmaking: ComboMatchmakingMode = options?.matchmaking ?? 'random';
 
   // Pre-build the 120 BotLeagueTeamPair descriptors keyed by "minSlot_maxSlot"
   const pairLookup = new Map<string, BotLeagueTeamPair>();
@@ -1077,13 +1182,22 @@ export function runAllCombosSimulationOnStore(
   for (let cycle = 0; cycle < totalCycles; cycle++) {
     for (let r = 0; r < ALL_COMBO_PAIRING_ROUNDS.length; r++) {
       const roundPairs = ALL_COMBO_PAIRING_ROUNDS[r];
-      // Build the 8 disjoint teams for this perfect-matching round and shuffle opponents
       const order = [0, 1, 2, 3, 4, 5, 6, 7];
-      for (let i = order.length - 1; i > 0; i--) {
-        const j = Math.floor(rng() * (i + 1));
-        const tmp = order[i];
-        order[i] = order[j];
-        order[j] = tmp;
+
+      if (matchmaking === 'balanced') {
+        const ratings = roundPairs.map(([a, b]) => {
+          const rA = BOT_TRAITS_BY_SLOT[a]?.skillRating ?? 0.55;
+          const rB = BOT_TRAITS_BY_SLOT[b]?.skillRating ?? 0.55;
+          return rA + rB + (rng() - 0.5) * 0.04;
+        });
+        order.sort((i, j) => ratings[j] - ratings[i]);
+      } else {
+        for (let i = order.length - 1; i > 0; i--) {
+          const j = Math.floor(rng() * (i + 1));
+          const tmp = order[i];
+          order[i] = order[j];
+          order[j] = tmp;
+        }
       }
 
       for (let m = 0; m < 4; m++) {

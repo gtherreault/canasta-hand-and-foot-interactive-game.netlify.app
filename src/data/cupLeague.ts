@@ -2,6 +2,7 @@ import { BotSkillLevel, Language } from '../types/canasta';
 import { PlayerRosterEntry } from './players';
 import {
   buildCombinedPairTeamName,
+  getEffectiveBalancedBotTeams,
   getEffectiveBuiltinBotTeams,
   SavedTeamName,
   sanitizeFirestoreSafeId,
@@ -323,7 +324,8 @@ export function buildDefaultCupTeams(
   availableRoster: readonly PlayerRosterEntry[],
   currentHumanName?: string,
   division: CupLeagueDivision = 'solo',
-  preferredBotSkill?: BotSkillLevel
+  preferredBotSkill?: BotSkillLevel,
+  botBalanceMode: 'default' | 'balanced' = 'default'
 ): CupLeagueTeam[] {
   const usedPlayers = new Set<string>();
   const usedTeamNames = new Set<string>();
@@ -455,25 +457,29 @@ export function buildDefaultCupTeams(
     });
   }
 
-  // Fill remaining slots with Saved Bot teams first
-  const savedBots = savedTeams.filter((t) => t.category === 'bot');
-  for (const st of savedBots) {
-    if (teams.length >= teamCount) break;
-    const cleanName = st.name.trim().slice(0, 24);
-    if (!cleanName || usedTeamNames.has(cleanName.toLowerCase())) continue;
-    usedTeamNames.add(cleanName.toLowerCase());
-    const p1 = pickUnusedPlayer(st.memberNames[0]);
-    const p2 = pickUnusedPlayer(st.memberNames[1]);
-    teams.push({
-      id: sanitizeFirestoreSafeId(`t_${teams.length + 1}_${cleanName.toLowerCase()}`, 'team'),
-      name: cleanName,
-      type: 'bot',
-      players: [p1, p2],
-    });
+  // Fill remaining slots with Saved Bot teams first (only in default mode; balanced mode prioritizes balanced pairs)
+  if (botBalanceMode !== 'balanced') {
+    const savedBots = savedTeams.filter((t) => t.category === 'bot');
+    for (const st of savedBots) {
+      if (teams.length >= teamCount) break;
+      const cleanName = st.name.trim().slice(0, 24);
+      if (!cleanName || usedTeamNames.has(cleanName.toLowerCase())) continue;
+      usedTeamNames.add(cleanName.toLowerCase());
+      const p1 = pickUnusedPlayer(st.memberNames[0]);
+      const p2 = pickUnusedPlayer(st.memberNames[1]);
+      teams.push({
+        id: sanitizeFirestoreSafeId(`t_${teams.length + 1}_${cleanName.toLowerCase()}`, 'team'),
+        name: cleanName,
+        type: 'bot',
+        players: [p1, p2],
+      });
+    }
   }
 
-  // Fill remaining slots with built-in mixed-gender (1 Male + 1 Female) Bot teams
-  for (const builtin of effectiveBuiltinBots) {
+  // Fill remaining slots with either Balanced Mixed-Skill Bot teams or Built-In Same-Tier Bot teams
+  const botCandidates =
+    botBalanceMode === 'balanced' ? getEffectiveBalancedBotTeams() : effectiveBuiltinBots;
+  for (const builtin of botCandidates) {
     if (teams.length >= teamCount) break;
     const [m1, m2] = builtin.memberNames;
     if (
