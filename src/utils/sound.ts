@@ -127,6 +127,51 @@ class SoundEffects {
     osc.stop(ctx.currentTime + 0.05);
   }
 
+  /**
+   * Snappy two-card deck flick synchronized with drawing cards into hand.
+   */
+  public playDrawSnap(cardCount: number = 2) {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const count = Math.max(1, Math.min(2, cardCount));
+    const now = ctx.currentTime;
+    for (let i = 0; i < count; i++) {
+      this.scheduleCardSlide(ctx, now + i * 0.058, 1.04 + i * 0.08, 0.078);
+    }
+  }
+
+  /**
+   * Crisp felt-table card placement snap paired with a subtle bright harmonic cue for melds/extensions.
+   */
+  public playMeldSnap() {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    this.scheduleCardSlide(ctx, now, 1.12, 0.085);
+    [523.25, 659.25].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const start = now + 0.025 + idx * 0.052;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.068, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.13);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.14);
+    });
+  }
+
+  /**
+   * Clean single-card felt slap for discarding onto the center pile.
+   */
+  public playDiscardSnap() {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    this.scheduleCardSlide(ctx, ctx.currentTime, 0.9, 0.095);
+  }
+
   public playMeld() {
     const ctx = this.getContext();
     if (!ctx) return;

@@ -12,6 +12,10 @@ interface MeldGroupProps {
   canExtend: boolean;
   hintHighlight?: boolean;
   recentDelta?: number;
+  justCompletedCanasta?: 'pure' | 'impure';
+  dropMeldId?: string;
+  dragDropCompatible?: boolean;
+  dragDropHovered?: boolean;
   onExtend?: (meldId: string) => void;
   lang: Language;
   compact?: boolean;
@@ -71,6 +75,10 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
   canExtend,
   hintHighlight = false,
   recentDelta = 0,
+  justCompletedCanasta,
+  dropMeldId,
+  dragDropCompatible = false,
+  dragDropHovered = false,
   onExtend,
   lang,
   compact = false,
@@ -109,28 +117,50 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
       : 'bg-emerald-400 border-emerald-800/65 text-slate-950 shadow-sm shadow-emerald-900/20';
 
     return (
-      <button
-        type="button"
-        data-recent-meld={isRecentlyMelded ? 'true' : 'false'}
-        onClick={() => onExtend?.(meld.id)}
-        disabled={!onExtend}
-        aria-label={ariaLabel}
-        title={ariaLabel}
-        className={`relative overflow-hidden ${
-          compact ? 'h-[26px] pl-1 pr-1 gap-1 rounded-md' : 'h-[30px] pl-1 pr-1.5 gap-1 rounded-lg'
-        } border inline-flex items-center transition-all duration-200 text-left ${completeOuterStyle} ${
-          isRecentlyMelded
-            ? 'animate-bot-meld-flash ring-2 ring-amber-400 z-10'
-            : hintHighlight
-              ? 'ring-2 ring-sky-300 scale-[1.03] cursor-pointer'
-              : canExtend
-                ? 'ring-2 ring-white/95 active:scale-95 cursor-pointer'
-                : onExtend
-                  ? 'cursor-pointer hover:brightness-105'
-                  : 'cursor-default'
-        }`}
-      >
-        {/* Compact mini card */}
+      <div className="relative inline-flex">
+        <button
+          type="button"
+          data-meld-item="true"
+          data-drop-meld-id={dropMeldId}
+          data-recent-meld={isRecentlyMelded ? 'true' : 'false'}
+          data-canasta-shimmer={justCompletedCanasta ?? 'none'}
+          onClick={() => onExtend?.(meld.id)}
+          disabled={!onExtend}
+          aria-label={ariaLabel}
+          title={ariaLabel}
+          className={`relative overflow-hidden ${
+            compact ? 'h-[26px] pl-1 pr-1 gap-1 rounded-md' : 'h-[30px] pl-1 pr-1 gap-1 rounded-lg'
+          } border inline-flex items-center transition-all duration-200 text-left ${completeOuterStyle} ${
+            dragDropHovered && dragDropCompatible
+              ? 'ring-[3px] ring-emerald-200 scale-[1.08] z-20 shadow-[0_0_16px_rgba(52,211,153,0.75)]'
+              : dragDropCompatible
+                ? 'ring-2 ring-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.45)]'
+                : justCompletedCanasta === 'pure'
+                  ? 'animate-canasta-pop-pure ring-2 ring-yellow-200 z-10'
+                  : justCompletedCanasta === 'impure'
+                    ? 'animate-canasta-pop-impure ring-2 ring-emerald-200 z-10'
+                    : isRecentlyMelded
+                      ? 'animate-bot-meld-flash ring-2 ring-amber-400 z-10'
+                      : hintHighlight
+                        ? 'ring-2 ring-sky-300 scale-[1.03] cursor-pointer'
+                        : canExtend
+                          ? 'ring-2 ring-white/95 active:scale-95 cursor-pointer'
+                          : onExtend
+                            ? 'cursor-pointer hover:brightness-105'
+                            : 'cursor-default'
+          }`}
+        >
+          {justCompletedCanasta && (
+            <span
+              aria-hidden="true"
+              className={`animate-canasta-shimmer pointer-events-none absolute inset-y-0 -left-2 w-8 ${
+                justCompletedCanasta === 'pure'
+                  ? 'bg-gradient-to-r from-transparent via-white/90 to-transparent'
+                  : 'bg-gradient-to-r from-transparent via-emerald-50/90 to-transparent'
+              }`}
+            />
+          )}
+          {/* Compact mini card */}
         <div
           className={`${
             compact ? 'w-[17px] h-[19px]' : 'w-[19px] h-[22px]'
@@ -146,7 +176,7 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
           </span>
         </div>
 
-        {/* Count + compact wild mini-bars (2 / J) at the end, or pure check */}
+        {/* Count + compact vertically-stacked wild strip (2 / J) at the end, or pure check */}
         <div className="flex items-center gap-1 leading-none">
           <span className={`${compact ? 'text-xs' : 'text-[13px]'} font-extrabold font-mono-num text-slate-950`}>
             {count}
@@ -154,26 +184,43 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
           {wildTokens.length > 0 ? (
             <span
               data-testid={`meld-wild-bars-${meld.rank}`}
-              className="inline-flex items-center gap-[2px] shrink-0"
+              data-wild-stack="vertical"
+              className={`inline-flex flex-col items-stretch justify-center overflow-hidden rounded-[3px] bg-emerald-950/88 ring-1 ring-emerald-200/50 shrink-0 ${
+                compact ? 'w-[12px] h-[22px]' : 'w-[13px] h-[26px]'
+              }`}
             >
-              {wildTokens.map((tok, idx) => (
-                <span
-                  key={`${tok}_${idx}`}
-                  data-wild-token={tok}
-                  className={`inline-flex items-center justify-center font-black font-mono-num rounded-[3px] ${
-                    compact ? 'w-[11px] h-[18px] text-[8.5px]' : 'w-[12px] h-[21px] text-[9.5px]'
-                  } ${
-                    tok === 'J'
-                      ? 'bg-emerald-950/90 text-white border border-emerald-100/75'
-                      : 'bg-emerald-950/75 text-emerald-100 border border-emerald-200/45'
-                  }`}
-                >
-                  {tok}
-                </span>
-              ))}
+              {wildTokens.map((tok, idx) => {
+                const tokenTextClass =
+                  wildTokens.length >= 3
+                    ? compact
+                      ? 'text-[7px]'
+                      : 'text-[8px]'
+                    : wildTokens.length === 2
+                      ? compact
+                        ? 'text-[8.5px]'
+                        : 'text-[9.5px]'
+                      : compact
+                        ? 'text-[9.5px]'
+                        : 'text-[10.5px]';
+                return (
+                  <span
+                    key={`${tok}_${idx}`}
+                    data-wild-token={tok}
+                    className={`flex-1 w-full inline-flex items-center justify-center font-black font-mono-num leading-none ${tokenTextClass} ${
+                      idx > 0 ? 'border-t border-emerald-200/25' : ''
+                    } ${
+                      tok === 'J'
+                        ? 'bg-emerald-900/95 text-amber-200'
+                        : 'text-emerald-100'
+                    }`}
+                  >
+                    {tok}
+                  </span>
+                );
+              })}
             </span>
           ) : (
-            <span className="text-[9px] font-black text-yellow-950/80" aria-hidden="true">
+            <span className="pr-0.5 text-[9px] font-black text-yellow-950/80" aria-hidden="true">
               ✓
             </span>
           )}
@@ -192,6 +239,37 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
           )}
         </div>
       </button>
+      {justCompletedCanasta && (
+        <span
+          aria-hidden="true"
+          data-testid={`canasta-burst-${meld.rank}`}
+          className="pointer-events-none absolute inset-0 z-20"
+        >
+          {[
+            { x: '-11px', y: '-10px', pos: 'top-0 left-1', delay: '20ms' },
+            { x: '11px', y: '-11px', pos: 'top-0 right-1', delay: '70ms' },
+            { x: '-10px', y: '10px', pos: 'bottom-0 left-2', delay: '50ms' },
+            { x: '11px', y: '9px', pos: 'bottom-0 right-2', delay: '95ms' },
+          ].map((sp, i) => (
+            <span
+              key={i}
+              style={
+                {
+                  '--sp-x': sp.x,
+                  '--sp-y': sp.y,
+                  animationDelay: sp.delay,
+                } as React.CSSProperties
+              }
+              className={`animate-canasta-spark absolute ${sp.pos} w-1.5 h-1.5 rounded-full ${
+                justCompletedCanasta === 'pure'
+                  ? 'bg-yellow-200 shadow-[0_0_6px_rgba(250,204,21,0.95)]'
+                  : 'bg-emerald-200 shadow-[0_0_6px_rgba(52,211,153,0.95)]'
+              }`}
+            />
+          ))}
+        </span>
+      )}
+      </div>
     );
   }
 
@@ -208,7 +286,9 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
   return (
     <button
       type="button"
+      data-meld-item="true"
       data-testid={`meld-tile-${meld.rank}`}
+      data-drop-meld-id={dropMeldId}
       data-six-cards={isSixCardMeld ? 'true' : 'false'}
       data-bonified={isBonified ? 'true' : 'false'}
       data-recent-meld={isRecentlyMelded ? 'true' : 'false'}
@@ -219,15 +299,19 @@ export const MeldGroup: React.FC<MeldGroupProps> = ({
       className={`relative overflow-hidden ${
         compact ? 'h-[34px] rounded-lg pl-1 pr-1 py-0.5' : 'h-[40px] rounded-xl pl-1 pr-1.5 py-1'
       } border flex items-center transition-all duration-200 text-left ${outerStyle} ${
-        isRecentlyMelded
-          ? 'animate-bot-meld-flash ring-2 ring-amber-400 z-10'
-          : hintHighlight
-            ? 'ring-2 ring-sky-300 scale-[1.02] cursor-pointer'
-            : canExtend
-              ? 'ring-2 ring-white/95 active:scale-95 cursor-pointer'
-              : onExtend
-                ? 'cursor-pointer hover:brightness-110'
-                : 'cursor-default'
+        dragDropHovered && dragDropCompatible
+          ? 'ring-[3px] ring-emerald-300 scale-[1.06] z-20 shadow-[0_0_18px_rgba(52,211,153,0.75)]'
+          : dragDropCompatible
+            ? 'ring-2 ring-emerald-300/95 shadow-[0_0_12px_rgba(52,211,153,0.45)]'
+            : isRecentlyMelded
+              ? 'animate-bot-meld-flash ring-2 ring-amber-400 z-10'
+              : hintHighlight
+                ? 'ring-2 ring-sky-300 scale-[1.02] cursor-pointer'
+                : canExtend
+                  ? 'ring-2 ring-white/95 active:scale-95 cursor-pointer'
+                  : onExtend
+                    ? 'cursor-pointer hover:brightness-110'
+                    : 'cursor-default'
       }`}
     >
       {/* 7-level full-height vertical progress bars sweeping across the box, with 2/J rendered in green inside impure wild bars */}

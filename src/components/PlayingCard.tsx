@@ -15,6 +15,7 @@ interface PlayingCardProps {
   dropTargetActive?: boolean;
   isDragging?: boolean;
   touchDragEnabled?: boolean;
+  touchDragMode?: 'all' | 'vertical' | 'none';
   size?: 'sm' | 'md' | 'lg';
   cardSizeMode?: HandCardSize;
   overlap?: boolean;
@@ -45,6 +46,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   dropTargetActive = false,
   isDragging = false,
   touchDragEnabled = false,
+  touchDragMode,
   size = 'lg',
   cardSizeMode = 'standard',
   overlap = false,
@@ -129,9 +131,15 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
       } as React.CSSProperties)
     : undefined;
 
-  const sharedClassName = `relative shrink-0 select-none transition-transform duration-150 ease-out ${sizeClasses} ${bgSurface} ${borderStyle} ${marginLeft} ${dealAnimClass} ${
-    touchDragEnabled ? 'touch-none' : ''
-  } ${
+  const effectiveTouchMode = touchDragMode ?? (touchDragEnabled ? 'all' : 'none');
+  const touchActionClass =
+    effectiveTouchMode === 'all'
+      ? 'touch-none'
+      : effectiveTouchMode === 'vertical'
+        ? 'touch-pan-x'
+        : '';
+
+  const sharedClassName = `relative shrink-0 select-none transition-transform duration-150 ease-out ${sizeClasses} ${bgSurface} ${borderStyle} ${marginLeft} ${dealAnimClass} ${touchActionClass} ${
     isDragging
       ? 'opacity-30 scale-95'
       : dropTargetActive
@@ -145,7 +153,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
               : ''
   } ${dimmed ? 'opacity-60' : 'opacity-100'} ${
     onClick || onPointerDown
-      ? touchDragEnabled
+      ? effectiveTouchMode !== 'none'
         ? 'cursor-grab active:cursor-grabbing'
         : 'cursor-pointer active:scale-95'
       : 'cursor-default'

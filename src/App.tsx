@@ -20,7 +20,6 @@ import {
   Camera,
   Users,
   RotateCcw,
-  Shuffle,
   Undo2,
   UserPlus,
   Lock,
@@ -50,6 +49,16 @@ import {
 } from 'lucide-react';
 import { buildQuickGameSetup } from './utils/quickGame';
 import { useLayoutMode } from './hooks/useLayoutMode';
+import { CardFlightOverlay } from './components/CardFlightOverlay';
+import {
+  CanastaShimmerType,
+  CardFlightKind,
+  CardFlightSpec,
+  ViewportPoint,
+  computeCardFlightSpecs,
+  computeFlightBatchCleanupMs,
+  detectNewlyCompletedCanastas,
+} from './utils/cardFlight';
 import {
   getDefaultFallbackHumanName,
   getDefaultFallbackHumanProfile,
@@ -80,6 +89,23 @@ import {
   computeBannerItemDelayMs,
   formatSignedRoundPoints,
 } from './utils/roundBanner';
+import {
+  DropHitCandidate,
+  HandDropTarget,
+  evaluateHandDropTarget,
+  resolveDraggedCardIds,
+  resolveHandDropTarget,
+  shouldStartCardDrag,
+} from './utils/handDragDrop';
+import {
+  LocalTableNotice,
+  NotificationFeedItem,
+  buildNotificationFeed,
+  countUnreadNotifications,
+  getDeckTurnFlashState,
+  resolveDiscardPileTapAction,
+  resolveRightPileSlotMode,
+} from './utils/tableNotifications';
 import {
   User as FirebaseUser,
   getRedirectResult,
@@ -174,7 +200,6 @@ import { loadHumanStandingsStore, saveHumanStandingsStore } from './data/botLeag
 import {
   BotSkillLevel,
   Card,
-  DeckReshuffleEvent,
   GameState,
   HandSortOrder,
   HumanPlayerSetup,
@@ -186,7 +211,6 @@ import {
   PlayerHint,
   Rank,
   SavedCustomPlayer,
-  TableActionEvent,
   TeamId,
 } from './types/canasta';
 import {
@@ -230,7 +254,6 @@ import { soundFx } from './utils/sound';
 import {
   BOT_HIGHLIGHT_DURATION_MS,
   BOT_SPEED_DELAY_MS,
-  BOT_SPEED_MODES,
   BotSpeedMode,
   BotTurnVisualHighlight,
   cycleBotSpeed,
@@ -722,7 +745,6 @@ export default function App() {
   const [doubleTapFeedback, setDoubleTapFeedback] = useState<string | null>(null);
   const [roundDealWave, setRoundDealWave] = useState<{ key: number; cardCount: number } | null>(null);
   const [meldTab, setMeldTab] = useState<'both' | 'team1' | 'team2'>('both');
-  const [statusStripCollapsed, setStatusStripCollapsed] = useState(false);
   const [roundStatsModalOpen, setRoundStatsModalOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [showStandingsModal, setShowStandingsModal] = useState(false);
@@ -797,17 +819,10 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [iosStandaloneAuthNoticeOpen, setIosStandaloneAuthNoticeOpen] = useState(false);
-  const [footPopup, setFootPopup] = useState<{
-    player: Player;
-    playerName: string;
-    teamId: TeamId;
-    canContinue: boolean;
-  } | null>(null);
-  const [reshufflePopup, setReshufflePopup] = useState<DeckReshuffleEvent | null>(null);
-  const lastSeenReshuffleIdRef = useRef<string | null>(null);
   const [actionLogOpen, setActionLogOpen] = useState(false);
   const [seenActionIds, setSeenActionIds] = useState<string[]>([]);
-  const [notificationExpanded, setNotificationExpanded] = useState(false);
+  const [localTableNotices, setLocalTableNotices] = useState<LocalTableNotice[]>([]);
+  const localNoticeNonceRef = useRef(0);
 
   // Ensure solo/Pass&Play game state persists on iOS app switches, while NEVER writing online
   // multiplayer games into localStorage (preventing split-brain offline games on relaunch).
@@ -888,11 +903,13 @@ export default function App() {
   const [humanGoOutApproved, setHumanGoOutApproved] = useState<boolean | null>(null);
   const [activeHint, setActiveHint] = useState<PlayerHint | null>(null);
   const [wildPairings, setWildPairings] = useState<Record<string, Rank>>({});
-  const [handWildDrag, setHandWildDrag] = useState<{
-    card: Card;
+  const [handCardDrag, setHandCardDrag] = useState<{
+    primaryCard: Card;
+    cards: Card[];
+    cardIds: string[];
     x: number;
     y: number;
-    overRank: Rank | null;
+    target: HandDropTarget | null;
   } | null>(null);
   const [impureBuilderOpen, setImpureBuilderOpen] = useState(false);
   const [quitConfirmOpen, setQuitConfirmOpen] = useState(false);
@@ -936,23 +953,161 @@ export default function App() {
 
   const feedbackTimerRef = useRef<number | null>(null);
   const ruleAlertTimerRef = useRef<number | null>(null);
-  const actionBannerTimerRef = useRef<number | null>(null);
-  const lastNotifiedActionIdRef = useRef<string | null>(null);
   const justDrawnTimerRef = useRef<number | null>(null);
-  const footPopupTimerRef = useRef<number | null>(null);
   const savedFlashTimerRef = useRef<number | null>(null);
   const partnerFlashTimerRef = useRef<number | null>(null);
   const reactionToastTimerRef = useRef<number | null>(null);
   const reactionCooldownTimerRef = useRef<number | null>(null);
   const lastHandledReactionIdRef = useRef<string | null>(null);
-  const lastSeenBonifieIdRef = useRef<string | null>(null);
   const teamSetupRef = useRef<HTMLDivElement | null>(null);
   const suppressClickCardIdRef = useRef<string | null>(null);
   const lastCardTapRef = useRef<LastCardTapState | null>(null);
   const doubleTapFeedbackTimerRef = useRef<number | null>(null);
   const prevRoundStatusRef = useRef<{ status: string | null; roundNumber: number } | null>(null);
   const roundDealTimerRef = useRef<number | null>(null);
-  const prevInFootRef = useRef<boolean[]>([false, false, false, false]);
+  const [activeCardFlights, setActiveCardFlights] = useState<CardFlightSpec[]>([]);
+  const cardFlightNonceRef = useRef(0);
+  const cardFlightTimersRef = useRef<number[]>([]);
+  const [recentCanastaShimmers, setRecentCanastaShimmers] = useState<
+    Record<string, CanastaShimmerType>
+  >({});
+  const prevTeamMeldsForShimmerRef = useRef<{
+    roundNumber: number;
+    teamMelds: Record<TeamId, Meld[]>;
+  } | null>(null);
+  const canastaShimmerTimerRef = useRef<number | null>(null);
+
+  const launchCardFlight = useCallback(
+    (
+      kind: CardFlightKind,
+      options?: { cards?: Card[]; count?: number; targetMeldId?: string }
+    ) => {
+      if (typeof window === 'undefined' || typeof document === 'undefined') return;
+      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+
+      const getVisibleCenter = (selector: string): ViewportPoint | null => {
+        const nodes = document.querySelectorAll<HTMLElement>(selector);
+        for (const node of Array.from(nodes)) {
+          const rect = node.getBoundingClientRect();
+          if (rect.width > 4 && rect.height > 4) {
+            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+          }
+        }
+        return null;
+      };
+
+      const handCenter =
+        getVisibleCenter('[data-testid="player-hand-fan"], [data-testid="player-hand-two-row"]') ?? {
+          x: window.innerWidth * 0.48,
+          y: window.innerHeight - 108,
+        };
+
+      const cards = options?.cards ?? [];
+      const firstRank = cards.find((c) => c.rank !== '2' && c.rank !== 'JOKER')?.rank;
+      const firstHandCardCenter = firstRank
+        ? getVisibleCenter(`[data-hand-drop-rank="${firstRank}"]`)
+        : null;
+
+      let from: ViewportPoint;
+      let to: ViewportPoint;
+
+      if (kind === 'draw') {
+        from = getVisibleCenter('[data-testid="action-draw-btn"]') ?? {
+          x: window.innerWidth - 68,
+          y: window.innerHeight - 36,
+        };
+        to = handCenter;
+      } else if (kind === 'discard') {
+        from = firstHandCardCenter ?? handCenter;
+        to = getVisibleCenter('[data-drop-zone="discard"]') ?? {
+          x: window.innerWidth - 52,
+          y: window.innerHeight * 0.5,
+        };
+      } else {
+        from = firstHandCardCenter ?? handCenter;
+        const targetMeldCenter = options?.targetMeldId
+          ? getVisibleCenter(`[data-drop-meld-id="${options.targetMeldId}"]`)
+          : null;
+        to =
+          targetMeldCenter ??
+          getVisibleCenter('[data-drop-zone="my-melds"]') ?? {
+            x: window.innerWidth * 0.5,
+            y: window.innerHeight * 0.28,
+          };
+      }
+
+      cardFlightNonceRef.current += 1;
+      const batchId = `cf_${cardFlightNonceRef.current}`;
+      const specs = computeCardFlightSpecs({
+        batchId,
+        kind,
+        from,
+        to,
+        cards,
+        count: options?.count,
+        faceDown: kind === 'draw',
+      });
+      if (specs.length === 0) return;
+
+      const batchIds = new Set(specs.map((s) => s.id));
+      setActiveCardFlights((prev) => [...prev.slice(-6), ...specs]);
+
+      const cleanupMs = computeFlightBatchCleanupMs(specs);
+      const timerId = window.setTimeout(() => {
+        setActiveCardFlights((prev) => prev.filter((item) => !batchIds.has(item.id)));
+        cardFlightTimersRef.current = cardFlightTimersRef.current.filter((t) => t !== timerId);
+      }, cleanupMs);
+      cardFlightTimersRef.current.push(timerId);
+    },
+    []
+  );
+
+  // Clean up any pending flight or Canasta shimmer timers on unmount
+  useEffect(() => {
+    return () => {
+      for (const timerId of cardFlightTimersRef.current) {
+        window.clearTimeout(timerId);
+      }
+      cardFlightTimersRef.current = [];
+      if (canastaShimmerTimerRef.current) {
+        window.clearTimeout(canastaShimmerTimerRef.current);
+        canastaShimmerTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Automatically trigger golden (Pure) or emerald (Impure) shimmer bursts whenever any meld completes a Canasta (7+)
+  useEffect(() => {
+    if (!game || game.status !== 'PLAYING') {
+      prevTeamMeldsForShimmerRef.current = null;
+      setRecentCanastaShimmers({});
+      return;
+    }
+
+    const prev = prevTeamMeldsForShimmerRef.current;
+    if (prev && prev.roundNumber === game.roundNumber) {
+      const newlyCompleted = detectNewlyCompletedCanastas(prev.teamMelds, game.teamMelds);
+      const newKeys = Object.keys(newlyCompleted);
+      if (newKeys.length > 0) {
+        setRecentCanastaShimmers((curr) => ({ ...curr, ...newlyCompleted }));
+        if (canastaShimmerTimerRef.current) {
+          window.clearTimeout(canastaShimmerTimerRef.current);
+        }
+        canastaShimmerTimerRef.current = window.setTimeout(() => {
+          setRecentCanastaShimmers({});
+          canastaShimmerTimerRef.current = null;
+        }, 1250);
+      }
+    }
+
+    prevTeamMeldsForShimmerRef.current = {
+      roundNumber: game.roundNumber,
+      teamMelds: {
+        team1: game.teamMelds.team1.map((m) => ({ ...m, cards: [...m.cards] })),
+        team2: game.teamMelds.team2.map((m) => ({ ...m, cards: [...m.cards] })),
+      },
+    };
+  }, [game]);
   const recordedGameOverRef = useRef(false);
 
   const t = COPY[lang];
@@ -1073,15 +1228,32 @@ export default function App() {
     setJustDrawnIds([]);
   };
 
-  const showFeedback = (msg: string) => {
+  const pushLocalNotice = (msg: string, kind: 'info' | 'alert' = 'info') => {
+    const clean = msg.trim();
+    if (!clean) return;
+    localNoticeNonceRef.current += 1;
+    const entry: LocalTableNotice = {
+      id: `notice_${Date.now()}_${localNoticeNonceRef.current}`,
+      text: clean,
+      kind,
+      createdAt: Date.now(),
+    };
+    setLocalTableNotices((prev) => [entry, ...prev].slice(0, 25));
+  };
+
+  const showFeedback = (msg: string, opts?: { skipNotice?: boolean }) => {
     setFeedbackMsg(msg);
+    if (!opts?.skipNotice) {
+      pushLocalNotice(msg, 'info');
+    }
     if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
     feedbackTimerRef.current = window.setTimeout(() => setFeedbackMsg(null), 3200);
   };
 
   const showRuleAlert = (title: string, message: string) => {
     setRuleAlert({ title, message });
-    showFeedback(message);
+    pushLocalNotice(`${title}: ${message}`, 'alert');
+    showFeedback(message, { skipNotice: true });
     if (ruleAlertTimerRef.current) window.clearTimeout(ruleAlertTimerRef.current);
     ruleAlertTimerRef.current = window.setTimeout(() => setRuleAlert(null), 4200);
   };
@@ -1091,7 +1263,6 @@ export default function App() {
       if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
       if (ruleAlertTimerRef.current) window.clearTimeout(ruleAlertTimerRef.current);
       if (justDrawnTimerRef.current) window.clearTimeout(justDrawnTimerRef.current);
-      if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
       if (savedFlashTimerRef.current) window.clearTimeout(savedFlashTimerRef.current);
       if (partnerFlashTimerRef.current) window.clearTimeout(partnerFlashTimerRef.current);
       if (reactionToastTimerRef.current) window.clearTimeout(reactionToastTimerRef.current);
@@ -1922,7 +2093,6 @@ export default function App() {
   useEffect(() => {
     if (game?.status === 'ROUND_SUMMARY' || game?.status === 'GAME_OVER') {
       setRoundStatsModalOpen(false);
-      setStatusStripCollapsed(true);
       setSelectedIds([]);
       setActiveHint(null);
       setImpureBuilderOpen(false);
@@ -1931,87 +2101,6 @@ export default function App() {
       setRoundStatsModalOpen(false);
     }
   }, [game?.status, game?.roundHistory.length]);
-
-  // Detect Foot pickup for ANY player (human or bot) and display prominent popup alert
-  useEffect(() => {
-    if (!game || game.status === 'TITLE_MENU' || game.status === 'CUT_DECK') {
-      prevInFootRef.current = [false, false, false, false];
-      return;
-    }
-
-    const prevFlags = prevInFootRef.current;
-    for (let i = 0; i < game.players.length; i += 1) {
-      const pl = game.players[i];
-      if (!prevFlags[i] && pl.inFoot && game.status === 'PLAYING') {
-        const recentFootAction = [...(game.actionLog ?? [])]
-          .reverse()
-          .find((ev) => ev.type === 'foot' && ev.teamId === pl.teamId);
-        const canContinue =
-          recentFootAction?.directContinuation === true
-            ? true
-            : pl.isHuman
-              ? game.currentPlayerIndex === i
-              : game.lastActionText.includes('kept playing');
-        const isOpponentDirectPlay = canContinue && pl.teamId !== myTeamId;
-        setFootPopup({
-          player: pl,
-          playerName: pl.name,
-          teamId: pl.teamId,
-          canContinue,
-        });
-        soundFx.playCanasta();
-        if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
-        footPopupTimerRef.current = window.setTimeout(
-          () => setFootPopup(null),
-          isOpponentDirectPlay ? 8500 : 4500
-        );
-        break;
-      }
-    }
-    prevInFootRef.current = game.players.map((p) => p.inFoot);
-  }, [game, fr, myTeamId]);
-
-  // Show a prominent announcement whenever the discard pile is reshuffled & equally dealt across all 4 personal decks
-  useEffect(() => {
-    if (!game) {
-      lastSeenReshuffleIdRef.current = null;
-      setReshufflePopup(null);
-      return;
-    }
-    if (game.status !== 'PLAYING') {
-      setReshufflePopup(null);
-      return;
-    }
-    const ev = game.deckReshuffleEvent;
-    if (ev && ev.id !== lastSeenReshuffleIdRef.current) {
-      lastSeenReshuffleIdRef.current = ev.id;
-      setReshufflePopup(ev);
-      soundFx.playCanasta();
-    }
-  }, [game?.deckReshuffleEvent?.id, game?.status]);
-
-  // Announce "J’investis sur les <rank>" to teammate whenever a player places a wild on a 4-natural + 1-wild impure meld
-  useEffect(() => {
-    if (!game) {
-      lastSeenBonifieIdRef.current = null;
-      return;
-    }
-    if (game.status !== 'PLAYING') return;
-    const ev = game.bonifieEvent;
-    if (ev && ev.id !== lastSeenBonifieIdRef.current) {
-      lastSeenBonifieIdRef.current = ev.id;
-      showReactionToast(
-        ev.id,
-        ev.playerName,
-        'je_bonifie',
-        ev.partnerName,
-        ev.rank,
-        null,
-        null,
-        4600
-      );
-    }
-  }, [game?.bonifieEvent?.id, game?.status, showReactionToast]);
 
   const availableRoster = useMemo(
     () => getCombinedPlayerRoster(lang, customPlayers),
@@ -3000,10 +3089,9 @@ export default function App() {
     setTurnMeldHistory([]);
     setMeldTab('both');
     setRoundStatsModalOpen(false);
-    setStatusStripCollapsed(false);
-    setFootPopup(null);
     setActionLogOpen(false);
     setSeenActionIds([]);
+    setLocalTableNotices([]);
     setPendingMeldChoice(null);
     const fresh = createInitialRoundState(
       1,
@@ -3188,10 +3276,9 @@ export default function App() {
     setTurnMeldHistory([]);
     setMeldTab('both');
     setRoundStatsModalOpen(false);
-    setStatusStripCollapsed(false);
-    setFootPopup(null);
     setActionLogOpen(false);
     setSeenActionIds([]);
+    setLocalTableNotices([]);
     setPendingMeldChoice(null);
 
     const fresh = createInitialRoundState(
@@ -3268,10 +3355,9 @@ export default function App() {
     setTurnMeldHistory([]);
     setMeldTab('both');
     setRoundStatsModalOpen(false);
-    setStatusStripCollapsed(false);
-    setFootPopup(null);
     setActionLogOpen(false);
     setSeenActionIds([]);
+    setLocalTableNotices([]);
     setPendingMeldChoice(null);
 
     const fresh = buildPassAndPlayRoundState({
@@ -3301,8 +3387,8 @@ export default function App() {
     setImpureBuilderOpen(false);
     setQuitConfirmOpen(false);
     setPartnerAskModal(null);
-    setFootPopup(null);
     setActionLogOpen(false);
+    setLocalTableNotices([]);
     setPendingMeldChoice(null);
     // Sync any updated permanent personal photos onto the resumed match
     const syncedGame = structuredClone(savedGame) as GameState;
@@ -3316,7 +3402,6 @@ export default function App() {
         pl.customAvatarDataUrl = undefined;
       }
     }
-    prevInFootRef.current = syncedGame.players.map((p) => p.inFoot);
     if (isPassAndPlayGame(syncedGame, false)) {
       if (syncedGame.status === 'CUT_DECK') {
         setPassAndPlaySeatIndex(
@@ -3455,8 +3540,8 @@ export default function App() {
     setWildPairings({});
     setImpureBuilderOpen(false);
     setPartnerAskModal(null);
-    setFootPopup(null);
     setActionLogOpen(false);
+    setLocalTableNotices([]);
     setPendingMeldChoice(null);
     setActiveCupMatch(null);
     setPassAndPlayHandoff(null);
@@ -3851,34 +3936,78 @@ export default function App() {
     }
   };
 
-  // Drag any wild card directly beside natural cards in your hand to build Impure melds like real life
-  const handleHandWildPointerDown = (card: Card, e: React.PointerEvent) => {
-    if (!isWildCard(card)) return;
+  // Drag any card (or currently selected card group) from your hand directly onto the table:
+  // - Drop onto a specific team meld -> extends that meld
+  // - Drop onto Our Melds board -> melds selected cards (or auto-extends a matching meld)
+  // - Drop a single card onto the Discard pile -> discards it
+  // - Drop a wild card beside natural cards in your hand -> pairs it for an Impure meld
+  const handleHandCardPointerDown = (card: Card, e: React.PointerEvent) => {
+    if (!game || !isHumanTurn || game.turnPhase !== 'PLAY') return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+
     const startX = e.clientX;
     const startY = e.clientY;
+    const pointerType = e.pointerType || 'touch';
+    const isWild = isWildCard(card);
+    const activeIds = humanActiveCards.map((c) => c.id);
+    const draggedIds = resolveDraggedCardIds(card.id, selectedIds, activeIds);
+    const draggedIdSet = new Set(draggedIds);
+    const draggedCards = humanActiveCards.filter((c) => draggedIdSet.has(c.id));
+    if (draggedCards.length === 0) return;
+
+    const allowHandRank = draggedCards.length === 1 && isWild;
     let moved = false;
 
-    const detectHandRank = (clientX: number, clientY: number): Rank | null => {
+    const detectDropTarget = (clientX: number, clientY: number): HandDropTarget | null => {
       const els = document.elementsFromPoint(clientX, clientY);
+      const hits: DropHitCandidate[] = [];
       for (const el of els) {
-        const node = (el as HTMLElement).closest?.('[data-hand-drop-rank]') as HTMLElement | null;
-        if (node) {
-          const r = node.getAttribute('data-hand-drop-rank');
-          if (r) return r as Rank;
+        const htmlEl = el as HTMLElement;
+        const meldNode = htmlEl.closest?.('[data-drop-meld-id]') as HTMLElement | null;
+        const zoneNode = htmlEl.closest?.('[data-drop-zone]') as HTMLElement | null;
+        const rankNode = allowHandRank
+          ? ((htmlEl.closest?.('[data-hand-drop-rank]') as HTMLElement | null) ?? null)
+          : null;
+        if (meldNode || zoneNode || rankNode) {
+          hits.push({
+            meldId: meldNode?.getAttribute('data-drop-meld-id') ?? null,
+            dropZone: zoneNode?.getAttribute('data-drop-zone') ?? null,
+            handDropRank: rankNode?.getAttribute('data-hand-drop-rank') ?? null,
+          });
         }
       }
-      return null;
+      return resolveHandDropTarget(hits, allowHandRank);
     };
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 10) return;
-      moved = true;
-      suppressClickCardIdRef.current = card.id;
-      lastCardTapRef.current = null;
-      const overRank = detectHandRank(ev.clientX, ev.clientY);
-      setHandWildDrag({ card, x: ev.clientX, y: ev.clientY, overRank });
+      if (!moved) {
+        if (
+          !shouldStartCardDrag({
+            dx,
+            dy,
+            isWild,
+            pointerType: ev.pointerType || pointerType,
+            layoutMode: handLayoutMode,
+          })
+        ) {
+          return;
+        }
+        moved = true;
+        suppressClickCardIdRef.current = card.id;
+        lastCardTapRef.current = null;
+      }
+
+      const target = detectDropTarget(ev.clientX, ev.clientY);
+      setHandCardDrag({
+        primaryCard: card,
+        cards: draggedCards,
+        cardIds: draggedIds,
+        x: ev.clientX,
+        y: ev.clientY,
+        target,
+      });
     };
 
     const onUp = (ev: PointerEvent) => {
@@ -3886,13 +4015,13 @@ export default function App() {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
 
-      setHandWildDrag(null);
+      setHandCardDrag(null);
       if (!moved) return;
 
-      const dropRank = detectHandRank(ev.clientX, ev.clientY);
-      if (!dropRank) {
-        // Dropped away from naturals -> return wild to default spot if it was paired
-        if (wildPairings[card.id]) {
+      const dropTarget = detectDropTarget(ev.clientX, ev.clientY);
+      if (!dropTarget) {
+        // Single wild dropped away from targets -> unpair if it was paired inside hand
+        if (allowHandRank && wildPairings[card.id]) {
           soundFx.playTap();
           setWildPairings((prev) => {
             const next = { ...prev };
@@ -3903,48 +4032,85 @@ export default function App() {
         return;
       }
 
-      if (dropRank === '3') {
-        showRuleAlert(
-          fr ? 'Action interdite' : 'Not Allowed',
-          fr ? 'Impossible de placer un wild avec des 3.' : 'Cannot place a wild card beside 3s.'
-        );
+      if (dropTarget.kind === 'discard') {
+        if (draggedCards.length !== 1) {
+          showFeedback(
+            fr
+              ? 'Glissez exactement 1 carte sur la défausse.'
+              : 'Drag a single card onto the discard pile.'
+          );
+          return;
+        }
+        handleDiscardSelected(draggedCards[0]);
         return;
       }
 
-      const naturalsOfRank = humanActiveCards.filter((c) => !isWildCard(c) && c.rank === dropRank);
-      const currentWildsOnRank = Object.entries(wildPairings).filter(
-        ([id, r]) => r === dropRank && id !== card.id && humanActiveCards.some((c) => c.id === id)
-      ).length;
+      if (dropTarget.kind === 'meld') {
+        handleExtendMeld(dropTarget.meldId, false, false, draggedIds);
+        return;
+      }
 
-      if (naturalsOfRank.length < 2) {
+      if (dropTarget.kind === 'my_melds') {
+        const evalRes = evaluateHandDropTarget({
+          target: dropTarget,
+          draggedCards,
+          teamMelds: game.teamMelds[myTeamId],
+          humanHasOpened,
+          inFoot: Boolean(humanPlayer?.inFoot),
+          activeHandCount: humanActiveCards.length,
+        });
+        if (evalRes.autoExtendMeldId) {
+          handleExtendMeld(evalRes.autoExtendMeldId, false, false, draggedIds);
+          return;
+        }
+        handleMeldSelected(draggedIds);
+        return;
+      }
+
+      if (dropTarget.kind === 'hand_rank' && allowHandRank) {
+        const dropRank = dropTarget.rank;
+        if (dropRank === '3') {
+          showRuleAlert(
+            fr ? 'Action interdite' : 'Not Allowed',
+            fr ? 'Impossible de placer un wild avec des 3.' : 'Cannot place a wild card beside 3s.'
+          );
+          return;
+        }
+
+        const naturalsOfRank = humanActiveCards.filter((c) => !isWildCard(c) && c.rank === dropRank);
+        const currentWildsOnRank = Object.entries(wildPairings).filter(
+          ([id, r]) => r === dropRank && id !== card.id && humanActiveCards.some((c) => c.id === id)
+        ).length;
+
+        if (naturalsOfRank.length < 2) {
+          showFeedback(
+            fr
+              ? `Il faut au moins 2 ${dropRank} naturels pour y glisser un wild.`
+              : `Need at least 2 natural ${dropRank}s to place a wild beside them.`
+          );
+          return;
+        }
+        if (currentWildsOnRank + 1 > 3 || currentWildsOnRank + 1 >= naturalsOfRank.length) {
+          showFeedback(
+            fr
+              ? `Trop de wilds sur les ${dropRank} (max 3 wilds, toujours moins que les naturelles).`
+              : `Too many wilds on ${dropRank}s (max 3 wilds, fewer than naturals).`
+          );
+          return;
+        }
+
+        soundFx.playMeld();
+        setWildPairings((prev) => ({ ...prev, [card.id]: dropRank }));
+        const rankAlreadySelected = naturalsOfRank.some((c) => selectedIds.includes(c.id));
+        if (rankAlreadySelected) {
+          setSelectedIds((prev) => (prev.includes(card.id) ? prev : [...prev, card.id]));
+        }
         showFeedback(
           fr
-            ? `Il faut au moins 2 ${dropRank} naturels pour y glisser un wild.`
-            : `Need at least 2 natural ${dropRank}s to place a wild beside them.`
+            ? `${formatCardShort(card)} placé à côté de vos ${dropRank} (Impur) !`
+            : `Placed ${formatCardShort(card)} beside your ${dropRank}s (Impure)!`
         );
-        return;
       }
-      if (currentWildsOnRank + 1 > 3 || currentWildsOnRank + 1 >= naturalsOfRank.length) {
-        showFeedback(
-          fr
-            ? `Trop de wilds sur les ${dropRank} (max 3 wilds, toujours moins que les naturelles).`
-            : `Too many wilds on ${dropRank}s (max 3 wilds, fewer than naturals).`
-        );
-        return;
-      }
-
-      soundFx.playMeld();
-      setWildPairings((prev) => ({ ...prev, [card.id]: dropRank }));
-      // If any cards of that rank are already selected, auto-select the placed wild too!
-      const rankAlreadySelected = naturalsOfRank.some((c) => selectedIds.includes(c.id));
-      if (rankAlreadySelected) {
-        setSelectedIds((prev) => (prev.includes(card.id) ? prev : [...prev, card.id]));
-      }
-      showFeedback(
-        fr
-          ? `${formatCardShort(card)} placé à côté de vos ${dropRank} (Impur) !`
-          : `Placed ${formatCardShort(card)} beside your ${dropRank}s (Impure)!`
-      );
     };
 
     window.addEventListener('pointermove', onMove);
@@ -3973,7 +4139,6 @@ export default function App() {
   // Human Draw 2 from Personal Deck
   const handleDrawTwo = () => {
     if (!game || !isHumanTurn || game.turnPhase !== 'DRAW') return;
-    soundFx.playTap();
 
     const next = structuredClone(game) as GameState;
     const p = next.players[localSeatIndex];
@@ -3984,6 +4149,7 @@ export default function App() {
     );
 
     if (drawn.length === 0) {
+      soundFx.playTap();
       commitGameState(
         finalizeRound(
           next,
@@ -3994,6 +4160,9 @@ export default function App() {
       );
       return;
     }
+
+    soundFx.playDrawSnap(drawn.length);
+    launchCardFlight('draw', { count: drawn.length });
 
     if (p.inFoot) p.foot = sortCards([...p.foot, ...drawn], sortMode);
     else p.hand = sortCards([...p.hand, ...drawn], sortMode);
@@ -4383,8 +4552,9 @@ export default function App() {
     const madeCanasta =
       afterCounts.pure > beforeCounts.pure || afterCounts.impure > beforeCounts.impure;
 
+    launchCardFlight('meld', { cards: effectiveCards });
     if (madeCanasta) soundFx.playCanasta();
-    else soundFx.playMeld();
+    else soundFx.playMeldSnap();
 
     // Check Hand -> Foot transition (melded all cards -> pick up Foot and continue playing)
     if (!p.inFoot && p.hand.length === 0) {
@@ -4456,12 +4626,17 @@ export default function App() {
     commitGameState(next);
   };
 
-  const handleMeldSelected = () => {
+  const handleMeldSelected = (overrideCardIds?: string[]) => {
     if (!game || !isHumanTurn || game.turnPhase !== 'PLAY') return;
-    if (selectedCards.length === 0) return;
+    const effectiveIds = overrideCardIds ?? selectedIds;
+    const effectiveSet = new Set(effectiveIds);
+    const effectiveCards = overrideCardIds
+      ? humanActiveCards.filter((c) => effectiveSet.has(c.id))
+      : selectedCards;
+    if (effectiveCards.length === 0) return;
 
-    const selectedNaturals = selectedCards.filter((c) => !isWildCard(c) && !isThreeCard(c));
-    const selectedWilds = selectedCards.filter(isWildCard);
+    const selectedNaturals = effectiveCards.filter((c) => !isWildCard(c) && !isThreeCard(c));
+    const selectedWilds = effectiveCards.filter(isWildCard);
     const naturalRanksSet = new Set(selectedNaturals.map((c) => c.rank));
 
     // Check if any selected wild card has NOT yet been dragged beside one of the selected natural ranks
@@ -4483,7 +4658,7 @@ export default function App() {
       selectedNaturals.length >= 2 &&
       selectedWilds.length === 0 &&
       humanWildCardsInHand.length > 0 &&
-      !selectedCards.some(isThreeCard) &&
+      !effectiveCards.some(isThreeCard) &&
       Array.from(naturalRanksSet).some(
         (r) => selectedNaturals.filter((c) => c.rank === r).length === 2
       );
@@ -4493,15 +4668,17 @@ export default function App() {
       selectedNaturals.length >= 2 &&
       selectedWilds.length > 0 &&
       hasUnplacedWild &&
-      !selectedCards.some(isThreeCard);
+      !effectiveCards.some(isThreeCard);
 
     if (openingNeedsWildPlacement || pairNeedsWildDrag || creatingImpureNeedsDrag) {
+      if (overrideCardIds) setSelectedIds(effectiveIds);
       soundFx.playTap();
       setImpureBuilderOpen(true);
       return;
     }
 
-    executeHumanMeld('ask');
+    if (overrideCardIds) setSelectedIds(effectiveIds);
+    executeHumanMeld('ask', false, effectiveIds);
   };
 
   const handleConfirmImpureBuilder = (
@@ -4514,14 +4691,20 @@ export default function App() {
     executeHumanMeld('ask', false, finalCardIds, builderWildAssignments);
   };
 
-  // Human Extend Existing Meld by Tapping the Meld Card
+  // Human Extend Existing Meld by Tapping or Dragging onto the Meld Card
   const handleExtendMeld = (
     meldId: string,
     overridePartnerApproved = false,
-    skipCompletedPrompt = false
+    skipCompletedPrompt = false,
+    overrideCardIds?: string[]
   ) => {
     if (!game || !isHumanTurn || game.turnPhase !== 'PLAY') return;
-    if (selectedCards.length === 0) return;
+    const effectiveIds = overrideCardIds ?? selectedIds;
+    const selectedSet = new Set(effectiveIds);
+    const effectiveCards = overrideCardIds
+      ? humanActiveCards.filter((c) => selectedSet.has(c.id))
+      : selectedCards;
+    if (effectiveCards.length === 0) return;
     if (!humanHasOpened) {
       const req = getOpeningThreshold(game.teamScores[myTeamId]);
       showRuleAlert(
@@ -4536,7 +4719,7 @@ export default function App() {
     const targetMeld = game.teamMelds[myTeamId].find((m) => m.id === meldId);
     if (!targetMeld) return;
 
-    const blockReason = getExtendMeldBlockReason(selectedCards, targetMeld);
+    const blockReason = getExtendMeldBlockReason(effectiveCards, targetMeld);
     if (blockReason) {
       if (blockReason === 'threes') {
         showRuleAlert(
@@ -4588,17 +4771,18 @@ export default function App() {
     const canStartSecondPureMeld =
       !skipCompletedPrompt &&
       targetMeld.cards.length >= 7 &&
-      selectedCards.length >= 3 &&
-      !selectedCards.some(isWildCard) &&
-      selectedCards.every((c) => c.rank === targetMeld.rank) &&
+      effectiveCards.length >= 3 &&
+      !effectiveCards.some(isWildCard) &&
+      effectiveCards.every((c) => c.rank === targetMeld.rank) &&
       !hasIncompletePureForRank;
 
     if (canStartSecondPureMeld) {
+      if (overrideCardIds) setSelectedIds(effectiveIds);
       setPendingMeldChoice({
         ranks: [targetMeld.rank],
         preferredMeldId: targetMeld.id,
         isPureCompleted: isPureCanasta(targetMeld),
-        cardCount: selectedCards.length,
+        cardCount: effectiveCards.length,
       });
       return;
     }
@@ -4606,7 +4790,6 @@ export default function App() {
     const next = structuredClone(game) as GameState;
     const p = next.players[localSeatIndex];
     const active = p.inFoot ? p.foot : p.hand;
-    const selectedSet = new Set(selectedIds);
     const remainingCount = active.length - selectedSet.size;
     const beforeCounts = getTeamCanastaCounts(next.teamMelds[myTeamId]);
 
@@ -4614,7 +4797,7 @@ export default function App() {
     const wasBelowSeven = nextTarget.cards.length < 7;
     const preExtendNaturals = nextTarget.cards.filter((c) => !isWildCard(c)).length;
     const preExtendWilds = nextTarget.cards.filter(isWildCard).length;
-    nextTarget.cards.push(...selectedCards);
+    nextTarget.cards.push(...effectiveCards);
     if (nextTarget.cards.length >= 7) nextTarget.bonified = false;
 
     // Verify Foot last-card rule as cards are added to a table meld:
@@ -4628,7 +4811,7 @@ export default function App() {
           !canLastFootCardLegallyFinish(lastCard, next.teamMelds[myTeamId]))
       ) {
         const lastLabel = formatCardShort(lastCard);
-        const returnedLabels = selectedCards.map(formatCardShort).join(', ');
+        const returnedLabels = effectiveCards.map(formatCardShort).join(', ');
         setSelectedIds([]);
         showRuleAlert(
           fr ? 'Impossible de finir — Cartes remises en main' : 'Cannot Finish — Cards Returned to Hand',
@@ -4670,6 +4853,7 @@ export default function App() {
           );
           return;
         }
+        if (overrideCardIds) setSelectedIds(effectiveIds);
         handleAskPartnerToFinish({ kind: 'extend', meldId });
         return;
       }
@@ -4716,14 +4900,15 @@ export default function App() {
       nextTarget,
       preExtendNaturals,
       preExtendWilds,
-      selectedCards,
+      effectiveCards,
       p
     );
 
+    launchCardFlight('meld', { cards: effectiveCards, targetMeldId: meldId });
     if (wasBelowSeven && nextTarget.cards.length >= 7) {
       soundFx.playCanasta();
     } else {
-      soundFx.playMeld();
+      soundFx.playMeldSnap();
     }
 
     if (!p.inFoot && p.hand.length === 0) {
@@ -4759,7 +4944,7 @@ export default function App() {
     }
 
     if (p.inFoot && p.foot.length === 0) {
-      const cardList = selectedCards.map(formatCardShort).join(' ');
+      const cardList = effectiveCards.map(formatCardShort).join(' ');
       setSelectedIds([]);
       clearJustDrawn();
       setPartnerAskModal(null);
@@ -4775,11 +4960,11 @@ export default function App() {
     }
 
     next.lastActionText = isMultiplayer
-      ? `${p.name} added ${selectedCards.length} card(s) to ${targetMeld.rank}s.`
-      : `Added ${selectedCards.length} card(s) to ${targetMeld.rank}s.`;
+      ? `${p.name} added ${effectiveCards.length} card(s) to ${targetMeld.rank}s.`
+      : `Added ${effectiveCards.length} card(s) to ${targetMeld.rank}s.`;
     next.lastActionTextFr = isMultiplayer
-      ? `${p.name} a ajouté ${selectedCards.length} carte(s) aux ${targetMeld.rank}.`
-      : `Ajouté ${selectedCards.length} carte(s) aux ${targetMeld.rank}.`;
+      ? `${p.name} a ajouté ${effectiveCards.length} carte(s) aux ${targetMeld.rank}.`
+      : `Ajouté ${effectiveCards.length} carte(s) aux ${targetMeld.rank}.`;
     setSelectedIds([]);
     clearJustDrawn();
     setActiveHint(null);
@@ -4787,14 +4972,14 @@ export default function App() {
   };
 
   // Human Discard 1 Card (Batch 3 Rule: NEVER discard last card in Foot to end the round)
-  const handleDiscardSelected = () => {
+  const handleDiscardSelected = (overrideCard?: Card) => {
     if (!game || !isHumanTurn || game.turnPhase !== 'PLAY') return;
-    if (selectedCards.length !== 1) {
+    const card = overrideCard ?? (selectedCards.length === 1 ? selectedCards[0] : null);
+    if (!card) {
       showFeedback(fr ? 'Sélectionnez exactement 1 carte à défausser.' : 'Select exactly 1 card to discard.');
       return;
     }
 
-    const card = selectedCards[0];
     const next = structuredClone(game) as GameState;
     const p = next.players[localSeatIndex];
     const active = p.inFoot ? p.foot : p.hand;
@@ -4823,7 +5008,8 @@ export default function App() {
       return;
     }
 
-    soundFx.playTap();
+    soundFx.playDiscardSnap();
+    launchCardFlight('discard', { cards: [card] });
     if (p.inFoot) p.foot = remaining;
     else p.hand = remaining;
 
@@ -4939,7 +5125,7 @@ export default function App() {
     setImpureBuilderOpen(false);
     setPartnerAskModal(null);
     setRoundStatsModalOpen(false);
-    setStatusStripCollapsed(false);
+    setLocalTableNotices([]);
     const nextRoundNum = game.roundNumber + 1;
     const round1Starter = game.firstRoundStarterIndex ?? game.dealerOffset ?? 0;
     const nextStarterIndex = getStarterIndexForRound(round1Starter, nextRoundNum);
@@ -6332,7 +6518,6 @@ export default function App() {
         lastDiscardPlayer.id === currentPlayer?.id
       )
     : 'text-amber-200';
-  const nowPlayingName = currentPlayer?.name ?? '—';
 
   const selectedNaturalsForBtn = selectedCards.filter((c) => !isWildCard(c) && !isThreeCard(c));
   const canOpenImpureBuilderFromPair =
@@ -6358,12 +6543,52 @@ export default function App() {
   ).length;
 
   const actionLog = game.actionLog ?? [];
+  const lastPlayText = (fr ? game.lastActionTextFr : game.lastActionText) || '';
   const seenSet = new Set(seenActionIds);
-  const unreadActions = actionLog.filter((ev) => !seenSet.has(ev.id));
+  const unreadNotificationCount = countUnreadNotifications(actionLog, localTableNotices, seenSet);
+  const notificationFeed = buildNotificationFeed({
+    actionLog,
+    localNotices: localTableNotices,
+    lastPlayText,
+    lang,
+  });
 
   const openActionLog = () => {
-    setSeenActionIds(actionLog.map((e) => e.id));
+    setSeenActionIds([
+      ...actionLog.map((e) => e.id),
+      ...localTableNotices.map((n) => n.id),
+    ]);
     setActionLogOpen(true);
+  };
+
+  const handleDiscardPileClick = () => {
+    const showMeldAction =
+      isHumanTurn &&
+      game.turnPhase === 'PLAY' &&
+      (selectedCards.length >= 3 || canOpenImpureBuilderFromPair);
+    const action = resolveDiscardPileTapAction({
+      isHumanTurn,
+      turnPhase: game.turnPhase,
+      selectedCount: selectedCards.length,
+      showMeldBtn: showMeldAction,
+      humanAtLastFootCard,
+    });
+    if (action === 'meld_selected') {
+      handleMeldSelected();
+    } else if (action === 'keep_last_foot') {
+      handleKeepLastFootCardPass();
+    } else if (action === 'discard_selected') {
+      handleDiscardSelected();
+    } else if (action === 'take_pile') {
+      handleTakePile();
+    } else if (action === 'prompt_select_one') {
+      soundFx.playTap();
+      showFeedback(
+        fr
+          ? 'Sélectionnez 1 carte (ou glissez-la ici) pour défausser.'
+          : 'Select 1 card (or drag it here) to discard.'
+      );
+    }
   };
 
   const renderTeamMeldsBlock = (slot: TeamId, compactMode: boolean) => {
@@ -6411,6 +6636,9 @@ export default function App() {
             ? botTurnHighlight.highlightedMeldDeltas
             : undefined
         }
+        recentCanastaShimmers={recentCanastaShimmers}
+        draggedCards={isMyBoard ? handCardDrag?.cards : undefined}
+        activeDropTarget={isMyBoard ? handCardDrag?.target ?? null : null}
         lang={lang}
         labels={{
           opened: t.opened,
@@ -6591,13 +6819,11 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Playable Arena — Side-by-Side Two-Zone Layout on iPad Landscape | Vertical Stack on iPhone */}
+      {/* Main Playable Arena — Full-Height Uncluttered Two-Team Melds Workspace */}
       <main className={`flex-1 min-h-0 flex flex-col overflow-hidden ${isLandscapeTablet ? 'px-4 py-2' : 'px-2.5 sm:px-3 py-1.5 sm:py-2'}`}>
         <div
-          className={`w-full mx-auto flex-1 min-h-0 flex ${
-            isLandscapeTablet
-              ? 'max-w-[1380px] flex-row gap-3'
-              : 'max-w-6xl flex-col gap-1.5 sm:gap-2'
+          className={`w-full mx-auto flex-1 min-h-0 flex flex-col gap-1.5 sm:gap-2 ${
+            isLandscapeTablet ? 'max-w-[1380px]' : 'max-w-6xl'
           }`}
         >
           {/* Unified Two-Team Arena: Left = Your Team (Human + Bot) & Canastas | Right = Bot Team (2 Bots) & Canastas */}
@@ -6675,501 +6901,6 @@ export default function App() {
               </div>
             )}
           </div>
-
-          {/* Unified Game Activity & Discard Panel — Flowing 3-4 Line Message Feed + Up/Down Arrows */}
-          {game.status !== 'ROUND_SUMMARY' && game.status !== 'GAME_OVER' && (() => {
-            const latestAction = actionLog.length > 0 ? actionLog[0] : null;
-            const latestActionText = latestAction
-              ? (fr ? latestAction.textFr : latestAction.textEn)
-              : '';
-            const lastPlayText = (fr ? game.lastActionTextFr : game.lastActionText) || '';
-            const latestTeamId = latestAction?.teamId;
-            const latestDotClass =
-              latestTeamId === 'team1'
-                ? 'bg-orange-400'
-                : latestTeamId === 'team2'
-                  ? 'bg-purple-400'
-                  : latestAction
-                    ? 'bg-amber-400'
-                    : 'bg-emerald-400';
-
-            // Single unified chronological feed: latest play-by-play + notification events flowing together
-            const normalizedLastPlay = lastPlayText.trim().toLowerCase();
-            const feedItems: Array<{
-              id: string;
-              text: string;
-              dotClass: string;
-              textClass: string;
-            }> = [];
-            if (lastPlayText.trim()) {
-              feedItems.push({
-                id: 'latest-play',
-                text: lastPlayText.trim(),
-                dotClass: 'bg-emerald-400',
-                textClass: 'text-slate-100 font-semibold',
-              });
-            }
-            for (let i = 0; i < actionLog.length; i++) {
-              const ev = actionLog[i];
-              const evText = (fr ? ev.textFr : ev.textEn || '').trim();
-              if (!evText) continue;
-              if (i === 0 && evText.toLowerCase() === normalizedLastPlay) continue;
-              const evDot =
-                ev.teamId === 'team1'
-                  ? 'bg-orange-400'
-                  : ev.teamId === 'team2'
-                    ? 'bg-purple-400'
-                    : 'bg-amber-400';
-              const evTextClass =
-                ev.teamId === 'team1'
-                  ? 'text-orange-200 font-semibold'
-                  : ev.teamId === 'team2'
-                    ? 'text-purple-200 font-semibold'
-                    : 'text-amber-200 font-semibold';
-              feedItems.push({
-                id: ev.id || `ev-${i}`,
-                text: evText,
-                dotClass: evDot,
-                textClass: evTextClass,
-              });
-            }
-
-            if (isLandscapeTablet) {
-              return (
-                <aside
-                  data-testid="tablet-landscape-side-rail"
-                  className="w-[268px] xl:w-[296px] shrink-0 min-h-0 flex flex-col gap-2"
-                >
-                  {/* Turn Guidance & Foot Canasta Goal */}
-                  <div
-                    data-testid="human-turn-status-bar"
-                    className={`shrink-0 rounded-xl border px-3 py-2 flex flex-col gap-1 text-xs transition-colors shadow-md ${
-                      feedbackMsg
-                        ? 'bg-amber-500/20 border-amber-400/55 text-amber-200'
-                        : isHumanTurn
-                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-100'
-                          : 'bg-slate-950/85 border-white/15 text-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 font-extrabold leading-snug">
-                      <span
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                          feedbackMsg
-                            ? 'bg-amber-400'
-                            : isHumanTurn
-                              ? 'bg-emerald-400 animate-pulse'
-                              : 'bg-slate-400'
-                        }`}
-                      />
-                      {feedbackMsg ? (
-                        <span className="text-amber-200">{feedbackMsg}</span>
-                      ) : isHumanTurn ? (
-                        <span className="text-emerald-200">
-                          {game.turnPhase === 'DRAW' ? t.yourTurnDraw : t.yourTurnPlay}
-                        </span>
-                      ) : (
-                        <span className="truncate">
-                          <span className="text-emerald-400">{currentPlayer?.name}</span>{' '}
-                          <span className="text-slate-300">
-                            {botPaused ? t.pausedTag : t.waitingFor}
-                          </span>
-                        </span>
-                      )}
-                    </div>
-                    {humanPlayer?.inFoot && (
-                      <div
-                        className={`text-[11px] font-mono-num font-extrabold leading-tight pl-4 ${
-                          team1ReadyToGoOut ? 'text-emerald-300' : 'text-amber-300'
-                        }`}
-                      >
-                        {team1ReadyToGoOut ? t.readyToGoOut : t.needCanastas}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Discard Pile & Pause/Resume Card */}
-                  <div className="shrink-0 rounded-xl bg-slate-950/82 border border-white/15 p-2.5 flex items-center justify-between gap-2.5 shadow-md">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        {t.discard} ({game.discardPile.length})
-                      </div>
-                      <div
-                        data-testid="discard-last-player"
-                        className={`text-xs font-extrabold truncate ${lastDiscardNameColor}`}
-                      >
-                        {lastDiscardName}
-                      </div>
-                      {!personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed ? (
-                        <div className="text-[10px] font-bold text-amber-300 leading-tight">
-                          {fr ? 'Toucher pour ramasser' : 'Tap card to pick up'}
-                        </div>
-                      ) : !personalDecksRemaining && game.pileBlocked ? (
-                        <div className="text-[10px] font-bold text-rose-300 leading-tight">
-                          {fr ? 'Pile bloquée' : 'Pile blocked'}
-                        </div>
-                      ) : (
-                        <div className="text-[10px] text-slate-400 leading-tight truncate">
-                          {t.nowPlaying}: <span className="text-emerald-300 font-bold">{nowPlayingName}</span>
-                        </div>
-                      )}
-                      <div className="mt-1.5 flex items-center gap-1 flex-wrap">
-                        <div
-                          role="group"
-                          data-testid="bot-speed-toggle"
-                          aria-label={fr ? 'Vitesse des bots' : 'Bot speed'}
-                          className="inline-flex items-center p-0.5 rounded-lg bg-slate-900 border border-white/10"
-                        >
-                          {BOT_SPEED_MODES.map((mode) => {
-                            const active = botSpeed === mode;
-                            return (
-                              <button
-                                key={mode}
-                                type="button"
-                                data-testid={`bot-speed-${mode}`}
-                                aria-pressed={active}
-                                onClick={() => handleChangeBotSpeed(mode)}
-                                className={`min-h-[26px] px-2 rounded-md text-[10px] font-extrabold cursor-pointer transition-colors ${
-                                  active
-                                    ? 'bg-amber-400 text-slate-950 shadow-xs'
-                                    : 'text-slate-300 hover:text-white'
-                                }`}
-                              >
-                                {getBotSpeedLabel(mode, lang)}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {!isHumanTurn && (
-                          <button
-                            type="button"
-                            onClick={() => setBotPaused((v) => !v)}
-                            className={`min-h-[28px] px-2 rounded-lg text-[10.5px] font-extrabold inline-flex items-center gap-1 cursor-pointer transition-all ${
-                              botPaused
-                                ? 'bg-emerald-500 text-slate-950'
-                                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10'
-                            }`}
-                          >
-                            {botPaused ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3" />}
-                            <span>{botPaused ? t.resumeBtn : t.pauseBtn}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {(() => {
-                      const isRecentBotDiscard = Boolean(
-                        topDiscard && botTurnHighlight?.highlightedDiscardCardId === topDiscard.id
-                      );
-                      return (
-                        <button
-                          type="button"
-                          onClick={handleTakePile}
-                          data-testid="discard-pile-btn"
-                          data-bot-discard-highlight={isRecentBotDiscard ? 'true' : 'false'}
-                          aria-label={`${t.discard} (${game.discardPile.length}) · ${lastDiscardName}`}
-                          title={`${t.discard} (${game.discardPile.length}) · ${t.lastDiscardedBy} ${lastDiscardName}`}
-                          className={`flex flex-col items-center justify-center p-1.5 rounded-xl border transition-all shrink-0 ${
-                            isRecentBotDiscard
-                              ? 'animate-bot-discard-flash bg-amber-500/20 border-amber-400 ring-2 ring-amber-400/90 cursor-pointer'
-                              : !personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed
-                                ? 'bg-amber-900/60 border-amber-400 ring-2 ring-amber-400/50 active:scale-95 cursor-pointer'
-                                : !personalDecksRemaining && game.pileBlocked
-                                  ? 'bg-rose-950/50 border-rose-400/50 cursor-pointer'
-                                  : 'bg-slate-900/80 border-white/15 cursor-pointer hover:border-white/30'
-                          }`}
-                        >
-                          {topDiscard ? (
-                            <PlayingCard
-                              key={isRecentBotDiscard ? `${topDiscard.id}-${botTurnHighlight?.key}` : topDiscard.id}
-                              card={topDiscard}
-                              size="md"
-                              dealDelayMs={roundDealWave ? 140 : undefined}
-                              dealVariant="discard"
-                            />
-                          ) : (
-                            <div className="w-10 h-14 rounded-lg border border-dashed border-slate-600 flex items-center justify-center text-xs text-slate-500">
-                              —
-                            </div>
-                          )}
-                        </button>
-                      );
-                    })()}
-                  </div>
-
-                  {/* Live Scrollable Table Activity Feed */}
-                  <div
-                    className="flex-1 min-h-0 rounded-xl bg-slate-950/82 border border-white/15 overflow-hidden flex flex-col shadow-md"
-                    data-testid="game-activity-panel"
-                  >
-                    <div className="shrink-0 px-2.5 py-1.5 bg-slate-900/85 border-b border-white/10 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-200">
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        <span className={`w-2 h-2 rounded-full shrink-0 ${latestDotClass} ${latestAction ? 'animate-pulse' : ''}`} />
-                        <span>{fr ? 'Activité de la table' : 'Table Activity'}</span>
-                      </span>
-                      {actionLog.length > 0 && (
-                        <span className="font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-slate-300">
-                          {actionLog.length}
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      data-testid="game-activity-feed"
-                      className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2 space-y-1.5"
-                    >
-                      {feedItems.map((item) => (
-                        <div
-                          key={item.id}
-                          className={`flex items-start gap-1.5 text-[11.5px] leading-[1.35] ${item.textClass}`}
-                        >
-                          <span className={`w-1.5 h-1.5 rounded-full mt-[5px] shrink-0 ${item.dotClass}`} />
-                          <span className="min-w-0 flex-1 break-words">{item.text}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </aside>
-              );
-            }
-
-            if (statusStripCollapsed) {
-              return (
-                <div className="shrink-0 flex items-center gap-1.5" data-testid="game-activity-collapsed">
-                  <button
-                    type="button"
-                    onClick={() => setStatusStripCollapsed(false)}
-                    aria-expanded={false}
-                    aria-label={fr ? 'Afficher activité du jeu' : 'Raise game activity panel'}
-                    data-testid="game-activity-show-btn"
-                    className="flex-1 min-w-0 flex items-center justify-between gap-2 py-1 px-2.5 rounded-xl border bg-slate-900/95 hover:bg-slate-800 border-emerald-400/40 text-slate-100 text-[11px] font-bold transition-all cursor-pointer active:scale-[0.99]"
-                  >
-                    <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${latestDotClass}`} />
-                      <span className="truncate text-slate-200">
-                        {latestActionText || lastPlayText || `${t.nowPlaying}: ${nowPlayingName}`}
-                      </span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 shrink-0 font-mono-num text-[10px]">
-                      {topDiscard && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded-md border ${
-                            !personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed
-                              ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                              : 'bg-slate-800/90 border-white/10 text-amber-300'
-                          }`}
-                        >
-                          {formatCardShort(topDiscard)}
-                        </span>
-                      )}
-                      <span className="w-6 h-5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center">
-                        <ChevronUp className="w-3.5 h-3.5" />
-                      </span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="bot-speed-cycle-btn"
-                    onClick={() => handleChangeBotSpeed(cycleBotSpeed(botSpeed))}
-                    title={fr ? 'Changer la vitesse des bots' : 'Switch bot speed'}
-                    aria-label={`${fr ? 'Vitesse des bots' : 'Bot speed'}: ${getBotSpeedLabel(botSpeed, lang)}`}
-                    className="min-h-[28px] px-2 rounded-xl bg-slate-900/95 hover:bg-slate-800 border border-amber-400/40 text-amber-300 text-[10px] font-extrabold shrink-0 cursor-pointer transition-colors"
-                  >
-                    {getBotSpeedShortLabel(botSpeed, lang)}
-                  </button>
-
-                  {!isHumanTurn && (
-                    <button
-                      type="button"
-                      onClick={() => setBotPaused((v) => !v)}
-                      className={`min-h-[28px] px-2 rounded-xl text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer transition-all ${
-                        botPaused
-                          ? 'bg-emerald-500 text-slate-950'
-                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10'
-                      }`}
-                      aria-label={botPaused ? t.resumeBtn : t.pauseBtn}
-                    >
-                      {botPaused ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3" />}
-                    </button>
-                  )}
-                </div>
-              );
-            }
-
-            return (
-              <div
-                className="shrink-0 rounded-xl bg-slate-950/82 border border-white/15 overflow-hidden text-xs shadow-md"
-                data-testid="game-activity-panel"
-              >
-                {/* Compact Header: Current Turn Context + Up/Down Arrow Controls */}
-                <div className="px-2.5 py-1 bg-slate-900/80 border-b border-white/10 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1 text-[10.5px] sm:text-[11px] text-slate-300 truncate">
-                    <span className={`w-2 h-2 rounded-full shrink-0 ${latestDotClass} ${latestAction ? 'animate-pulse' : ''}`} />
-                    <span className="truncate">
-                      {t.nowPlaying}: <strong className="text-emerald-300">{nowPlayingName}</strong>
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    <div
-                      role="group"
-                      data-testid="bot-speed-toggle"
-                      aria-label={fr ? 'Vitesse des bots' : 'Bot speed'}
-                      className="inline-flex items-center p-[2px] rounded-md bg-slate-950/90 border border-white/15"
-                    >
-                      {BOT_SPEED_MODES.map((mode) => {
-                        const active = botSpeed === mode;
-                        return (
-                          <button
-                            key={mode}
-                            type="button"
-                            data-testid={`bot-speed-${mode}`}
-                            aria-pressed={active}
-                            onClick={() => handleChangeBotSpeed(mode)}
-                            title={`${fr ? 'Vitesse' : 'Speed'}: ${getBotSpeedLabel(mode, lang)}`}
-                            className={`h-[20px] px-1.5 rounded text-[9.5px] font-extrabold leading-none cursor-pointer transition-colors ${
-                              active
-                                ? 'bg-amber-400 text-slate-950 shadow-xs'
-                                : 'text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            <span className="sm:hidden">{getBotSpeedShortLabel(mode, lang)}</span>
-                            <span className="hidden sm:inline">{getBotSpeedLabel(mode, lang)}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setNotificationExpanded(true)}
-                      disabled={notificationExpanded}
-                      aria-expanded={notificationExpanded}
-                      aria-label={fr ? 'Agrandir pour voir plus d’infos' : 'Expand for more game info'}
-                      title={fr ? 'Agrandir' : 'Expand'}
-                      data-testid="game-activity-expand-btn"
-                      className={`min-w-[26px] h-[22px] px-1.5 rounded-md font-extrabold text-[10px] flex items-center justify-center gap-0.5 transition-colors border ${
-                        notificationExpanded
-                          ? 'bg-sky-400/20 text-sky-300/45 border-sky-400/20 cursor-default'
-                          : 'bg-sky-500/20 hover:bg-sky-500/35 text-sky-200 border-sky-400/45 cursor-pointer'
-                      }`}
-                    >
-                      {!notificationExpanded && actionLog.length > 0 && (
-                        <span className="font-mono-num text-[9.5px] leading-none">{actionLog.length}</span>
-                      )}
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (notificationExpanded) {
-                          setNotificationExpanded(false);
-                        } else {
-                          setStatusStripCollapsed(true);
-                        }
-                      }}
-                      aria-label={
-                        notificationExpanded
-                          ? fr
-                            ? 'Réduire l’historique'
-                            : 'Collapse expanded info'
-                          : fr
-                            ? 'Baisser le panneau'
-                            : 'Lower panel for more space'
-                      }
-                      title={notificationExpanded ? (fr ? 'Réduire' : 'Compact') : fr ? 'Baisser' : 'Lower'}
-                      data-testid="game-activity-lower-btn"
-                      className="min-w-[26px] h-[22px] px-1 rounded-md bg-slate-800/90 hover:bg-slate-700 border border-white/15 text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
-                    >
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Single Flowing Message Stream (3-4 Lines Compact, Taller When Expanded) + Discard Card */}
-                <div className="px-2.5 py-1.5 flex items-start justify-between gap-2">
-                  <div
-                    data-testid="game-activity-feed"
-                    className={`min-w-0 flex-1 overflow-y-auto pr-1 space-y-1 transition-all ${
-                      notificationExpanded ? 'max-h-[164px] min-h-[108px]' : 'h-[68px] sm:h-[72px]'
-                    }`}
-                  >
-                    {feedItems.map((item) => (
-                      <div
-                        key={item.id}
-                        className={`flex items-start gap-1.5 text-[11px] sm:text-xs leading-[1.3] ${item.textClass}`}
-                      >
-                        <span className={`w-1.5 h-1.5 rounded-full mt-[5px] shrink-0 ${item.dotClass}`} />
-                        <span className="min-w-0 flex-1 break-words">{item.text}</span>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {!isHumanTurn && (
-                      <button
-                        type="button"
-                        onClick={() => setBotPaused((v) => !v)}
-                        className={`min-h-[32px] px-2 rounded-lg text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer transition-all ${
-                          botPaused
-                            ? 'bg-emerald-500 text-slate-950'
-                            : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10'
-                        }`}
-                      >
-                        {botPaused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5" />}
-                        <span className="hidden sm:inline">{botPaused ? t.resumeBtn : t.pauseBtn}</span>
-                      </button>
-                    )}
-
-                    {/* Clean Discard Pile Card with Last Discarder Name Underneath */}
-                    {(() => {
-                      const isRecentBotDiscard = Boolean(
-                        topDiscard && botTurnHighlight?.highlightedDiscardCardId === topDiscard.id
-                      );
-                      return (
-                        <button
-                          type="button"
-                          onClick={handleTakePile}
-                          data-testid="discard-pile-btn"
-                          data-bot-discard-highlight={isRecentBotDiscard ? 'true' : 'false'}
-                          aria-label={`${t.discard} (${game.discardPile.length}) · ${lastDiscardName}`}
-                          title={`${t.discard} (${game.discardPile.length}) · ${t.lastDiscardedBy} ${lastDiscardName}`}
-                          className={`flex flex-col items-center gap-0.5 px-1.5 py-1 rounded-xl border transition-all shrink-0 ${
-                            isRecentBotDiscard
-                              ? 'animate-bot-discard-flash bg-amber-500/20 border-amber-400 ring-2 ring-amber-400/90 cursor-pointer'
-                              : !personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed
-                                ? 'bg-amber-900/60 border-amber-400 ring-2 ring-amber-400/50 active:scale-95 cursor-pointer'
-                                : !personalDecksRemaining && game.pileBlocked
-                                  ? 'bg-rose-950/50 border-rose-400/50 cursor-pointer'
-                                  : 'bg-slate-900/75 border-white/10 cursor-pointer hover:border-white/25'
-                          }`}
-                        >
-                          {topDiscard ? (
-                            <PlayingCard
-                              key={isRecentBotDiscard ? `${topDiscard.id}-${botTurnHighlight?.key}` : topDiscard.id}
-                              card={topDiscard}
-                              size="sm"
-                              dealDelayMs={roundDealWave ? 140 : undefined}
-                              dealVariant="discard"
-                            />
-                          ) : (
-                            <div className="w-8 h-11 rounded-lg border border-dashed border-slate-600 flex items-center justify-center text-[10px] text-slate-500">
-                              —
-                            </div>
-                          )}
-                          <span
-                            data-testid="discard-last-player"
-                            className={`text-[9.5px] font-extrabold leading-tight truncate max-w-[54px] text-center ${lastDiscardNameColor}`}
-                          >
-                            {lastDiscardName}
-                          </span>
-                        </button>
-                      );
-                    })()}
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
-
         </div>
       </main>
 
@@ -7244,149 +6975,6 @@ export default function App() {
                 </p>
               </div>
             )}
-
-          {/* Foot Pickup Popup Alert for Any Player (with "Pas de classe!" prompt for opposing team on direct play) */}
-          {footPopup && (() => {
-            const showPasDeClassePrompt = footPopup.canContinue && footPopup.teamId !== myTeamId;
-            return (
-              <div
-                data-testid="foot-pickup-banner"
-                className={`pointer-events-auto w-full max-w-md rounded-2xl bg-slate-900/95 border-2 shadow-2xl p-3.5 text-slate-100 space-y-3 backdrop-blur-md ${
-                  showPasDeClassePrompt ? 'border-rose-400' : 'border-amber-400'
-                }`}
-                role="status"
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <PlayerAvatar player={footPopup.player} size="sm" active />
-                    <div className="min-w-0">
-                      <div
-                        className={`text-[11px] font-extrabold uppercase tracking-wide ${
-                          showPasDeClassePrompt ? 'text-rose-300' : 'text-amber-300'
-                        }`}
-                      >
-                        {fr ? 'Pied de 11 cartes ramassé !' : '11-Card Foot Picked Up!'}
-                      </div>
-                      <div className="text-sm font-bold text-white leading-snug">
-                        <span
-                          className={getPlayerNameColorClass(
-                            resolvePlayerGender(footPopup.player, customPlayers),
-                            footPopup.player.id === currentPlayer?.id
-                          )}
-                        >
-                          {footPopup.playerName}
-                        </span>{' '}
-                        {footPopup.canContinue
-                          ? fr
-                            ? 'continue à jouer tout de suite !'
-                            : 'continues playing right away!'
-                          : fr
-                            ? 'jouera son Pied au prochain tour.'
-                            : `will play ${getPronouns(resolvePlayerGender(footPopup.player)).pos} Foot next turn.`}
-                      </div>
-                    </div>
-                  </div>
-                  {!showPasDeClassePrompt && (
-                    <button
-                      type="button"
-                      onClick={() => setFootPopup(null)}
-                      className="min-h-[36px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer shrink-0"
-                    >
-                      OK
-                    </button>
-                  )}
-                </div>
-
-                {showPasDeClassePrompt && (
-                  <div className="flex items-center gap-2 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleSendTableReaction('pas_de_classe', footPopup.playerName, null, true);
-                        if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
-                        setFootPopup(null);
-                      }}
-                      className="flex-1 min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 hover:from-rose-400 hover:to-amber-400 active:scale-[0.98] text-slate-950 font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 cursor-pointer transition-all"
-                    >
-                      <span className="text-base leading-none" aria-hidden="true">😤</span>
-                      <span>{fr ? 'Pas de classe !' : 'Pas de classe!'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (footPopupTimerRef.current) window.clearTimeout(footPopupTimerRef.current);
-                        setFootPopup(null);
-                      }}
-                      className="min-h-[42px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-white/15 text-slate-200 font-bold text-xs cursor-pointer shrink-0"
-                    >
-                      OK
-                    </button>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-
-          {/* Discard Pile Reshuffled & Equally Distributed Announcement Banner */}
-          {reshufflePopup && (() => {
-            const perPlayerEn =
-              reshufflePopup.minPerPlayer === reshufflePopup.maxPerPlayer
-                ? `${reshufflePopup.minPerPlayer} cards per player`
-                : `${reshufflePopup.minPerPlayer}–${reshufflePopup.maxPerPlayer} cards per player`;
-            const perPlayerFr =
-              reshufflePopup.minPerPlayer === reshufflePopup.maxPerPlayer
-                ? `${reshufflePopup.minPerPlayer} cartes par joueur`
-                : `${reshufflePopup.minPerPlayer} à ${reshufflePopup.maxPerPlayer} cartes par joueur`;
-            return (
-              <div
-                data-testid="deck-reshuffle-banner"
-                className="pointer-events-auto w-full max-w-md rounded-2xl bg-slate-900/95 border-2 border-emerald-400 shadow-2xl p-3.5 text-slate-100 space-y-2.5 backdrop-blur-md"
-                role="alertdialog"
-                aria-label={fr ? 'Défausse remélangée' : 'Discard Pile Reshuffled'}
-              >
-                <div className="flex items-start gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center shrink-0">
-                    <Shuffle className="w-5 h-5 text-emerald-300" />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-300">
-                      {fr ? 'Défausse remélangée' : 'Discard Pile Reshuffled'}
-                    </div>
-                    <p className="text-xs sm:text-sm font-semibold text-white leading-snug">
-                      {fr
-                        ? `Tous les paquets personnels étaient vides. La défausse (${reshufflePopup.cardsReshuffled} cartes) a été remélangée et distribuée également dans le paquet de chaque joueur (${perPlayerFr}).`
-                        : `All 4 personal decks ran empty. The discard pile (${reshufflePopup.cardsReshuffled} cards) was reshuffled and equally placed into each player's personal deck (${perPlayerEn}).`}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-4 gap-1.5">
-                  {game.players.map((pl, idx) => (
-                    <div
-                      key={pl.id}
-                      className="rounded-lg bg-slate-950/80 border border-white/10 px-2 py-1 text-center"
-                    >
-                      <div className="text-[10px] font-bold text-slate-300 truncate">{pl.name}</div>
-                      <div className="text-xs font-extrabold font-mono-num text-emerald-300">
-                        +{reshufflePopup.perPlayerCounts[idx] ?? 0}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    data-testid="deck-reshuffle-ok-btn"
-                    onClick={() => setReshufflePopup(null)}
-                    className="min-h-[38px] px-5 rounded-xl bg-emerald-400 hover:bg-emerald-300 active:scale-[0.98] text-slate-950 font-extrabold text-sm cursor-pointer transition-all"
-                  >
-                    OK
-                  </button>
-                </div>
-              </div>
-            );
-          })()}
         </div>
 
         {game.status === 'ROUND_SUMMARY' || game.status === 'GAME_OVER' ? (
@@ -7588,56 +7176,7 @@ export default function App() {
         ) : (
           <>
             <div className={`${isLandscapeTablet ? 'max-w-[1380px]' : 'max-w-6xl'} mx-auto space-y-1.5`}>
-              {/* Human Player Turn Guidance & Foot Canasta Goal — Shown here on Phone/Portrait (lives in Right Side Rail on iPad Landscape) */}
-              {!isLandscapeTablet && (
-                <div
-                  data-testid="human-turn-status-bar"
-                  className={`rounded-lg border px-2.5 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] sm:text-xs transition-colors ${
-                    feedbackMsg
-                      ? 'bg-amber-500/18 border-amber-400/50 text-amber-200'
-                      : isHumanTurn
-                        ? 'bg-emerald-500/18 border-emerald-400/45 text-emerald-200'
-                        : 'bg-slate-900/75 border-white/10 text-slate-300'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 min-w-0 font-bold leading-tight">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${
-                        feedbackMsg
-                          ? 'bg-amber-400'
-                          : isHumanTurn
-                            ? 'bg-emerald-400 animate-pulse'
-                            : 'bg-slate-400'
-                      }`}
-                    />
-                    {feedbackMsg ? (
-                      <span className="text-amber-200">{feedbackMsg}</span>
-                    ) : isHumanTurn ? (
-                      <span className="text-emerald-200">
-                        {game.turnPhase === 'DRAW' ? t.yourTurnDraw : t.yourTurnPlay}
-                      </span>
-                    ) : (
-                      <span>
-                        <span className="text-emerald-400">{currentPlayer?.name}</span>{' '}
-                        <span className="text-slate-300">
-                          {botPaused ? t.pausedTag : t.waitingFor}
-                        </span>
-                      </span>
-                    )}
-                  </div>
-
-                  {humanPlayer?.inFoot && (
-                    <span
-                      className={`text-[10px] sm:text-[11px] font-mono-num font-extrabold leading-tight shrink-0 ${
-                        team1ReadyToGoOut ? 'text-emerald-300' : 'text-amber-300'
-                      }`}
-                    >
-                      · {team1ReadyToGoOut ? t.readyToGoOut : t.needCanastas}
-                    </span>
-                  )}
-                </div>
-              )}
-          {/* Hand Header Controls — Full Name with 1-5★ Below + Merged Hint/Coach */}
+          {/* Hand Header Controls — Full Name with Bold Red Foot Status + Bot Speed + Notifications Bell + Reactions + Hint */}
           <div className="flex items-center justify-between gap-1.5 text-xs">
             <div className="flex items-center gap-2 font-mono-num min-w-0">
               {humanPlayer && (
@@ -7659,7 +7198,14 @@ export default function App() {
                         {' · '}
                       </>
                     )}
-                    {humanPlayer?.inFoot ? t.footLabel : t.handLabel} ({humanActiveCards.length})
+                    <span
+                      data-testid="human-pile-status"
+                      data-in-foot={humanPlayer?.inFoot ? 'true' : 'false'}
+                      className={humanPlayer?.inFoot ? 'text-red-500 font-black' : undefined}
+                    >
+                      {humanPlayer?.inFoot ? t.footLabel : t.handLabel}
+                    </span>{' '}
+                    ({humanActiveCards.length})
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -7688,78 +7234,31 @@ export default function App() {
             </div>
 
             <div className="relative flex items-center gap-1 flex-nowrap shrink-0">
+              {!isHumanTurn && (
+                <button
+                  type="button"
+                  data-testid="bot-pause-toggle-btn"
+                  onClick={() => setBotPaused((v) => !v)}
+                  className={`min-h-[34px] min-w-[30px] px-1.5 rounded-lg text-[10.5px] font-extrabold flex items-center justify-center gap-1 shrink-0 cursor-pointer transition-all border ${
+                    botPaused
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-white/15'
+                  }`}
+                  aria-label={botPaused ? t.resumeBtn : t.pauseBtn}
+                  title={botPaused ? t.resumeBtn : t.pauseBtn}
+                >
+                  {botPaused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5" />}
+                </button>
+              )}
               <button
                 type="button"
-                data-testid="hand-card-size-toggle-btn"
-                data-card-size={handCardSize}
-                onClick={handleToggleHandCardSize}
-                aria-pressed={handCardSize === 'compact'}
-                aria-label={
-                  handCardSize === 'compact'
-                    ? fr
-                      ? 'Petites cartes activées — toucher pour taille normale'
-                      : 'Compact Cards enabled — tap for standard size'
-                    : fr
-                      ? 'Taille normale — toucher pour petites cartes (plus d’espace)'
-                      : 'Standard Cards — tap for compact size (more screen space)'
-                }
-                title={
-                  fr
-                    ? 'Taille des cartes (Petite / Normale)'
-                    : 'Card size (Compact / Standard)'
-                }
-                className={`min-h-[34px] min-w-[32px] px-1.5 sm:px-2 rounded-lg border text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer transition-colors shrink-0 ${
-                  handCardSize === 'compact'
-                    ? 'bg-sky-400 text-slate-950 border-sky-200 shadow-sm'
-                    : 'bg-white/10 hover:bg-white/15 border-white/15 text-slate-200'
-                }`}
+                data-testid="bot-speed-cycle-btn"
+                onClick={() => handleChangeBotSpeed(cycleBotSpeed(botSpeed))}
+                title={fr ? 'Changer la vitesse des bots' : 'Switch bot speed'}
+                aria-label={`${fr ? 'Vitesse des bots' : 'Bot speed'}: ${getBotSpeedLabel(botSpeed, lang)}`}
+                className="min-h-[34px] px-2 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-amber-400/40 text-amber-300 text-[10.5px] font-extrabold shrink-0 cursor-pointer transition-colors"
               >
-                <span>{getHandCardSizeBadge(handCardSize)}</span>
-                <span className="hidden sm:inline font-extrabold">
-                  {handCardSize === 'compact'
-                    ? fr
-                      ? 'Petites'
-                      : 'Compact'
-                    : fr
-                      ? 'Norm.'
-                      : 'Std'}
-                </span>
-              </button>
-              <button
-                type="button"
-                data-testid="hand-layout-toggle-btn"
-                onClick={handleToggleHandLayoutMode}
-                aria-pressed={handLayoutMode === 'twoRow'}
-                aria-label={
-                  handLayoutMode === 'twoRow'
-                    ? fr
-                      ? 'Vue 2 rangées activée — toucher pour éventail 1 rangée'
-                      : '2-row hand view enabled — tap for single-row fan'
-                    : fr
-                      ? 'Passer la main sur 2 rangées'
-                      : 'Switch hand to 2-row view'
-                }
-                title={
-                  fr
-                    ? 'Basculer la disposition de la main (1 rangée / 2 rangées)'
-                    : 'Toggle hand layout (1-row fan / 2-row view)'
-                }
-                className={`min-h-[34px] min-w-[32px] px-1.5 sm:px-2 rounded-lg border text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer transition-colors shrink-0 ${
-                  handLayoutMode === 'twoRow'
-                    ? 'bg-emerald-400 text-slate-950 border-emerald-200 shadow-sm'
-                    : 'bg-white/10 hover:bg-white/15 border-white/15 text-slate-200'
-                }`}
-              >
-                <span>{handLayoutMode === 'twoRow' ? '2R' : '1R'}</span>
-                <span className="hidden sm:inline font-extrabold">
-                  {handLayoutMode === 'twoRow'
-                    ? fr
-                      ? '2 Rangées'
-                      : '2 Rows'
-                    : fr
-                      ? 'Éventail'
-                      : '1 Row'}
-                </span>
+                {getBotSpeedShortLabel(botSpeed, lang)}
               </button>
               <button
                 type="button"
@@ -7770,9 +7269,12 @@ export default function App() {
                 title={fr ? 'Notifications' : 'Notifications'}
               >
                 <Bell className="w-3.5 h-3.5" />
-                {unreadActions.length > 0 && (
-                  <span className="px-1 rounded-full bg-rose-500 text-white text-[9px] font-mono-num leading-tight">
-                    {unreadActions.length}
+                {unreadNotificationCount > 0 && (
+                  <span
+                    data-testid="player-notifications-badge"
+                    className="px-1 rounded-full bg-rose-500 text-white text-[9px] font-mono-num leading-tight"
+                  >
+                    {unreadNotificationCount}
                   </span>
                 )}
               </button>
@@ -7958,7 +7460,10 @@ export default function App() {
               const wild = isWildCard(card);
               const pairedRank = wild ? wildPairings[card.id] : undefined;
               const isDropTarget = Boolean(
-                handWildDrag && !wild && !isThreeCard(card) && handWildDrag.overRank === card.rank
+                handCardDrag?.target?.kind === 'hand_rank' &&
+                  !wild &&
+                  !isThreeCard(card) &&
+                  handCardDrag.target.rank === card.rank
               );
               const isCoachSuggested = Boolean(
                 coachMode &&
@@ -7966,6 +7471,7 @@ export default function App() {
                   coachHint?.cardIds &&
                   coachHint.cardIds.includes(card.id)
               );
+              const canDragNow = isHumanTurn && game.turnPhase === 'PLAY';
 
               return (
                 <PlayingCard
@@ -7980,8 +7486,8 @@ export default function App() {
                   dataDropRank={!wild ? card.rank : undefined}
                   pairedBadge={pairedRank ? `→${pairedRank}` : undefined}
                   dropTargetActive={isDropTarget}
-                  isDragging={handWildDrag?.card.id === card.id}
-                  touchDragEnabled={wild && isHumanTurn && game.turnPhase === 'PLAY'}
+                  isDragging={Boolean(handCardDrag?.cardIds.includes(card.id))}
+                  touchDragMode={canDragNow ? (wild ? 'all' : 'vertical') : 'none'}
                   dealDelayMs={
                     roundDealWave ? computeCardDealDelayMs(dealGlobalIndex) : undefined
                   }
@@ -7991,8 +7497,8 @@ export default function App() {
                       : undefined
                   }
                   onPointerDown={
-                    wild && isHumanTurn && game.turnPhase === 'PLAY'
-                      ? (e) => handleHandWildPointerDown(card, e)
+                    canDragNow
+                      ? (e) => handleHandCardPointerDown(card, e)
                       : undefined
                   }
                   onClick={() => toggleCardSelect(card.id)}
@@ -8094,212 +7600,441 @@ export default function App() {
             );
           })()}
 
-          {/* Single-Row Bottom Action Bar: 44px Apple HIG Touch Targets */}
+          {/* Rock-Steady Bottom Bar: Utilities | Contextual Clear / Undo | Deck Pile + Discard/Action Pile */}
           {(() => {
             const showUndoBtn =
               isHumanTurn && game.turnPhase === 'PLAY' && turnMeldHistory.length > 0;
+            const showClearBtn = selectedIds.length > 0;
+            const compactBottomRow = showUndoBtn || showClearBtn;
+            const crowdedBottomRow = showUndoBtn && showClearBtn;
             const showMeldBtn =
               isHumanTurn &&
               game.turnPhase === 'PLAY' &&
               (selectedCards.length >= 3 || canOpenImpureBuilderFromPair);
-            const showClearBtn = selectedIds.length > 0;
-            const totalBarBtns =
-              2 + (showClearBtn ? 1 : 0) + (showUndoBtn ? 1 : 0) + (showMeldBtn ? 1 : 0);
-            const btnSizeClass =
-              totalBarBtns <= 3
-                ? 'w-[114px] sm:w-[140px] min-h-[44px] h-[44px] sm:h-[46px] px-2 text-[11.5px] sm:text-xs rounded-xl'
-                : 'flex-1 min-w-0 sm:flex-none sm:w-[140px] min-h-[44px] h-[44px] sm:h-[46px] px-1.5 sm:px-2 text-[11px] sm:text-xs rounded-xl';
+
+            const deckTurnFlash = getDeckTurnFlashState({
+              status: game.status,
+              isHumanTurn,
+              turnPhase: game.turnPhase,
+            });
+            const rightPileMode = resolveRightPileSlotMode({
+              isHumanTurn,
+              turnPhase: game.turnPhase,
+              selectedCount: selectedCards.length,
+              showMeldBtn,
+              humanAtLastFootCard,
+            });
+            const isRecentBotDiscard = Boolean(
+              topDiscard && botTurnHighlight?.highlightedDiscardCardId === topDiscard.id
+            );
+            const isDragSingleDiscard = Boolean(
+              handCardDrag && handCardDrag.cards.length === 1 && isHumanTurn && game.turnPhase === 'PLAY'
+            );
+            const isDiscardDropHovered = Boolean(
+              isDragSingleDiscard && handCardDrag?.target?.kind === 'discard'
+            );
+            const canPickupDiscardNow = Boolean(
+              !personalDecksRemaining && isHumanTurn && game.turnPhase === 'DRAW' && pickupCheck.allowed
+            );
+
+            const miniSuitChar = topDiscard
+              ? topDiscard.suit === 'spades'
+                ? '♠'
+                : topDiscard.suit === 'hearts'
+                  ? '♥'
+                  : topDiscard.suit === 'diamonds'
+                    ? '♦'
+                    : topDiscard.suit === 'clubs'
+                      ? '♣'
+                      : '★'
+              : '';
+            const miniRankText = topDiscard
+              ? topDiscard.rank === 'JOKER'
+                ? 'JK'
+                : topDiscard.rank
+              : '';
+            const miniCardColor = topDiscard
+              ? isWildCard(topDiscard)
+                ? topDiscard.rank === 'JOKER'
+                  ? 'text-amber-700 bg-amber-50'
+                  : 'text-sky-700 bg-amber-50'
+                : isThreeCard(topDiscard)
+                  ? 'text-rose-700 bg-rose-50'
+                  : topDiscard.suit === 'hearts' || topDiscard.suit === 'diamonds'
+                    ? 'text-red-600 bg-[#FCFBF7]'
+                    : 'text-slate-950 bg-[#FCFBF7]'
+              : 'text-slate-500 bg-slate-900';
+
+            const utilBtnHeight = 'min-h-[44px] h-[48px] sm:h-[52px] rounded-xl';
+            const pileHeight = 'min-h-[48px] h-[52px] sm:h-[54px] rounded-xl';
+
+            const rightPileAriaLabel =
+              rightPileMode === 'meld'
+                ? canOpenImpureBuilderFromPair && selectedCards.length === 2
+                  ? `${t.meldBtn} + Wild`
+                  : `${t.meldBtn} (${selectedPoints})`
+                : rightPileMode === 'discard'
+                  ? fr
+                    ? 'Défausser'
+                    : 'Discard'
+                  : rightPileMode === 'keep_last_foot'
+                    ? fr
+                      ? 'Garder · Fin'
+                      : 'Keep · End'
+                    : `${t.discard} (${game.discardPile.length}) · ${lastDiscardName}`;
 
             return (
-              <div
-                data-testid="hand-action-bar"
-                className="flex items-center gap-1.5 pt-1"
-              >
-                {/* Left Utility: Rank */}
-                <button
-                  type="button"
-                  data-testid="horizontal-rank-sort-btn"
-                  onClick={() => {
-                    soundFx.playTap();
-                    setSortMode((m) => (m === 'asc' ? 'desc' : 'asc'));
-                  }}
-                  aria-label={sortMode === 'asc' ? t.sortRankAsc : t.sortRankDesc}
-                  title={sortMode === 'asc' ? t.sortRankAsc : t.sortRankDesc}
-                  className={`${btnSizeClass} bg-slate-900/90 hover:bg-slate-800 border border-white/15 active:scale-95 flex items-center justify-center gap-0.5 sm:gap-1 font-extrabold text-slate-200 cursor-pointer transition-all shadow-sm`}
-                >
-                  <span>{fr ? 'Rang' : 'Rank'}</span>
-                  <span className="flex flex-col -space-y-1 shrink-0" aria-hidden="true">
-                    <ChevronUp
-                      className={`w-2.5 h-2.5 sm:w-3 sm:h-3 transition-colors ${
-                        sortMode === 'asc' ? 'text-sky-300' : 'text-slate-600'
-                      }`}
-                    />
-                    <ChevronDown
-                      className={`w-2.5 h-2.5 sm:w-3 sm:h-3 transition-colors ${
-                        sortMode === 'desc' ? 'text-sky-300' : 'text-slate-600'
-                      }`}
-                    />
-                  </span>
-                </button>
-
-                {/* Optional Clear beside Rank */}
-                {showClearBtn && (
-                  <button
-                    type="button"
-                    data-testid="action-clear-btn"
-                    onClick={() => {
-                      lastCardTapRef.current = null;
-                      setSelectedIds([]);
-                    }}
-                    className={`${btnSizeClass} bg-slate-800 hover:bg-slate-700 active:scale-95 border border-slate-500/60 font-extrabold text-slate-100 flex items-center justify-center leading-tight cursor-pointer transition-all shadow-sm`}
-                  >
-                    <span className="truncate">{t.clearSel}</span>
-                  </button>
-                )}
-
-                {/* Flexible spacer separates left utility controls from right-hand turn actions without shifting layout height */}
+              <div className="pt-0.5">
+                {/* Rock-Steady Bottom Bar: Rank + A/A- + 1R/2R + optional Undo/Clear | Deck Pile + Discard/Action Pile */}
                 <div
-                  className={totalBarBtns <= 3 ? 'flex-1 min-w-0' : 'hidden sm:block sm:flex-1'}
-                  aria-hidden="true"
-                />
-
-                {/* Contextual Undo — Inline Immediately Left of Meld / Discard / Draw Only When Relevant */}
-                {showUndoBtn && (
+                  data-testid="hand-action-bar"
+                  className={`flex items-center ${crowdedBottomRow ? 'gap-0.5 sm:gap-1.5' : 'gap-1 sm:gap-1.5'}`}
+                >
+                  {/* Left Compact Utility Cluster: Rank + Card Size (A-/A) + Hand Rows (1R/2R) */}
                   <button
                     type="button"
-                    data-testid="action-undo-btn"
-                    onClick={handleReturnLastTurnMelds}
-                    title={
-                      fr
-                        ? 'Annuler les dernières cartes placées à ce tour'
-                        : 'Undo last placed cards from this turn'
-                    }
-                    className={`${btnSizeClass} bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 border border-amber-200 font-extrabold flex items-center justify-center gap-0.5 sm:gap-1 leading-tight shadow-sm cursor-pointer transition-all`}
+                    data-testid="horizontal-rank-sort-btn"
+                    onClick={() => {
+                      soundFx.playTap();
+                      setSortMode((m) => (m === 'asc' ? 'desc' : 'asc'));
+                    }}
+                    aria-label={sortMode === 'asc' ? t.sortRankAsc : t.sortRankDesc}
+                    title={sortMode === 'asc' ? t.sortRankAsc : t.sortRankDesc}
+                    className={`${utilBtnHeight} ${
+                      crowdedBottomRow
+                        ? 'px-1 sm:px-3 text-[10px] sm:text-xs'
+                        : compactBottomRow
+                          ? 'px-1.5 sm:px-3 text-[10.5px] sm:text-xs'
+                          : 'px-2 sm:px-3 text-[11px] sm:text-xs'
+                    } shrink-0 bg-slate-900/90 hover:bg-slate-800 border border-white/15 active:scale-95 flex items-center justify-center gap-0.5 sm:gap-1 font-extrabold text-slate-200 cursor-pointer transition-all shadow-sm`}
                   >
-                    <Undo2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                    <span className="truncate">
-                      {t.undoBtn} ({turnMeldHistory.length})
+                    <span>{fr ? 'Rang' : 'Rank'}</span>
+                    <span className="flex flex-col -space-y-1 shrink-0" aria-hidden="true">
+                      <ChevronUp
+                        className={`w-2.5 h-2.5 sm:w-3 sm:h-3 transition-colors ${
+                          sortMode === 'asc' ? 'text-sky-300' : 'text-slate-600'
+                        }`}
+                      />
+                      <ChevronDown
+                        className={`w-2.5 h-2.5 sm:w-3 sm:h-3 transition-colors ${
+                          sortMode === 'desc' ? 'text-sky-300' : 'text-slate-600'
+                        }`}
+                      />
                     </span>
                   </button>
-                )}
 
-                {/* Contextual Meld — Inline Immediately Left of Discard / Draw Only When Relevant */}
-                {showMeldBtn && (
                   <button
                     type="button"
-                    data-testid="action-meld-btn"
-                    onClick={handleMeldSelected}
-                    className={`${btnSizeClass} font-extrabold flex flex-col sm:flex-row items-center justify-center sm:gap-1 leading-none shadow-sm cursor-pointer transition-all border ${
-                      canMeldNow
-                        ? 'bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-slate-950 border-emerald-300'
-                        : 'bg-sky-500/85 hover:bg-sky-400 active:scale-95 text-slate-950 border-sky-300'
+                    data-testid="hand-card-size-toggle-btn"
+                    data-card-size={handCardSize}
+                    onClick={handleToggleHandCardSize}
+                    aria-pressed={handCardSize === 'compact'}
+                    aria-label={
+                      handCardSize === 'compact'
+                        ? fr
+                          ? 'Petites cartes activées — toucher pour taille normale'
+                          : 'Compact Cards enabled — tap for standard size'
+                        : fr
+                          ? 'Taille normale — toucher pour petites cartes (plus d’espace)'
+                          : 'Standard Cards — tap for compact size (more screen space)'
+                    }
+                    title={
+                      fr
+                        ? 'Taille des cartes (Petite / Normale)'
+                        : 'Card size (Compact / Standard)'
+                    }
+                    className={`${utilBtnHeight} ${
+                      crowdedBottomRow
+                        ? 'min-w-[26px] sm:min-w-[44px] px-1 sm:px-2.5 text-[10px] sm:text-xs'
+                        : compactBottomRow
+                          ? 'min-w-[30px] sm:min-w-[44px] px-1 sm:px-2.5 text-[10.5px] sm:text-xs'
+                          : 'min-w-[34px] sm:min-w-[44px] px-1.5 sm:px-2.5 text-[11px] sm:text-xs'
+                    } shrink-0 border font-black flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all shadow-sm ${
+                      handCardSize === 'compact'
+                        ? 'bg-sky-400 text-slate-950 border-sky-200'
+                        : 'bg-slate-900/90 hover:bg-slate-800 border-white/15 text-slate-200'
                     }`}
                   >
-                    {canOpenImpureBuilderFromPair && selectedCards.length === 2 ? (
-                      <span className="truncate">+ Wild</span>
-                    ) : (
-                      <>
-                        <span className="truncate">{t.meldBtn}</span>
-                        <span className="font-mono-num text-[9px] sm:text-[11px] opacity-90">
-                          ({selectedPoints})
-                        </span>
-                      </>
-                    )}
+                    <span>{getHandCardSizeBadge(handCardSize)}</span>
+                    <span className="hidden md:inline font-extrabold">
+                      {handCardSize === 'compact'
+                        ? fr
+                          ? 'Petites'
+                          : 'Compact'
+                        : fr
+                          ? 'Norm.'
+                          : 'Std'}
+                    </span>
                   </button>
-                )}
 
-                {/* Far-Right Primary Turn Button: Draw (+2) -> Discard (PLAY phase) -> Deck (bot turns) */}
-                {isHumanTurn && game.turnPhase === 'PLAY' ? (
-                  humanAtLastFootCard ? (
-                    <button
-                      type="button"
-                      data-testid="action-discard-btn"
-                      onClick={handleKeepLastFootCardPass}
-                      className={`${btnSizeClass} bg-slate-700 hover:bg-slate-600 active:scale-95 text-white border border-white/15 font-extrabold flex items-center justify-center leading-tight transition-all cursor-pointer shadow-sm`}
-                    >
-                      <span className="truncate">{fr ? 'Garder' : 'Keep·End'}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      data-testid="action-discard-btn"
-                      onClick={handleDiscardSelected}
-                      disabled={selectedCards.length !== 1}
-                      className={`${btnSizeClass} font-extrabold flex items-center justify-center leading-tight transition-all border ${
-                        selectedCards.length === 1
-                          ? 'bg-slate-100 hover:bg-white active:scale-95 text-slate-950 border-white ring-1 ring-white/60 shadow-sm cursor-pointer'
-                          : 'bg-slate-800/85 text-slate-500 border-white/10 cursor-not-allowed'
-                      }`}
-                    >
-                      <span className="truncate">{fr ? 'Défausse' : 'Discard'}</span>
-                    </button>
-                  )
-                ) : isHumanTurn && game.turnPhase === 'DRAW' && !canDrawWithReshuffle ? (
                   <button
                     type="button"
-                    data-testid="action-draw-btn"
-                    onClick={handleDrawTwo}
-                    className={`${btnSizeClass} bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 border border-amber-200 font-extrabold flex items-center justify-center gap-0.5 sm:gap-1 leading-tight shadow-sm cursor-pointer transition-all`}
+                    data-testid="hand-layout-toggle-btn"
+                    onClick={handleToggleHandLayoutMode}
+                    aria-pressed={handLayoutMode === 'twoRow'}
+                    aria-label={
+                      handLayoutMode === 'twoRow'
+                        ? fr
+                          ? 'Vue 2 rangées activée — toucher pour éventail 1 rangée'
+                          : '2-row hand view enabled — tap for single-row fan'
+                        : fr
+                          ? 'Passer la main sur 2 rangées'
+                          : 'Switch hand to 2-row view'
+                    }
+                    title={
+                      fr
+                        ? 'Basculer la disposition de la main (1 rangée / 2 rangées)'
+                        : 'Toggle hand layout (1-row fan / 2-row view)'
+                    }
+                    className={`${utilBtnHeight} ${
+                      crowdedBottomRow
+                        ? 'min-w-[26px] sm:min-w-[44px] px-1 sm:px-2.5 text-[10px] sm:text-xs'
+                        : compactBottomRow
+                          ? 'min-w-[30px] sm:min-w-[44px] px-1 sm:px-2.5 text-[10.5px] sm:text-xs'
+                          : 'min-w-[34px] sm:min-w-[44px] px-1.5 sm:px-2.5 text-[11px] sm:text-xs'
+                    } shrink-0 border font-black flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all shadow-sm ${
+                      handLayoutMode === 'twoRow'
+                        ? 'bg-emerald-400 text-slate-950 border-emerald-200'
+                        : 'bg-slate-900/90 hover:bg-slate-800 border-white/15 text-slate-200'
+                    }`}
                   >
-                    <Sparkles className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
-                    <span className="truncate">{fr ? 'Finir' : 'Score'}</span>
+                    <span>{handLayoutMode === 'twoRow' ? '2R' : '1R'}</span>
+                    <span className="hidden md:inline font-extrabold">
+                      {handLayoutMode === 'twoRow'
+                        ? fr
+                          ? '2 Rangées'
+                          : '2 Rows'
+                        : fr
+                          ? 'Éventail'
+                          : '1 Row'}
+                    </span>
                   </button>
-                ) : (
+
+                  {/* Flexible spacer pushes Clear/Undo + Deck + Discard piles cleanly to the right thumb zone */}
+                  <div className="flex-1 min-w-0" aria-hidden="true" />
+
+                  {/* Contextual Undo — Compact Inline Left of Clear/Deck When Melds Can Be Returned */}
+                  {showUndoBtn && (
+                    <button
+                      type="button"
+                      data-testid="action-undo-btn"
+                      onClick={handleReturnLastTurnMelds}
+                      aria-label={`${t.undoBtn} (${turnMeldHistory.length})`}
+                      title={
+                        fr
+                          ? 'Annuler les dernières cartes placées à ce tour'
+                          : 'Undo last placed cards from this turn'
+                      }
+                      className={`${utilBtnHeight} ${crowdedBottomRow ? 'px-1.5 sm:px-3 text-[10px] sm:text-xs' : 'px-2 sm:px-3 text-[10.5px] sm:text-xs'} shrink-0 bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 border border-amber-200 font-extrabold flex items-center justify-center gap-0.5 sm:gap-1 leading-tight shadow-sm cursor-pointer transition-all`}
+                    >
+                      <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="sm:hidden font-mono-num">({turnMeldHistory.length})</span>
+                      <span className="hidden sm:inline truncate">
+                        {t.undoBtn} ({turnMeldHistory.length})
+                      </span>
+                    </button>
+                  )}
+
+                  {/* Contextual Clear Selection Button — Appears Inline Whenever 1+ Cards Are Selected */}
+                  {showClearBtn && (
+                    <button
+                      type="button"
+                      data-testid="action-clear-btn"
+                      onClick={() => {
+                        soundFx.playTap();
+                        lastCardTapRef.current = null;
+                        setSelectedIds([]);
+                      }}
+                      aria-label={t.clearSel}
+                      title={t.clearSel}
+                      className={`${utilBtnHeight} ${
+                        crowdedBottomRow
+                          ? 'px-1.5 sm:px-3 text-[10.5px] sm:text-xs'
+                          : 'px-2 sm:px-3 text-[11px] sm:text-xs'
+                      } shrink-0 bg-slate-700 hover:bg-slate-600 active:scale-95 text-white border border-slate-400/70 font-extrabold flex items-center justify-center leading-tight shadow-sm cursor-pointer transition-all whitespace-nowrap`}
+                    >
+                      {t.clearSel}
+                    </button>
+                  )}
+
+                  {/* Player's Personal Deck Pile — Flashes "Draw / 2 Cards" on DRAW phase; stops flashing and displays "Deck" once drawn */}
                   <button
                     type="button"
                     data-testid="action-draw-btn"
+                    data-your-turn-flash={deckTurnFlash.active ? 'true' : 'false'}
                     onClick={handleDrawTwo}
                     disabled={!isHumanTurn || game.turnPhase !== 'DRAW'}
-                    aria-label={isHumanTurn && game.turnPhase === 'DRAW' ? t.drawTwo : t.stock}
-                    title={isHumanTurn && game.turnPhase === 'DRAW' ? t.drawTwo : t.stock}
+                    aria-label={
+                      deckTurnFlash.active
+                        ? !canDrawWithReshuffle
+                          ? fr
+                            ? 'Finir la manche'
+                            : 'Score Round'
+                          : fr
+                            ? 'Piocher 2 Cartes'
+                            : 'Draw 2 Cards'
+                        : `${fr ? 'Paquet' : 'Deck'} (${humanPlayer?.personalDeck?.length ?? 0})`
+                    }
+                    title={
+                      deckTurnFlash.active
+                        ? `${t.drawTwo} (${humanPlayer?.personalDeck?.length ?? 0})`
+                        : `${fr ? 'Paquet' : 'Deck'} (${humanPlayer?.personalDeck?.length ?? 0})`
+                    }
                     style={
-                      isHumanTurn && game.turnPhase === 'DRAW'
+                      deckTurnFlash.active
                         ? undefined
                         : {
                             backgroundImage: `repeating-linear-gradient(45deg, ${activeCardBack.patternColor} 0px, ${activeCardBack.patternColor} 2px, transparent 2px, transparent 7px)`,
                           }
                     }
-                    className={`${btnSizeClass} border flex flex-col items-center justify-center gap-0.5 transition-all shadow-sm ${
-                      isHumanTurn && game.turnPhase === 'DRAW'
-                        ? 'bg-gradient-to-br from-emerald-400 via-emerald-500 to-emerald-600 border-emerald-200 ring-1 ring-emerald-300/80 shadow-emerald-950/50 active:scale-95 cursor-pointer'
-                        : `${activeCardBack.surfaceClass} ${activeCardBack.borderClass} opacity-95 cursor-default`
+                    className={`${pileHeight} ${
+                      crowdedBottomRow
+                        ? 'min-w-[58px] px-1.5'
+                        : compactBottomRow
+                          ? 'min-w-[70px] px-1.5'
+                          : 'min-w-[84px] px-2'
+                    } sm:min-w-[108px] sm:px-2 border flex flex-col items-center justify-center gap-0.5 transition-all shrink-0 ${
+                      deckTurnFlash.active
+                        ? !canDrawWithReshuffle
+                          ? 'animate-your-turn-deck bg-gradient-to-br from-amber-300 via-amber-400 to-amber-500 border-amber-100 text-slate-950 active:scale-95 cursor-pointer'
+                          : 'animate-your-turn-deck bg-gradient-to-br from-emerald-400 via-emerald-500 to-emerald-600 border-emerald-200 text-slate-950 active:scale-95 cursor-pointer'
+                        : `${activeCardBack.surfaceClass} ${activeCardBack.borderClass} opacity-95 cursor-default shadow-sm`
                     }`}
                   >
-                    {isHumanTurn && game.turnPhase === 'DRAW' ? (
+                    {deckTurnFlash.active ? (
                       <>
-                        <span className="flex items-center justify-center gap-0.5 text-[10.5px] sm:text-xs font-black uppercase tracking-tight text-slate-950 leading-none max-w-full">
-                          <Sparkles className="w-3 h-3 shrink-0 text-slate-950" />
-                          <span className="truncate">
-                            {lang === 'fr'
+                        <span
+                          data-testid="deck-draw-label"
+                          className="text-[11px] sm:text-xs font-black text-slate-950 leading-none whitespace-nowrap"
+                        >
+                          {!canDrawWithReshuffle
+                            ? fr
+                              ? 'Finir'
+                              : 'Score'
+                            : fr
                               ? 'Piocher'
-                              : lang === 'es'
-                                ? 'Robar'
-                                : lang === 'de'
-                                  ? 'Ziehen'
-                                  : lang === 'it'
-                                    ? 'Pesca'
-                                    : 'Draw'}
-                          </span>
+                              : 'Draw'}
                         </span>
-                        <span className="text-[9.5px] sm:text-[10px] font-extrabold font-mono-num text-slate-950/85 leading-none">
-                          +2 · {humanPlayer?.personalDeck?.length ?? 0}
+                        <span className="text-[10px] sm:text-[11px] font-extrabold text-slate-950/90 leading-none whitespace-nowrap">
+                          {!canDrawWithReshuffle
+                            ? fr
+                              ? 'Manche'
+                              : 'Round'
+                            : fr
+                              ? '2 Cartes'
+                              : '2 Cards'}
                         </span>
                       </>
                     ) : (
-                      <>
-                        <span className="flex items-center justify-center gap-1 leading-none">
-                          <Layers className={`w-3 h-3 shrink-0 ${activeCardBack.iconColorClass}`} />
-                          <span className="text-[11px] sm:text-xs font-extrabold font-mono-num text-white leading-none">
-                            {humanPlayer?.personalDeck?.length ?? 0}
+                      <span
+                        data-testid="deck-idle-label"
+                        className="text-xs sm:text-[13px] font-extrabold text-white leading-none whitespace-nowrap drop-shadow-sm"
+                      >
+                        {fr ? 'Paquet' : 'Deck'}
+                      </span>
+                    )}
+                  </button>
+
+                  {/* Discard / Contextual Action Slot — Idle: Last Discarded Card + Player Name | 1 Card Selected: White Discard | Meld Cards Selected: Blue Meld (pts) */}
+                  <button
+                    type="button"
+                    onClick={handleDiscardPileClick}
+                    data-testid="discard-pile-btn"
+                    data-slot-mode={rightPileMode}
+                    data-drop-zone="discard"
+                    data-drop-active={isDiscardDropHovered ? 'true' : 'false'}
+                    data-bot-discard-highlight={isRecentBotDiscard ? 'true' : 'false'}
+                    aria-label={rightPileAriaLabel}
+                    title={
+                      rightPileMode === 'pile'
+                        ? `${t.discard} (${game.discardPile.length}) · ${t.lastDiscardedBy} ${lastDiscardName}`
+                        : rightPileAriaLabel
+                    }
+                    className={`${pileHeight} ${
+                      crowdedBottomRow
+                        ? 'min-w-[74px] px-1.5'
+                        : compactBottomRow
+                          ? 'min-w-[82px] px-1.5'
+                          : 'min-w-[92px] px-2'
+                    } sm:min-w-[114px] sm:px-2 py-1 border flex items-center justify-center gap-1.5 transition-all shrink-0 cursor-pointer ${
+                      isDiscardDropHovered
+                        ? 'bg-emerald-500/30 border-emerald-300 ring-[3px] ring-emerald-400 scale-105 shadow-[0_0_20px_rgba(52,211,153,0.65)]'
+                        : rightPileMode === 'meld'
+                          ? canMeldNow
+                            ? 'bg-blue-500 hover:bg-blue-400 text-white border-blue-200 ring-1 ring-blue-300/80 shadow-sm active:scale-95'
+                            : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-300/90 ring-1 ring-blue-300/60 shadow-sm active:scale-95'
+                          : rightPileMode === 'discard' || rightPileMode === 'keep_last_foot'
+                            ? 'bg-white hover:bg-slate-100 text-slate-950 border-white ring-1 ring-white/80 shadow-sm active:scale-95'
+                            : isDragSingleDiscard
+                              ? 'bg-amber-500/18 border-amber-300/90 ring-2 ring-amber-300/80'
+                              : isRecentBotDiscard
+                                ? 'animate-bot-discard-flash bg-amber-500/20 border-amber-400 ring-2 ring-amber-400/90'
+                                : canPickupDiscardNow
+                                  ? 'bg-amber-900/60 border-amber-400 ring-2 ring-amber-400/60 active:scale-95'
+                                  : !personalDecksRemaining && game.pileBlocked
+                                    ? 'bg-rose-950/60 border-rose-400/50'
+                                    : 'bg-slate-900/90 border-white/20 hover:border-white/35 active:scale-[0.98]'
+                    }`}
+                  >
+                    {rightPileMode === 'meld' ? (
+                      <div className="flex flex-col items-center justify-center leading-tight">
+                        {canOpenImpureBuilderFromPair && selectedCards.length === 2 ? (
+                          <span className="text-xs sm:text-[13px] font-black text-white leading-none whitespace-nowrap">
+                            + Wild
                           </span>
-                        </span>
-                        <span className={`text-[9px] sm:text-[9.5px] font-extrabold ${activeCardBack.labelColorClass} leading-none truncate max-w-full`}>
-                          {fr ? 'Paquet' : 'Deck'}
+                        ) : (
+                          <>
+                            <span className="text-[11px] sm:text-xs font-black text-white leading-none whitespace-nowrap">
+                              {t.meldBtn}
+                            </span>
+                            <span className="font-mono-num text-[10.5px] sm:text-[11px] font-extrabold text-blue-100 leading-none mt-0.5 whitespace-nowrap">
+                              ({selectedPoints})
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    ) : rightPileMode === 'discard' ? (
+                      <span className="text-xs sm:text-[13px] font-black text-slate-950 leading-none whitespace-nowrap">
+                        {fr ? 'Défausser' : 'Discard'}
+                      </span>
+                    ) : rightPileMode === 'keep_last_foot' ? (
+                      <span className="text-[11px] sm:text-xs font-black text-slate-950 leading-none whitespace-nowrap">
+                        {fr ? 'Garder · Fin' : 'Keep · End'}
+                      </span>
+                    ) : (
+                      <>
+                        {/* Mini Top Discarded Card Only */}
+                        {topDiscard ? (
+                          <div
+                            key={isRecentBotDiscard ? `${topDiscard.id}-${botTurnHighlight?.key}` : topDiscard.id}
+                            className={`w-[30px] h-[42px] sm:w-[32px] sm:h-[44px] rounded-md border border-slate-300/95 shadow-sm flex flex-col items-center justify-center leading-none shrink-0 ${miniCardColor} ${
+                              roundDealWave ? 'animate-discard-deal-in' : ''
+                            }`}
+                          >
+                            <span className="font-mono-num text-[11px] sm:text-xs font-black tracking-tighter">
+                              {miniRankText}
+                            </span>
+                            <span className="text-[12px] sm:text-[13px] leading-none -mt-0.5">
+                              {miniSuitChar}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="w-[30px] h-[42px] sm:w-[32px] sm:h-[44px] rounded-md border border-dashed border-slate-600 flex items-center justify-center text-[10px] text-slate-500 shrink-0">
+                            —
+                          </div>
+                        )}
+
+                        {/* Last Discarder Name Only */}
+                        <span
+                          data-testid="discard-last-player"
+                          className={`text-[10.5px] sm:text-[11.5px] font-extrabold leading-tight truncate max-w-[48px] sm:max-w-[66px] ${lastDiscardNameColor}`}
+                        >
+                          {lastDiscardName}
                         </span>
                       </>
                     )}
                   </button>
-                )}
+                </div>
               </div>
             );
           })()}
@@ -8652,6 +8387,7 @@ export default function App() {
       {/* Table Actions / Notifications Modal */}
       {actionLogOpen && (
         <div
+          data-testid="notifications-modal"
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
           onClick={() => setActionLogOpen(false)}
           role="dialog"
@@ -8664,10 +8400,11 @@ export default function App() {
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-xl font-bold text-white flex items-center gap-2">
                 <Bell className="w-5 h-5 text-rose-400" />
-                {fr ? 'Actions sur la table' : 'Recent Table Actions'}
+                {fr ? 'Notifications de la table' : 'Table Notifications'}
               </h2>
               <button
                 type="button"
+                aria-label={fr ? 'Fermer les notifications' : 'Close notifications'}
                 onClick={() => setActionLogOpen(false)}
                 className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-200 cursor-pointer"
               >
@@ -8675,27 +8412,33 @@ export default function App() {
               </button>
             </div>
 
-            {actionLog.length === 0 ? (
+            {notificationFeed.length === 0 ? (
               <div className="text-xs text-slate-400 py-6 text-center">
-                {fr ? 'Aucune action majeure enregistrée pour cette manche.' : 'No major table actions recorded yet this round.'}
+                {fr ? 'Aucune notification enregistrée pour cette manche.' : 'No table notifications recorded yet this round.'}
               </div>
             ) : (
-              <div className="space-y-2">
-                {actionLog.map((ev: TableActionEvent) => {
+              <div className="space-y-2" data-testid="notifications-modal-list">
+                {notificationFeed.map((ev: NotificationFeedItem) => {
                   const badge =
                     ev.type === 'pure'
                       ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
                       : ev.type === 'impure'
                         ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
                         : ev.type === 'foot'
-                          ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
+                          ? 'bg-red-500/20 text-red-300 border-red-400/50'
                           : ev.type === 'open'
                             ? 'bg-rose-500/20 text-rose-300 border-rose-400/50'
                             : ev.type === 'reshuffle'
                               ? 'bg-teal-500/20 text-teal-300 border-teal-400/50'
                               : ev.type === 'bonifie'
                                 ? 'bg-amber-400/25 text-amber-200 border-amber-300/60'
-                                : 'bg-slate-800 text-slate-300 border-slate-600';
+                                : ev.type === 'alert'
+                                  ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
+                                  : ev.type === 'notice'
+                                    ? 'bg-sky-500/20 text-sky-200 border-sky-400/50'
+                                    : ev.type === 'play'
+                                      ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/40'
+                                      : 'bg-slate-800 text-slate-300 border-slate-600';
                   const tagText =
                     ev.type === 'pure'
                       ? 'PURE +500'
@@ -8709,14 +8452,20 @@ export default function App() {
                               ? fr ? 'REMÉLANGE' : 'RESHUFFLE'
                               : ev.type === 'bonifie'
                                 ? 'INVEST'
-                                : fr ? 'PILE' : 'PILE';
+                                : ev.type === 'alert'
+                                  ? fr ? 'RÈGLE' : 'RULE'
+                                  : ev.type === 'notice'
+                                    ? 'INFO'
+                                    : ev.type === 'play'
+                                      ? fr ? 'DERNIER' : 'LAST PLAY'
+                                      : fr ? 'PILE' : 'PILE';
                   return (
                     <div
                       key={ev.id}
                       className="rounded-xl bg-slate-950/70 border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
                     >
                       <span className="text-slate-100 font-medium">
-                        {fr ? ev.textFr : ev.textEn}
+                        {ev.text}
                       </span>
                       <span className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold shrink-0 ${badge}`}>
                         {tagText}
@@ -8783,15 +8532,92 @@ export default function App() {
         />
       )}
 
-      {/* Floating Ghost Wild Card While Dragging Inside Hand */}
-      {handWildDrag && (
-        <div
-          className="fixed z-[80] pointer-events-none -translate-x-1/2 -translate-y-1/2 rotate-3 scale-110 drop-shadow-2xl"
-          style={{ left: handWildDrag.x, top: handWildDrag.y }}
-        >
-          <PlayingCard card={handWildDrag.card} size="md" selected />
-        </div>
-      )}
+      {/* Snappy Non-Blocking Card Flight Overlay (Draw, Meld, Discard) */}
+      <CardFlightOverlay
+        flights={activeCardFlights}
+        cardBackSurfaceClass={activeCardBack.surfaceClass}
+        cardBackBorderClass={activeCardBack.borderClass}
+        cardBackPatternColor={activeCardBack.patternColor}
+      />
+
+      {/* Floating Drag Ghost While Dragging Card(s) From Hand to Table */}
+      {handCardDrag && (() => {
+        const dragEval = evaluateHandDropTarget({
+          target: handCardDrag.target,
+          draggedCards: handCardDrag.cards,
+          teamMelds: game.teamMelds[myTeamId],
+          humanHasOpened,
+          inFoot: Boolean(humanPlayer?.inFoot),
+          activeHandCount: humanActiveCards.length,
+        });
+        const targetMeldId =
+          handCardDrag.target?.kind === 'meld'
+            ? handCardDrag.target.meldId
+            : dragEval.autoExtendMeldId;
+        const hoveredMeld = targetMeldId
+          ? game.teamMelds[myTeamId].find((m) => m.id === targetMeldId)
+          : null;
+
+        let actionLabel: string | null = null;
+        if (handCardDrag.target?.kind === 'discard') {
+          actionLabel =
+            handCardDrag.cards.length === 1
+              ? fr
+                ? 'Défausser'
+                : 'Drop to Discard'
+              : fr
+                ? '1 carte max'
+                : '1 card only';
+        } else if (handCardDrag.target?.kind === 'meld' && hoveredMeld) {
+          actionLabel = fr ? `Ajouter aux ${hoveredMeld.rank}` : `Drop on ${hoveredMeld.rank}s`;
+        } else if (handCardDrag.target?.kind === 'my_melds') {
+          actionLabel = hoveredMeld
+            ? fr
+              ? `Ajouter aux ${hoveredMeld.rank}`
+              : `Add to ${hoveredMeld.rank}s`
+            : fr
+              ? 'Déposer pour étaler'
+              : 'Drop to Meld';
+        } else if (handCardDrag.target?.kind === 'hand_rank') {
+          actionLabel = fr
+            ? `Associer aux ${handCardDrag.target.rank}`
+            : `Pair with ${handCardDrag.target.rank}s`;
+        }
+
+        return (
+          <div
+            data-testid="hand-drag-ghost"
+            className="fixed z-[85] pointer-events-none -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-1"
+            style={{ left: handCardDrag.x, top: handCardDrag.y }}
+          >
+            <div className="relative rotate-3 scale-110 drop-shadow-2xl">
+              {handCardDrag.cards.length > 1 && (
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 -rotate-6 -translate-x-1.5 translate-y-1 rounded-xl bg-slate-200 border border-slate-400 shadow-md"
+                />
+              )}
+              <PlayingCard card={handCardDrag.primaryCard} size="md" />
+              {handCardDrag.cards.length > 1 && (
+                <span className="absolute -top-2 -right-2 z-30 px-1.5 py-0.5 rounded-full bg-amber-400 border border-slate-950 text-slate-950 text-[10px] font-black font-mono-num shadow">
+                  ×{handCardDrag.cards.length}
+                </span>
+              )}
+            </div>
+            {actionLabel && (
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold whitespace-nowrap shadow-lg border ${
+                  dragEval.allowed
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-200'
+                    : 'bg-slate-900/95 text-amber-200 border-amber-400/60'
+                }`}
+              >
+                {actionLabel}
+              </span>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Quit / Pause Confirmation Modal */}
       {quitConfirmOpen && (
